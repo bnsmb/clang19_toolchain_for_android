@@ -225,7 +225,7 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # find 4.9
 # xtargs 4.9
 # bc 1.08.2
-# less 704 
+# less 710
 # htop 3.5.3
 # btop 1.4.4 (btop needs root access)
 # strace 7.2 
@@ -696,5 +696,7 @@ History
 
   23.11.2026 v2.3.1 /bs
     corrected the *.la files in the directory ./sysreoot/usr/lib
- 
+    
+  24.11.2026 v.2.40 /bs beta
+    updated less to version 710 
 
