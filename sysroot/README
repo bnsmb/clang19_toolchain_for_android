@@ -700,4 +700,5 @@ History
   24.11.2026 v.2.40 /bs beta
     updated less to version 710 
     added the perl script audit2allow
+    added the binary avc2inject 1.3.4
 
