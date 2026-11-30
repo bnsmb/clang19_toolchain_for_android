@@ -232,12 +232,12 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # ltrace 0.8.1
 # coreutils 9.12 (in /data/local/tmp/sysroot/usr/coreutils/)
 # 
-# Android SDK build tools 35.0.2:
+# Android SDK build tools 36.0.0:
 #   aidl zipalign aapt aapt2 dexdump split-select e2fsdroid sqlite3 fastboot sload_f2fs 
 #   hprof-conv etc1tool mke2fs make_f2fs adb make_f2fs_casefold veridex)
-# in the directories /data/local/tmp//usr/androidsdk35_0_2/*-tools 
+# in the directories /data/local/tmp//usr/androidsdk36_0_0/*-tools 
 # (the binaries are from this ZIP file: 
-#    https://github.com/lzhiyong/android-sdk-tools/releases/download/35.0.2/android-sdk-tools-static-aarch64.zip)
+#    https://github.com/lzhiyong/android-sdk-tools/releases/download/36.0.0/android-sdk-tools-static-aarch64.zip
 #
 # OpenVPN 2.7.7 (openvpn requires root access)
 # stunnel 5.82  (Stunnel is a proxy designed to add TLS encryption functionality to existing clients and servers without any changes in the programs code, https://www.stunnel.org/)
@@ -703,4 +703,5 @@ History
     added the binary avc2inject 1.3.4
     updated zstd to version 1.6.0
     added pzstd version 1.6.0
+    updated the Android SDK build tools to version 36.0.0
 
