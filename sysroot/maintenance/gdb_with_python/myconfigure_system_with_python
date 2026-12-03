@@ -1,0 +1,78 @@
+
+TARGET_ROOT=/system
+
+PYTHON_DIR="$PWD/python_for_gdb"
+
+[ ! -d "${PYTHON_DIR}" ] && PYTHON_DIR="$PWD/../python_for_gdb"
+
+if [ ! -d "${PYTHON_DIR}" ] ; then
+  echo
+  echo "The directory with Python for gdb \"${PYTHON_DIR}\" does not exist"
+  echo
+  echo "Press return to continue"
+  read USER_INPUT
+ 
+fi
+
+sed -i -e  "s#/system/bin/python-config#/data/develop/android/source/gdb-18.1_system/python_for_gdb/usr/bin/python3-config#g" gdb/configure
+
+
+# CFLAGS="$CFLAGS -Wno-implicit-function-declaration -Wno-int-conversion"
+
+CFLAGS="$CFLAGS "
+LDFLAGS="$LDFLAGS"
+CXXFLAGS="$CFLAGS"
+CXXFLAGS="$CXXFLAGS "
+
+CONFIGURE_OPTIONS="
+
+gl_cv_func_gettimeofday_clobber=no
+gl_cv_func_gettimeofday_posix_signature=yes
+gl_cv_func_realpath_works=yes
+gl_cv_func_lstat_dereferences_slashed_symlink=yes
+gl_cv_func_memchr_works=yes
+gl_cv_func_stat_file_slash=yes
+gl_cv_func_frexp_no_libm=no
+gl_cv_func_strerror_0_works=yes
+gl_cv_func_working_strerror=yes
+gl_cv_func_getcwd_path_max=yes
+--disable-gprofng 
+--enable-compressed-debug-sections=all 
+--enable-year2038    
+--enable-host-pie 
+
+--disable-shared
+--disable-werror
+--with-system-readline
+--with-system-zlib
+--with-curses
+
+ac_cv_func_getpwent=no
+ac_cv_func_getpwnam=no
+
+--with-python=${PYTHON_DIR}/usr/bin/python3
+
+# /data/local/tmp/sysroot/usr/
+--with-python-libdir=${PYTHON_DIR}/usr/lib
+"
+
+export LIBS="$LIBS -lpython3.15 -lintl  -lgmp -lmpfr"
+
+
+
+export CPPFLAGS="$CPPFLAS -I${$PYTHON_DIR}/usr/include/python3.15  " 
+
+
+export CFLAGS="$CFLAGS -I${PYTHON_DIR}/usr/include/python3.15  "
+
+
+export LDFLAGS="$LDFLAGS  -L${PYTHON_DIR}/usr/lib" 
+
+CONFIGURE_OPTIONS="$( echo "${CONFIGURE_OPTIONS}" | grep -E -v "^#|^$" )"
+
+CFLAGS="$( echo "$CFLAGS" | tr "\n" " " )"
+CXXFLAGS="$( echo "$CXXFLAGS" | tr "\n" " " )"
+LDFLAGS="$( echo "$LDFLAGS" | tr "\n" " " )"
+CPPFLAGS="$( echo "$CPPFLAGS" | tr "\n" " " )"
+
+${PREFIX}  ./configure --host ${TARGET} --target=${TARGET} --prefix=${TARGET_ROOT}/usr/ CFLAGS="${CFLAGS}" LDFLAGS="${LDFLAGS}" ${CONFIGURE_OPTIONS} $* 
