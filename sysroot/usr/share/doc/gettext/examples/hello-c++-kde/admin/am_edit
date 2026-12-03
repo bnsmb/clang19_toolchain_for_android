@@ -1,4 +1,4 @@
-#!/usr/bin/perl -w
+#!/system/bin/perl -w
 
 # Expands the specialised KDE tags in Makefile.in to (hopefully) valid
 # make syntax.

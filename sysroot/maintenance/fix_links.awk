@@ -1,4 +1,4 @@
-#!/usr/bin/awk -f
+#!/system/bin/awk -f
 
 {
     if (match($0, /tar: can't link '([^']+)' -> '([^']+)': Permission denied/, m)) {

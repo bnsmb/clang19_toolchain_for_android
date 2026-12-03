@@ -1,4 +1,4 @@
-#!/usr/bin/perl -w
+#!/system/bin/perl -w
 
 # this script patches a config.status file, to use our own perl script
 # in the main loop

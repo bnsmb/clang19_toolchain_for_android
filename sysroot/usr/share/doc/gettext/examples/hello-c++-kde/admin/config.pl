@@ -1,4 +1,4 @@
-#!/usr/bin/perl
+#!/system/bin/perl
 # a script for use by autoconf to make the Makefiles
 # from the Makefile.in's
 #

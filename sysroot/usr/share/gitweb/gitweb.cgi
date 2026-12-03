@@ -1,4 +1,4 @@
-#!/usr/bin/perl
+#!/system/bin/perl
 
 # gitweb - simple web interface to track changes in git repositories
 #
@@ -80,7 +80,7 @@ sub evaluate_uri {
 
 # core git executable to use
 # this can just be "git" if your webserver has a sensible PATH
-our $GIT = "/data/local/tmp/sysroot//usr/bin/git";
+our $GIT = "/data/local/tmp/sysroot//system/bin/git";
 
 # absolute fs-path which will be prepended to the project path
 #our $projectroot = "/pub/scm";

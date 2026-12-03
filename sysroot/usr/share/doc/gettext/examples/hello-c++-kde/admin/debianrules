@@ -1,4 +1,4 @@
-#!/usr/bin/perl -w
+#!/system/bin/perl -w
 
 use Shell qw(mv cp mkdir rm) ;
 use File::Find;
