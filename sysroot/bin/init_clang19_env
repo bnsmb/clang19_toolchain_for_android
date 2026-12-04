@@ -136,6 +136,8 @@
 #   18.11.2026 v4.1.0 /bs
 #     replace "su - -c " with "su - " ("su -" does not work anymmore with Magisk 31.1)
 #
+#  04.12.2026 v1.5.24 /bs
+#     added the setting "--target=aarch64-linux-android${API}" to the CLFAGS, CXXFLAGS, and CPPFLAGS
 #
 
 __TRUE=0
@@ -740,6 +742,11 @@ if [ ${CONTINUE} = ${__TRUE} ] ; then
       export PKG_CONFIG_PATH="${PKG_CONFIG_PATH}:${CUR_PKG_CONFIG_PATH}"
     fi 
   done
+
+  [[ " ${CFLAGS} " != *\ --target=* ]] && CFLAGS="${CFLAGS} --target=aarch64-linux-android${API} "
+  [[ " ${CXXFLAGS} " != *\ --target=* ]] && CXXFLAGS="${CXXFLAGS} --target=aarch64-linux-android${API} "
+  [[ " ${CPPFLAGS} " != *\ --target=* ]] && CPPFLAGS="${CPPFLAGS} --target=aarch64-linux-android${API} "
+
 
 
   export CFLAGS CXXFLAGS CPPFLAGS LDFLAGS SYSROOT TARGET_ROOT API NDK SYSROOT PKG_CONFIG_PATH

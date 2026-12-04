@@ -1,3 +1,9 @@
+#
+# Update 04.12.2026 /bs
+#   replace CPPFLAGS with CXXFLAGS
+#   removed the clang parameter -D__ANDROID_API__=${API} 
+#
+
 if [ "${CLANG_SYSROOT}"x = ""x ] ; then
   echo "Please init the clang19 toolchain before executing this script using the command: \"source /data/local/tmp/sysroot/bin/init_clang19_env\" "
   exit 100
@@ -23,14 +29,14 @@ echo
 echo "*** Testing the compiler \"clang\" ...."
 echo
 cd ${CLANG_SYSROOT}
-clang ${CFLAGS} ${LDFLAGS} -D__ANDROID_API__=$API -o ${OUTDIR}/helloworld_in_c ${SOURCEDIR}/helloworld_in_c.c  && ${OUTDIR}/helloworld_in_c
+clang ${CFLAGS} ${LDFLAGS} -o ${OUTDIR}/helloworld_in_c ${SOURCEDIR}/helloworld_in_c.c  && ${OUTDIR}/helloworld_in_c
 
 
 echo
 echo "*** Testing the compiler \"clang++\" ..."
 echo
 cd ${CLANG_SYSROOT}
-clang++ ${CPPFLAGS} ${LDFLAGS} -D__ANDROID_API__=$API -o ${OUTDIR}/helloworld_in_c++ ${SOURCEDIR}/helloworld_in_c++.cpp && ${OUTDIR}/helloworld_in_c++
+clang++ ${CXXFLAGS} ${LDFLAGS} -o ${OUTDIR}/helloworld_in_c++ ${SOURCEDIR}/helloworld_in_c++.cpp && ${OUTDIR}/helloworld_in_c++
 
 echo
 echo "*** Testing the assembler from clang ..."
