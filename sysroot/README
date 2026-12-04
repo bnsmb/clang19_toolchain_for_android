@@ -1,7 +1,7 @@
 
 This tar files contains clang and other tools to compile libraries and binaries in Android
 
-Also included are the files necessary to compile binaries and libraries for Andrroid on arm64 CPU from the Android NDKs r27d, r28b, and r29.
+Also included are the files necessary to compile binaries and libraries for Andrroid on arm64 CPU from the Android NDKs r27d and r30.
 
 Note that tar files with the files from the older Android NDK versions can be found here:
 
@@ -712,4 +712,6 @@ History
     added the option "--target=aarch64-linux-android31" to the default compiler options
     created symbolic links aarch64-unknown-linux-android$API to  aarch64-unknown-linux-android29 in ./usr/clang19/lib/clang/19/lib/ 
     added the files from the Android NDK r30
+    removed the Android NDK r28b
+    removed the Android NDK r29
 
