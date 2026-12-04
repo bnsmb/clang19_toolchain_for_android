@@ -708,5 +708,8 @@ History
     added the symbolic link python-config -> python3-config
     added omnidiff 0.6.0 (https://github.com/ivankovic/omnidiff)
     replaced gdb with a gdb binary with Python support
-    aaded the script myfile - a wrapper script for file
+    added the script myfile - a wrapper script for file
+    added the option "--target=aarch64-linux-android31" to the default compiler options
+    created symbolic links aarch64-unknown-linux-android$API to  aarch64-unknown-linux-android29 in ./usr/clang19/lib/clang/19/lib/ 
+    added the files from the Android NDK r30
 
