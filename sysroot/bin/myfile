@@ -1,0 +1,38 @@
+#
+# wrapper script for the file command
+#
+# History
+#  04.12.2026 1.0.0 /bs
+#   initial version
+#
+#
+if [ $# -eq 0 -o  "$1"x = "-h"x  -o "$1"x = "--help"x ] ; then
+  echo "Usage $0 [binary] [...]"
+  exit 1
+fi
+
+while [ $# -ne 0 ] ;  do
+  echo ""	
+  CUR_FILE="$1"
+  shift
+  if [[ "${CUR_FILE}" = /* ]] ; then
+     :
+  elif [ -r "${PWD}/${CUR_FILE}" ] ; then
+    CUR_FILE="${PWD}/${CUR_FILE}"
+  elif [[ ${CUR_FILE} != */* ]] ; then
+    if [[ "$( which ${CUR_FILE} )"  != "" ]] ; then
+      CUR_FILE="$( which ${CUR_FILE} )"
+    fi
+  fi
+
+  if [ -L "${CUR_FILE}" ] ; then
+    CUR_REAL_FILE="$( readlink -f "${CUR_FILE}" )"
+    echo "\"${CUR_FILE}\" is a symbolic link for \"${CUR_REAL_FILE}\""
+    CUR_FILE="${CUR_REAL_FILE}"
+  fi
+  
+  echo "# Executing 'file \"${CUR_FILE}\" '"
+  file "${CUR_FILE}"
+
+done
+

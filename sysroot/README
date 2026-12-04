@@ -708,3 +708,5 @@ History
     added the symbolic link python-config -> python3-config
     added omnidiff 0.6.0 (https://github.com/ivankovic/omnidiff)
     replaced gdb with a gdb binary with Python support
+    aaded the script myfile - a wrapper script for file
+
