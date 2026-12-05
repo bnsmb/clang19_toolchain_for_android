@@ -718,5 +718,6 @@ History
     updated myldd to version 2.2.2
     added the library libiconv.so/.a anbd the header file
     added the library libobstack.a and the header file obstack.h
-    added the library libargpi.a and the include file argp.h including a definition for "program_invocation_short_name"
+    added the library libargp.a and the include file argp.h including a definition for "program_invocation_short_name"
+    added the elfutils in usr/elutils; symbplic links are in ./usr/bin with the prefix eu-
 
