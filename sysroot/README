@@ -154,6 +154,7 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # make 4.4.1
 # meson 1.12.1
 # binutils 2.45 (addr2line  ar  as  c++filt  elfedit  gprof  ld  ld.bfd  nm  objcopy  objdump  ranlib  readelf  size  strings  strip)
+# elutils 0.197 (eu-addr2line  eu-ar  eu-elfclassify  eu-elfcmp  eu-elfcompress  eu-elflint  eu-findtextrel  eu-nm  eu-objdump  eu-ranlib  eu-readelf  eu-size  eu-srcfiles  eu-stack  eu-stackprof  eu-strings  eu-strip  eu-unstrip)
 # 
 # autoconf 2.72
 # automake 1.16, 1.17, 1.18, and 1.19
@@ -719,5 +720,5 @@ History
     added the library libiconv.so/.a anbd the header file
     added the library libobstack.a and the header file obstack.h
     added the library libargp.a and the include file argp.h including a definition for "program_invocation_short_name"
-    added the elfutils in usr/elutils; symbplic links are in ./usr/bin with the prefix eu-
+    added the elfutils 0.197 from https://sourceware.org/pub/elfutils/ in usr/elutils; symbplic links are in ./usr/bin with the prefix eu-
 
