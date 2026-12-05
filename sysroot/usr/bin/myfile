@@ -5,7 +5,10 @@
 #  04.12.2026 1.0.0 /bs
 #   initial version
 #
+#  05.12.2026 1.0.1 /bs
+#    the script nowß ignores directories in the current directory
 #
+
 if [ $# -eq 0 -o  "$1"x = "-h"x  -o "$1"x = "--help"x ] ; then
   echo "Usage $0 [binary] [...]"
   exit 1
@@ -17,7 +20,7 @@ while [ $# -ne 0 ] ;  do
   shift
   if [[ "${CUR_FILE}" = /* ]] ; then
      :
-  elif [ -r "${PWD}/${CUR_FILE}" ] ; then
+  elif [ -r "${PWD}/${CUR_FILE}" -a ! -d "${PWD}/${CUR_FILE}"  ] ; then
     CUR_FILE="${PWD}/${CUR_FILE}"
   elif [[ ${CUR_FILE} != */* ]] ; then
     if [[ "$( which ${CUR_FILE} )"  != "" ]] ; then
