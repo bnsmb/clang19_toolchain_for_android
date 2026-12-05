@@ -714,4 +714,5 @@ History
     added the files from the Android NDK r30
     removed the Android NDK r28b
     removed the Android NDK r29
+    m4 now does not need the library libiconv.so anymore
 
