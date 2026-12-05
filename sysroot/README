@@ -715,4 +715,5 @@ History
     removed the Android NDK r28b
     removed the Android NDK r29
     m4 now does not need the library libiconv.so anymore
+    updated myldd to version 2.2.2
 
