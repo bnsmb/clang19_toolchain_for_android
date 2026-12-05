@@ -710,10 +710,13 @@ History
     replaced gdb with a gdb binary with Python support
     added the script myfile - a wrapper script for file
     added the option "--target=aarch64-linux-android31" to the default compiler options
-    created symbolic links aarch64-unknown-linux-android$API to  aarch64-unknown-linux-android29 in ./usr/clang19/lib/clang/19/lib/ 
+    created symbolic links aarch64-unknown-linux-android$API to  aarch64-unknown-linux-android in ./usr/clang19/lib/clang/19/lib/ 
     added the files from the Android NDK r30
-    removed the Android NDK r28b
-    removed the Android NDK r29
+    removed the files from the Android NDK r28b
+    removed the files from the Android NDK r29
     m4 now does not need the library libiconv.so anymore
     updated myldd to version 2.2.2
+    added the library libiconv.so/.a anbd the header file
+    added the library libobstack.a and the header file obstack.h
+    added the library libargpi.a and the include file argp.h including a definition for "program_invocation_short_name"
 
