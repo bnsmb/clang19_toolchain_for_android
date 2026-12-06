@@ -1,5 +1,5 @@
 .section .data
-msg:    .ascii "Hello, World from an assembler program compiled with as and ld from the binutils!\n"
+msg:    .ascii "Hello, World from an assembler program compiled with #ASVER# and #LDVER# !\n"
 len = . - msg
 
 .section .text

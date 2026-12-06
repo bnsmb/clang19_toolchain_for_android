@@ -47,8 +47,16 @@ clang -nostdlib -static -Wl,--entry=_start -o ${OUTDIR}/helloworld_in_assembler 
 echo
 echo "*** Testing the assembler from the binutils ..."
 echo
+
+# GNU as (wenn der GNU-Assembler verwendet wird)
+AS_VER=$(as --version | head -1)
+# Linker (angenommen ld.lld oder GNU ld)
+LD_VER=$(ld --version | head -1)
+
 cd ${CLANG_SYSROOT}
-${CLANG_SYSROOT}/usr/bin/as -o ${OUTDIR}/helloworld_in_assembler_for_as.o ${SOURCEDIR}/helloworld_in_assembler_for_as.s && \
+
+sed -e "s/#ASVER#/${AS_VER}/g" -e "s/#LDVER#/${LD_VER}/g"  ${SOURCEDIR}/helloworld_in_assembler_for_as.s | \
+  ${CLANG_SYSROOT}/usr/bin/as -o ${OUTDIR}/helloworld_in_assembler_for_as.o - && \
   ${CLANG_SYSROOT}//usr/bin/ld -o ${OUTDIR}/helloworld_in_assembler_for_as ${OUTDIR}/helloworld_in_assembler_for_as.o && \
   ${OUTDIR}/helloworld_in_assembler_for_as
 
