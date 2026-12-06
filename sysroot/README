@@ -721,4 +721,5 @@ History
     added the library libobstack.a and the header file obstack.h
     added the library libargp.a and the include file argp.h including a definition for "program_invocation_short_name"
     added the elfutils 0.197 from https://sourceware.org/pub/elfutils/ in usr/elutils; symbplic links are in ./usr/bin with the prefix eu-
+    the binaries from re2c do not need the library libc++_shared.so anymore
 
