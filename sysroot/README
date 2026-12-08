@@ -561,7 +561,7 @@ History
     updated curl to version 8.19
     added pagemon 0.02.06 (https://github.com/ColinIanKing/pagemon, pagemon needs root access)
     added inotifywatch and inotifywait 4.23.9.0 (https://github.com/inotify-tools/inotify-tools)
-    added dnsmasq 2.92rc3 (see  http://bnsmb.de/Magisk_Modules.html#Documentation_for_the_Magisk_Module_with_dnsmasq for the documentation, dnsmasq needs root access)
+    added dnsmasq 2.93 (see  http://bnsmb.de/Magisk_Modules.html#Documentation_for_the_Magisk_Module_with_dnsmasq for the documentation, dnsmasq needs root access)
     updated the script lmm to version 1.3.1
     added OpenSSL 4.0
     updated OpenSSL 3.5.x to version 3.5.6
@@ -725,3 +725,5 @@ History
     the binaries from re2c do not need the library libc++_shared.so anymore
     preconv does not need the library libc++_shoared.so anymore
     updated tcpdump to version 4.99.7
+    updated dnsmasq to version 2.93
+^
