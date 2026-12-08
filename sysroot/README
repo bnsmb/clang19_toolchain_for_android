@@ -203,6 +203,7 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # dig 9.11.37
 # mtr 0.96
 # ngrep 1.49.0
+# tcpdump 4.99.7 build w/ OpenSSSL 3.5.8 & libpcap version 1.11.1
 # 
 # nano 9.3
 # vim 9.2
