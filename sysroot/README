@@ -213,7 +213,7 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # 
 # man 2.13
 # 
-# tmux 3.7c
+# tmux 3.8a
 # 
 # tar 1.35
 # dd 9.5.58
@@ -726,4 +726,4 @@ History
     preconv does not need the library libc++_shoared.so anymore
     updated tcpdump to version 4.99.7
     updated dnsmasq to version 2.93
-^
+    updated tmux to version 3.8a
