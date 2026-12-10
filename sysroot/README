@@ -269,15 +269,15 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 #
 # some tools written Rust as replacement for existing Unix tools:
 #
-# bat 0.26.1 (https://github.com/sharkdp/bat; a better replacement for cat)
+# bat 0.27.0 (https://github.com/sharkdp/bat; a better replacement for cat)
 # ripgrep 15.2.0 (https://github.com/BurntSushi/ripgrep/, a replacement for recursive grep)
 # fd 10.5.2 (https://github.com/sharkdp/fd, a replacement for find)
 # procs 0.14.12 (https://github.com/dalance/procs, a replacement for ps)
-# dust 1.2.6 (https://github.com/bootandy/dust, a replacement for du)
+# dust 1.2.8 (https://github.com/bootandy/dust, a replacement for du)
 # eza 0.23.5 (https://github.com/eza-community/eza, a replacement for ls) 
 # xcp 0.24.8 (https://github.com/tarka/xcp, a companion for the cp command)
 # eva 0.3.1 (https://github.com/oppiliappan/eva, a command line calculator)
-# dua 2.45.0
+# dua 3.1.1
 # 
 # some additional tools written in Rust:
 #
@@ -731,4 +731,5 @@ History
     updated strace to vesion 7.3
     updated dua to vesion 3.1.1
     updated bat to version 0.27.0
+    updated dust to version 1.2.8
 
