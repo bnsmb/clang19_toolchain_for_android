@@ -270,7 +270,7 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # some tools written Rust as replacement for existing Unix tools:
 #
 # bat 0.27.0 (https://github.com/sharkdp/bat; a better replacement for cat)
-# ripgrep 15.2.0 (https://github.com/BurntSushi/ripgrep/, a replacement for recursive grep)
+# ripgrep 16.0.0 (https://github.com/BurntSushi/ripgrep/, a replacement for recursive grep)
 # fd 10.5.2 (https://github.com/sharkdp/fd, a replacement for find)
 # procs 0.14.12 (https://github.com/dalance/procs, a replacement for ps)
 # dust 1.2.8 (https://github.com/bootandy/dust, a replacement for du)
@@ -732,4 +732,5 @@ History
     updated dua to vesion 3.1.1
     updated bat to version 0.27.0
     updated dust to version 1.2.8
+    updated ripgrep to version 16.0.0
 
