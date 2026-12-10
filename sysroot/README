@@ -230,7 +230,7 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # less 710
 # htop 3.5.3
 # btop 1.4.4 (btop needs root access)
-# strace 7.2 
+# strace 7.3
 # ltrace 0.8.1
 # coreutils 9.12 (in /data/local/tmp/sysroot/usr/coreutils/)
 # 
@@ -728,4 +728,5 @@ History
     updated dnsmasq to version 2.93
     updated tmux to version 3.8a
     updated nmon to version 16t
+    updated strace to vesion 7.3
 
