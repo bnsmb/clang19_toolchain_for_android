@@ -1,6 +1,6 @@
 # LaTeX.pm: output tree as LaTeX
 #
-# Copyright 2010-2024 Free Software Foundation, Inc.
+# Copyright 2010-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,7 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # TODO
 #
@@ -37,9 +37,6 @@
 # Texinfo tree, as we can provide strings to be translated already in LaTeX
 # with the same property than Texinfo strings with LaTeX commands avoiding,
 # to some extent, dependence on the language and/or encoding.
-#
-# It seems that \chaptername doesn't become Appendix for a sectioning command
-# appearing after \appendix
 #
 # command that could be used for translation \sectionname does not exist in the
 # default case.  it is defined in the pagenote package together with \pagename
@@ -160,6 +157,8 @@
 #
 # @def* body should not have a wider right margin.  The wider margin
 # is because they are in quote environment.
+#
+# codequotebacktick and codequoteundirected could be relevant to handle.
 
 package Texinfo::Convert::LaTeX;
 
@@ -178,7 +177,12 @@ use File::Spec;
 use Carp qw(cluck confess);
 
 use Texinfo::Commands;
+use Texinfo::CommandsValues;
+
+use Texinfo::TreeElement;
+
 use Texinfo::Common;
+
 use Texinfo::Convert::Texinfo;
 use Texinfo::Convert::NodeNameNormalization;
 use Texinfo::Convert::Text;
@@ -187,7 +191,7 @@ use Texinfo::Convert::Converter;
 
 our @ISA = qw(Texinfo::Convert::Converter);
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
 # could export convert_to_latex_math
 
@@ -206,9 +210,27 @@ my %paper_geometry_commands = (
   'smallbook' => 'paperheight=9.25in,paperwidth=7in',
 );
 
+# All the line oriented informative commands are processed, even those whose
+# value is not used at all.
+# Commands with values used are those handled in _informative_command_output,
+# commands in heading_spec_commands, commands handled in _convert
+# contents, shortcontents and summarycontents and commands whose values are
+# used in conversion, deftypefnnewline and kbdinputstyle and
+# xrefautomaticsectiontitle.
+# Some of the commands not handled are in the TODO list at the beginning.
+# There are not that many other informative commands, a few are not relevant
+# for the conversion or not for printed output and the
+# odd/every/evenfoot/headingmarks are ignored.
+# Since most commands are useful, we handle or call set_conf for all of them,
+# it is less error-prone than selecting some.
 my %informative_commands;
-foreach my $informative_command (keys (%Texinfo::Common::document_settable_at_commands)) {
+foreach my $informative_command
+     (keys (%Texinfo::Common::document_settable_at_commands)) {
   $informative_commands{$informative_command} = 1;
+  if ($Texinfo::Common::command_equivalent_set_flag{$informative_command}) {
+    $informative_commands{'clear'} = 1;
+    $informative_commands{'set'} = 1;
+  }
 }
 
 my %brace_no_arg_commands;
@@ -235,7 +257,7 @@ my %inline_format_commands = %Texinfo::Commands::inline_format_commands;
 my %brace_code_commands       = %Texinfo::Commands::brace_code_commands;
 my %non_formatted_brace_command = %Texinfo::Commands::non_formatted_brace_command;
 
-my %nobrace_symbol_text = %Texinfo::Common::nobrace_symbol_text;
+my %nobrace_symbol_text = %Texinfo::CommandsValues::nobrace_symbol_text;
 
 foreach my $kept_command (keys(%informative_commands),
    keys(%default_index_commands),
@@ -259,8 +281,9 @@ my %LaTeX_in_heading_commands_formatting = (
   # default for texinfo.tex is similar:
   #   \putwordChapter{} \thischapternum: \thischaptername}
   # see doc/txi-zh.tex for how it could be in chinese
+  # Texinfothechapterheading is \Texinfoheadingchaptername{} \thechapter{}
   # TODO translation
-  'thischapter' => '\chaptername{} \thechapter{} \chaptertitle{}',
+  'thischapter' => '\Texinfothechapterheading{}\chaptertitle{}',
   'thischaptername' => '\chaptertitle{}',
   'thischapternum' => '\thechapter{}',
   #  default for texinfo.tex is similar:
@@ -272,6 +295,7 @@ my %LaTeX_in_heading_commands_formatting = (
   'thisfile' => '\Texinfotheinclude{}',
   'thispage' => '\thepage{}',
   'thistitle' => '\Texinfosettitle{}',
+  'thispart' => '\Texinfoparttitle{}',
 );
 
 foreach my $kept_command (keys(%LaTeX_in_heading_commands_formatting),
@@ -289,13 +313,13 @@ foreach my $block_math_command (keys(%math_commands)) {
 my %ignored_line_commands;
 foreach my $line_command (keys(%line_commands)) {
   $ignored_line_commands{$line_command} = 1
-    unless ($formatted_line_commands{$line_command});
+    unless (exists($formatted_line_commands{$line_command}));
 }
 
 my %ignored_nobrace_commands;
 foreach my $nobrace_command (keys(%nobrace_commands)) {
   $ignored_nobrace_commands{$nobrace_command} = 1
-    unless ($formatted_nobrace_commands{$nobrace_command});
+    unless (exists($formatted_nobrace_commands{$nobrace_command}));
 }
 
 # from \def\Gin@extensions in graphics-def/pdftex.def
@@ -304,8 +328,8 @@ my @LaTeX_image_extensions = (
 
 my %section_map = (
    'top' => 'part*',
-   'part' => 'part',
-   'chapter' => 'chapter',
+   'part' => 'Texinfounnumberedpart',
+   'chapter' => 'Texinfochapter',
    'section' => 'section',
    'subsection' => 'subsection',
    'subsubsection' => 'subsubsection',
@@ -315,16 +339,29 @@ my %section_map = (
    'heading' => 'section*',
    'subheading' => 'subsection*',
    'subsubheading' => 'subsubsection*',
-   'unnumbered' => 'chapter*',
-   'centerchap' => 'chapter*',
-   'unnumberedsec' => 'section*',
-   'unnumberedsubsec' => 'subsection*',
-   'unnumberedsubsubsec' => 'subsubsection*',
-   'appendix' => 'chapter',
+   'unnumbered' => 'Texinfounnumberedchapter',
+   'centerchap' => 'Texinfounnumberedchapter',
+   'unnumberedsec' => 'Texinfounnumberedsection',
+   'unnumberedsubsec' => 'Texinfounnumberedsubsection',
+   'unnumberedsubsubsec' => 'Texinfounnumberedsubsubsection',
+   'appendix' => 'Texinfochapter',
    'appendixsec' => 'section',
    'appendixsubsec' => 'subsection',
    'appendixsubsubsec' => 'subsubsection',
 );
+
+# associate the name of the created LaTeX macro to the usual LaTeX
+# sectioning command for unnumbered command that should appear in table
+# of contents (every unnumbered commands except for @top).
+my %texinfo_unnumbered_macros_toc_latex;
+foreach my $unnumbered_command(keys(
+                       %Texinfo::Commands::unnumbered_commands)) {
+  next if $unnumbered_command eq 'top';
+  my $texinfo_latex_macro = $section_map{$unnumbered_command};
+  my $latex_command = $texinfo_latex_macro;
+  $latex_command =~ s/^Texinfounnumbered//;
+  $texinfo_unnumbered_macros_toc_latex{$texinfo_latex_macro} = $latex_command;
+}
 
 my %LaTeX_no_arg_brace_commands = (
    # textmode
@@ -340,6 +377,7 @@ my %LaTeX_no_arg_brace_commands = (
     'error' => '\fbox{error}',
     'expansion' => '$\mapsto{}$',
     'arrow' => '$\rightarrow{}$',
+    'click' => '$\rightarrow{}$',
     'minus' => '-',
     'point' => '$\star{}$',
     'print' => '$\dashv{}$',
@@ -373,6 +411,7 @@ my %LaTeX_no_arg_brace_commands = (
     'error' => '\fbox{error}',
     'expansion' => '\mapsto{}',
     'arrow' => '\rightarrow{}',
+    'click' => '\rightarrow{}',
     'minus' => '-',
     'point' => '\star{}',
     'print' => '\dashv{}',
@@ -474,9 +513,11 @@ foreach my $ignored_brace_commands (
   $ignored_commands{$ignored_brace_commands} = 1;
 }
 
-# titlepage content is directly formatted at document begin
+# titlepage content is directly formatted at document begin.
+# publication and documentinfo information are used for maketitle.
 foreach my $ignored_block_commands ('ignore', 'macro', 'rmacro', 'linemacro',
-  'copying', 'documentdescription', 'titlepage', 'nodedescriptionblock') {
+  'copying', 'documentdescription', 'titlepage', 'nodedescriptionblock',
+  'publication', 'documentinfo') {
   $ignored_commands{$ignored_block_commands} = 1;
 }
 
@@ -560,15 +601,21 @@ my %LaTeX_non_floating_environment_commands = (
 my $non_floating_float_environment = 'Texinfononfloatingfloat';
 
 my %ignorable_space_types;
-foreach my $type ('ignorable_spaces_after_command',
+foreach my $type (
+            'ignorable_spaces_after_command',
+            'ignorable_spaces_before_command',
             'spaces_at_end',
+            #'space_at_end_menu_node',
             'spaces_after_close_brace') {
   $ignorable_space_types{$type} = 1;
 }
 
 my %ignored_types;
-foreach my $type ('postamble_after_end', 'preamble_before_beginning',
-            'preamble_before_setfilename') {
+foreach my $type (
+            'postamble_after_end',
+            'preamble_before_beginning',
+            'preamble_before_setfilename',
+            'arguments_line') {
   $ignored_types{$type} = 1;
 }
 
@@ -593,13 +640,9 @@ my $style_command_new_commands_prefix = 'Texinfocommandstyle';
 my %style_brace_format_command_new_commands;
 
 # setup a new command
-sub register_style_format_command($$$$$)
-{
-  my $formatting_context = shift;
-  my $command = shift;
-  my $formatting = shift;
-  my $style_ref = shift;
-  my $new_commands_ref = shift;
+sub register_style_format_command($$$$$) {
+  my ($formatting_context, $command, $formatting, $style_ref,
+      $new_commands_ref) = @_;
 
   # 'cmd_text' to 'text'
   my $formatting_context_text = $formatting_context;
@@ -750,10 +793,10 @@ my %description_command_new_commands = ();
 
 foreach my $command (keys(%{$LaTeX_style_brace_commands{'cmd_text'}})) {
   # avoids hyphenation @-command
-  next if ($non_formatted_brace_command{$command});
+  next if (exists($non_formatted_brace_command{$command}));
   my $description_format = $LaTeX_style_brace_commands{'cmd_text'}->{$command};
 
-  if ($quotes_map{$command}) {
+  if (exists($quotes_map{$command})) {
     # Setup command used to format in tables for quoted commands.  Note that
     # the quotes used in that context are not modified by OUTPUT_ENCODING_NAME
     # nor *_QUOTE_SYMBOL.
@@ -790,13 +833,12 @@ my %defaults = (
   'OUTPUT_CHARACTERS'    => 0,
   'FORMAT_MENU'          => 'nomenu',
   'EXTENSION'            => 'tex',
-  'documentlanguage'     => undef,
   'paragraphindent'      => undef, # global default is for Info/Plaintext
+  'OUTPUT_ENCODING_NAME' => 'utf-8'
 );
 
 
-sub converter_defaults($$)
-{
+sub converter_defaults($;$) {
   return \%defaults;
 }
 
@@ -825,8 +867,7 @@ sub converter_defaults($$)
 # page_styles
 # style_brace_format_commands
 
-sub converter_initialize($)
-{
+sub converter_initialize($) {
   my $self = shift;
 
   %{$self->{'ignored_types'}} = %ignored_types;
@@ -840,14 +881,38 @@ sub converter_initialize($)
   return $self;
 }
 
-sub conversion_initialization($;$)
-{
+# delete keys that are reset when starting conversion, otherwise
+# they cannot be reclaimed by Perl and refer to Texinfo tree elements.
+sub converter_destroy($) {
   my $self = shift;
-  my $document = shift;
 
-  if ($document) {
+  delete $self->{'settitle_tree'};
+  delete $self->{'index_entries'};
+  delete $self->{'normalized_nodes_associated_section'};
+}
+
+sub conversion_initialization($;$) {
+  my ($self, $document) = @_;
+
+  if (defined($document)) {
     $self->set_document($document);
   }
+
+  # note that we use Texinfo::Common::document_settable_at_commands and not
+  # informative_commands as in informative_commands set and clear have
+  # been added such as to process them during conversion in case they map to
+  # another command, but these two commands cannot be used to set default values.
+  my @all_informative_commands
+    = keys(%Texinfo::Common::document_settable_at_commands);
+  $self->set_global_document_commands('before', \@all_informative_commands);
+
+  # initialization for a new document
+  delete $self->{'index_entries'};
+  delete $self->{'settitle_tree'};
+  # TODO warn if some includes remain?  Should never happen.
+  delete $self->{'collected_includes'};
+  delete $self->{'need_parttitle'};
+  delete $self->{'normalized_float_latex'};
 
   %{$self->{'quotes_map'}} = %quotes_map;
 
@@ -894,25 +959,34 @@ my %LaTeX_floats = (
 );
 
 # associate float normalized types to latex float environment names
-sub _prepare_floats($)
-{
+sub _prepare_floats($) {
   my $self = shift;
 
   my $floats;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $floats = $self->{'document'}->floats_information();
   }
 
-  if ($floats) {
+  if (defined($floats)) {
     $self->{'normalized_float_latex'} = {};
-    $self->{'latex_floats'} = {};
+    my %latex_floats;
+
+    my $no_unidecode;
+    $no_unidecode = 1 if (defined($self->get_conf('USE_UNIDECODE'))
+                          and !$self->get_conf('USE_UNIDECODE'));
+    my $in_test;
+    $in_test = 1 if ($self->get_conf('TEST'));
+
     foreach my $normalized_float_type (sort(keys(%{$floats}))) {
       my $latex_variable_float_name;
       if (scalar(@{$floats->{$normalized_float_type}})) {
-        my $float = $floats->{$normalized_float_type}->[0];
+        my $float_and_section = $floats->{$normalized_float_type}->[0];
+        my ($float, $float_section) = @$float_and_section;
         $latex_variable_float_name
           = Texinfo::Convert::NodeNameNormalization::transliterate_texinfo(
-           {'contents' => $float->{'args'}->[0]->{'contents'}});
+           {'contents' => $float->{'contents'}->[0]
+                                     ->{'contents'}->[0]->{'contents'}},
+           $in_test, $no_unidecode);
       } else {
         $latex_variable_float_name = $normalized_float_type;
       }
@@ -925,13 +999,12 @@ sub _prepare_floats($)
       } else {
         # for floats without type, and to avoid name clashes
         my $latex_float_name = 'TexinfoFloat'.$latex_variable_float_name;
-        if (exists($self->{'latex_floats'}->{$latex_float_name})) {
-          while (exists($self->{'latex_floats'}->{$latex_float_name})) {
+        if (exists($latex_floats{$latex_float_name})) {
+          while (exists($latex_floats{$latex_float_name})) {
             $latex_float_name .= 'a';
           }
         }
-        $self->{'latex_floats'}->{$latex_float_name}
-          = $normalized_float_type;
+        $latex_floats{$latex_float_name} = $normalized_float_type;
         $self->{'normalized_float_latex'}->{$normalized_float_type}
           = $latex_float_name;
       }
@@ -939,22 +1012,21 @@ sub _prepare_floats($)
   }
 }
 
-sub _prepare_indices($)
-{
+sub _prepare_indices($) {
   my $self = shift;
 
   my $indices_information;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $indices_information = $self->{'document'}->indices_information();
   }
 
-  if ($indices_information) {
+  if (defined($indices_information)) {
     $self->{'index_formatting_text_options'}
       = Texinfo::Indices::setup_index_entry_keys_formatting($self);
     my $merged_index_entries
         = $self->{'document'}->merged_indices();
     # select non empty indices
-    if ($merged_index_entries) {
+    if (defined($merged_index_entries)) {
       $self->{'index_entries'} = {};
       foreach my $index_name (keys(%{$merged_index_entries})) {
         # print STDERR "PI $index_name\n";
@@ -969,12 +1041,10 @@ sub _prepare_indices($)
   }
 }
 
-sub _prepare_conversion($;$)
-{
-  my $self = shift;
-  my $root = shift;
+sub _prepare_conversion($;$) {
+  my ($self, $root) = @_;
 
-  # initialization for a new output
+  # state initialization for a new output
   $self->{'page_styles'} = {};
   $self->{'list_environments'} = {};
   $self->{'description_format_commands'} = {};
@@ -986,35 +1056,37 @@ sub _prepare_conversion($;$)
   $self->{'extra_definitions'} = {};
   $self->{'fixed_width_environments'} = {};
   # something different is done for the first custom heading.
-  # Not sure that values could be there, but delete anyway
-  # to be clear.
-  delete($self->{'custom_heading'});
-  delete($self->{'index_entries'});
+  # Delete in any case to have a clean state, in particular for exists,
+  # and if the first time a key is set there is something specific done.
+  delete $self->{'custom_heading'};
+  delete $self->{'prev_chapter_new_page_substitution'};
+  delete $self->{'titlepage_formatting'};
+  delete $self->{'appendix_done'};
 
   my $global_commands;
-  if ($self->{'document'}) {
+  my $nodes_list;
+  if (exists($self->{'document'})) {
     $global_commands = $self->{'document'}->global_commands_information();
+    $nodes_list = $self->{'document'}->nodes_list()
   }
 
   if (defined($root)) {
-    $self->_associate_other_nodes_to_sections($root);
+    _associate_other_nodes_to_sections($self, $root, $nodes_list);
   }
 
-  if ($global_commands and $global_commands->{'settitle'}) {
+  if (defined($global_commands) and exists($global_commands->{'settitle'})) {
     my $settitle_root = $global_commands->{'settitle'};
-    if ($settitle_root->{'args'}->[0]
-        and $settitle_root->{'args'}->[0]->{'contents'}) {
+    if (exists($settitle_root->{'contents'}->[0]->{'contents'})) {
       $self->{'settitle_tree'} =
-         {'contents' => $settitle_root->{'args'}->[0]->{'contents'}};
+         {'contents' => $settitle_root->{'contents'}->[0]->{'contents'}};
     }
   }
-  $self->_prepare_floats();
-  $self->_prepare_indices();
+  _prepare_floats($self);
+  _prepare_indices($self);
 }
 
-sub _associate_other_nodes_to_sections($$)
-{
-  my ($self, $root) = @_;
+sub _associate_other_nodes_to_sections($$$) {
+  my ($self, $root, $nodes_list) = @_;
 
   # associate lone nodes with sectioning commands
   my $additional_node_section_associations = {};
@@ -1025,11 +1097,21 @@ sub _associate_other_nodes_to_sections($$)
   my $pending_nodes = [];
 
   foreach my $element_content (@{$root->{'contents'}}) {
-    if ($element_content->{'cmdname'}
-        and $element_content->{'cmdname'} eq 'node') {
-      if ($element_content->{'extra'}
-          and not $element_content->{'extra'}->{'associated_section'}
-          and defined($element_content->{'extra'}->{'normalized'})) {
+    if (exists($element_content->{'cmdname'})
+        and $element_content->{'cmdname'} eq 'node'
+        and exists($element_content->{'extra'})
+        and exists($element_content->{'extra'}->{'normalized'})) {
+      my $associated_section_relations;
+      if (exists($element_content->{'extra'})
+          and exists($element_content->{'extra'}->{'normalized'})) {
+        if (defined($nodes_list)) {
+          my $node_relations
+            = $nodes_list->[$element_content->{'extra'}->{'node_number'} -1];
+          $associated_section_relations
+            = $node_relations->{'associated_section'};
+        }
+      }
+      if (!defined($associated_section_relations)) {
         if (defined($current_sectioning_command)) {
           $additional_node_section_associations
               ->{$element_content->{'extra'}->{'normalized'}}
@@ -1038,8 +1120,8 @@ sub _associate_other_nodes_to_sections($$)
           push @$pending_nodes, $element_content->{'extra'}->{'normalized'};
         }
       }
-    } elsif ($element_content->{'cmdname'}
-          and $root_commands{$element_content->{'cmdname'}}) {
+    } elsif (exists($element_content->{'cmdname'})
+          and exists($root_commands{$element_content->{'cmdname'}})) {
       $current_sectioning_command = $element_content;
       if (scalar(@$pending_nodes)) {
         foreach my $normalized_node_name (@$pending_nodes) {
@@ -1063,10 +1145,8 @@ sub _associate_other_nodes_to_sections($$)
 # when using parse_texi_piece only.
 my $latex_document_type = 'preamble_before_content';
 
-sub output($$)
-{
-  my $self = shift;
-  my $document = shift;
+sub output($$) {
+  my ($self, $document) = @_;
 
   $self->conversion_initialization($document);
 
@@ -1085,7 +1165,7 @@ sub output($$)
 
   my $fh;
   my $encoded_output_file;
-  if (! $output_file eq '') {
+  if ($output_file ne '') {
     my $path_encoding;
     ($encoded_output_file, $path_encoding)
       = $self->encoded_output_file_name($output_file);
@@ -1093,9 +1173,10 @@ sub output($$)
     # the third return information, set if the file has already been used
     # in this files_information is not checked as this cannot happen.
     ($fh, $error_message) = Texinfo::Convert::Utils::output_files_open_out(
-                             $self->output_files_information(), $self,
-                             $encoded_output_file);
-    if (!$fh) {
+                             $self->output_files_information(),
+                             $encoded_output_file, undef,
+                             $self->get_conf('OUTPUT_ENCODING_NAME'));
+    if (!defined($fh)) {
       $self->converter_document_error(
              sprintf(__("could not open %s for writing: %s"),
                                     $output_file, $error_message));
@@ -1109,17 +1190,21 @@ sub output($$)
   my $in_top_node = undef;
   foreach my $element_content (@{$root->{'contents'}}) {
     my $node_element;
-    if ($element_content->{'cmdname'}) {
+    if (exists($element_content->{'cmdname'})) {
       my $cmdname = $element_content->{'cmdname'};
       if ($cmdname eq 'node') {
         $node_element = $element_content;
-      } elsif ($cmdname eq 'part' and $element_content->{'extra'}
-               and $element_content->{'extra'}->{'part_following_node'}) {
-        $node_element = $element_content->{'extra'}->{'part_following_node'};
+      } elsif ($cmdname eq 'part' and exists($self->{'document'})) {
+        my $sections_list = $self->{'document'}->sections_list();
+        my $part_relations
+    = $sections_list->[$element_content->{'extra'}->{'section_number'} -1];
+        if (exists($part_relations->{'part_following_node'})) {
+          $node_element = $part_relations->{'part_following_node'}->{'element'};
+        }
       }
-      if ($node_element or $cmdname eq 'part') {
-        if ($node_element and $node_element->{'extra'}
-            and $node_element->{'extra'}->{'normalized'}
+      if (defined($node_element) or $cmdname eq 'part') {
+        if (defined($node_element) and exists($node_element->{'extra'})
+            and exists($node_element->{'extra'}->{'normalized'})
             and $node_element->{'extra'}->{'normalized'} eq 'Top') {
           $in_top_node = 1;
         } else {
@@ -1135,13 +1220,16 @@ sub output($$)
   # in a container that can be used to mark that content should not
   # be ignored anymore.
   if ($in_top_node) {
-    $modified_root = {'contents' => [ @{$root->{'contents'}} ],
-                      'type' => $root->{'type'}}
+    $modified_root
+      = Texinfo::TreeElement::new({'contents' => [ @{$root->{'contents'}} ],
+                                   'type' => $root->{'type'}})
       if (not defined($modified_root));
     push @{$modified_root->{'contents'}},
-        {'type' => 'ignored_top_node_paragraph', 'contents' => [
-         {'type' => 'paragraph', 'contents' => [
-          {'text' => "\n(`Top' node ignored)\n", 'type' => 'ignored_top_node'}]}]};
+        Texinfo::TreeElement::new({'type' => 'ignored_top_node_paragraph',
+         'contents' => [
+          Texinfo::TreeElement::new({'type' => 'paragraph', 'contents' => [
+           Texinfo::TreeElement::new({'text' => "\n(`Top' node ignored)\n",
+                                      'type' => 'ignored_top_node'})]})]});
   }
 
   if (not defined($modified_root)) {
@@ -1149,22 +1237,32 @@ sub output($$)
   }
 
 
-  $self->_prepare_conversion($modified_root);
+  _prepare_conversion($self, $modified_root);
+
+  $self->{'formatting_context'} = [];
 
   my $result = '';
-  $result .= $self->_latex_begin_output();
-  $result .= $self->convert_tree($modified_root);
-  $result .= $self->_latex_footer();
+  $result .= _latex_begin_output($self);
+  _push_new_context($self, 'document');
+  $result .= _convert($self, $modified_root);
+  _pop_context($self);
+  if (scalar(@{$self->{'formatting_context'}}) != 0) {
+    warn "BUG: after LaTeX output formatting context not empty\n";
+  }
+  $result .= _latex_footer($self);
 
   my $output = '';
-  $output .= $self->write_or_return($self->_latex_header(), $fh);
+  $output .= $self->write_or_return(_latex_header($self), $fh);
   $output .= $self->write_or_return($result, $fh);
 
   #print STDERR "OUTPUT fh:$fh|F:$output_file|$result";
-  if ($fh and $output_file ne '-') {
+  # Do not close STDOUT now such that the file descriptor is not reused
+  # by open, which uses the lowest-numbered file descriptor not open,
+  # for another filehandle.  Closing STDOUT is handled by the caller.
+  if (defined($fh) and $output_file ne '-') {
     Texinfo::Convert::Utils::output_files_register_closed(
                   $self->output_files_information(), $encoded_output_file);
-    if (!close ($fh)) {
+    if (!close($fh)) {
       $self->converter_document_error(
                    sprintf(__("error on closing %s: %s"),
                                     $output_file, $!));
@@ -1173,48 +1271,40 @@ sub output($$)
   return $output;
 }
 
-# we allow the converter to already be in a context, but if
-# not create one.
-sub convert($$)
-{
-  my $self = shift;
-  my $document = shift;
+sub convert($$) {
+  my ($self, $document) = @_;
 
   $self->conversion_initialization($document);
 
   my $root = $document->tree();
 
-  $self->_prepare_conversion($root);
+  _prepare_conversion($self, $root);
 
-  my $new_context;
-  if (not exists($self->{'formatting_context'})
-      or scalar(@{$self->{'formatting_context'}}) == 0) {
-    _push_new_context($self, 'document');
-    $new_context = 1;
+  $self->{'formatting_context'} = [];
+
+  _push_new_context($self, 'document');
+  my $result = _convert($self, $root);
+  _pop_context($self);
+  if (scalar(@{$self->{'formatting_context'}}) != 0) {
+    warn "BUG: after LaTeX convert formatting context not empty\n";
   }
 
-  my $result = $self->_convert($root);
-
-  if ($new_context) {
-    _pop_context($self);
-  }
   return $result;
 }
 
 # a context should have been set by the caller
-sub convert_tree($$)
-{
-  my $self = shift;
-  my $root = shift;
+sub convert_tree($$) {
+  my ($self, $element) = @_;
 
   my $new_context;
   if (not exists($self->{'formatting_context'})
       or scalar(@{$self->{'formatting_context'}}) == 0) {
+    cluck("BUG: LaTeX convert_tree, no context");
     _push_new_context($self, 'tree');
     $new_context = 1;
   }
 
-  my $result = $self->_convert($root);
+  my $result = _convert($self, $element);
 
   if ($new_context) {
     _pop_context($self);
@@ -1222,9 +1312,9 @@ sub convert_tree($$)
   return $result;
 }
 
-sub copy_options_for_convert_to_latex_math($)
-{
+sub copy_options_for_convert_to_latex_math($) {
   my $self = shift;
+
   my %options;
   foreach my $option_name ('DEBUG', 'OUTPUT_CHARACTERS', 'OUTPUT_ENCODING_NAME',
                            'TEST') {
@@ -1240,12 +1330,8 @@ sub copy_options_for_convert_to_latex_math($)
 # fragments.  Relevant errors should be generated when parsing the Texinfo,
 # or when converting the final LaTeX.
 # Document could be passed to conversion_initialization if needed.
-sub convert_to_latex_math($$;$$)
-{
-  my $self = shift;
-  my $root = shift;
-  my $options = shift;
-  my $math_style = shift;
+sub convert_to_latex_math($$;$$) {
+  my ($self, $root, $options, $math_style) = @_;
 
   $math_style = 'one-line' if (not defined($math_style));
 
@@ -1260,7 +1346,7 @@ sub convert_to_latex_math($$;$$)
   push @{$self->{'formatting_context'}->[-1]->{'text_context'}}, 'ctx_math';
   push @{$self->{'formatting_context'}->[-1]->{'math_style'}}, $math_style;
 
-  my $result = $self->_convert($root);
+  my $result = _convert($self, $root);
 
   _pop_context($self);
 
@@ -1332,32 +1418,91 @@ my $fancyhdr_preamble =
 # TODO translation
 my $default_title = 'No Title';
 
-sub _latex_header() {
+sub _enc_usepackage($) {
+  my $output_encoding = shift;
+
+  my $usepackages = '';
+  my $fontenc = 'T1';
+  if (defined($output_encoding) and $output_encoding ne '') {
+    my $encoding = $output_encoding;
+    if (exists($LaTeX_encoding_names_map{$output_encoding})) {
+      ($encoding, $fontenc) = @{$LaTeX_encoding_names_map{$output_encoding}};
+    }
+    $usepackages .= "\\usepackage[$encoding]{inputenc}\n";
+  }
+  $usepackages .= "\\usepackage[$fontenc]{fontenc}\n";
+
+  return $usepackages;
+}
+
+sub _latex_header($) {
   my $self = shift;
+
   # LaTeX code appearing after packages.  Do it first to be able to
   # select packages based on the code output here.
   my $header_code = '';
   my $settitle;
-  if ($self->{'settitle_tree'}) {
-    $settitle = $self->convert_tree($self->{'settitle_tree'});
+  if (exists($self->{'settitle_tree'})) {
+    # we are out of main document conversion context
+    _push_new_context($self, 'settitle');
+    $settitle = _convert($self, $self->{'settitle_tree'});
+    _pop_context($self);
   } else {
     $settitle = $default_title;
   }
   $header_code .= "\\makeatletter\n";
 
+  # this command is redefined for headings to include the "Chapter" name
+  # and the chapter number if in a @chapter or @appendix, but set to
+  # empty by @unnumbered.
+  $header_code .= "\\newcommand{\\Texinfothechapterheading}{}\n";
+  $header_code .= "\\newtitlemark{\\Texinfothechapterheading}%\n";
+
+  # this command is redefined when reaching appendices
+  $header_code .= "\\newcommand{\\Texinfoheadingchaptername}{\\chaptername}\n";
+  $header_code .= "\\newtitlemark{\\Texinfoheadingchaptername}%\n";
+
   # for @thistitle and headers
   $header_code .= "\\newcommand{\\Texinfosettitle}{$settitle}%\n";
-  if ($self->{'collected_includes'}) {
+  if (exists($self->{'collected_includes'})) {
     $header_code .= "\\newcommand{\\Texinfotheinclude}{}%\n";
+  $header_code .= "\\newtitlemark{\\Texinfotheinclude}%\n";
   }
   $header_code .= "\n";
 
+  if (exists($self->{'need_parttitle'})) {
+    $header_code .= "\\newcommand{\\Texinfoparttitle}{}\n\n";
+  }
+  foreach my $txi_unnumbered_latex(sort(
+                         keys(%texinfo_unnumbered_macros_toc_latex))) {
+    my $latex_command
+      = $texinfo_unnumbered_macros_toc_latex{$txi_unnumbered_latex};
+    $header_code
+       .= "\\newcommand{\\${txi_unnumbered_latex}}[1]{\\${latex_command}*{#1}\n"
+         ."\\addcontentsline{toc}{${latex_command}}{\\protect\\textbf{#1}}%\n";
+    if ($txi_unnumbered_latex eq 'Texinfounnumberedchapter') {
+      $header_code
+     .= "\\renewcommand{\\Texinfothechapterheading}{}%\n";
+      $header_code
+     .= "\\chaptermark{#1}%\n";
+    } elsif ($txi_unnumbered_latex eq 'Texinfounnumberedsection') {
+      $header_code .= "\\sectionmark{#1}%\n";
+    } elsif ($txi_unnumbered_latex eq 'Texinfounnumberedpart'
+        and exists($self->{'need_parttitle'})) {
+      $header_code .= "\\renewcommand{\\Texinfoparttitle}{#1}%\n";
+    }
+    $header_code .= "}%\n\n";
+  }
+  $header_code .= "\\newcommand{\\Texinfochapter}[1]{\\chapter{#1}\n"
+ ."\\renewcommand{\\Texinfothechapterheading}{\\Texinfoheadingchaptername{} \\thechapter{} }%\n";
+  $header_code .= "}%\n\n";
+
   my $floats;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $floats = $self->{'document'}->floats_information();
   }
 
-  if ($floats) {
+  if (defined($floats)) {
     my $floats_extension = $self->get_conf('LATEX_FLOATS_FILE_EXTENSION');
     foreach my $normalized_float_type
                            (sort(keys(%{$self->{'normalized_float_latex'}}))) {
@@ -1367,19 +1512,21 @@ sub _latex_header() {
         my $float_type = '';
         if ($normalized_float_type ne '') {
           _push_new_context($self, 'float_type '.$normalized_float_type);
-          my $float = $floats->{$normalized_float_type}->[0];
-          my $float_type = _convert($self, $float->{'args'}->[0]);
+          my $float_and_section = $floats->{$normalized_float_type}->[0];
+          my ($float, $float_section) = @$float_and_section;
+          $float_type
+            = _convert($self,
+                       $float->{'contents'}->[0]->{'contents'}->[0]);
           _pop_context($self);
         }
         $header_code .= "% new float for type `$normalized_float_type'\n";
         $header_code
-           .= "\\newfloat{$latex_float_name}{htb}{$floats_extension}[chapter]
-\\floatname{$latex_float_name}{$float_type}
-";
+         .= "\\newfloat{$latex_float_name}{htb}{$floats_extension}[chapter]\n"
+           ."\\floatname{$latex_float_name}{$float_type}\n";
       }
     }
   }
-  if ($self->{'index_entries'}
+  if (exists($self->{'index_entries'})
       and scalar(keys(%{$self->{'index_entries'}}))) {
     # FIXME with noclearpage looks more like regular Texinfo output, as indices
     # are output in the flow of the text, not as separate chapter/section-like
@@ -1397,7 +1544,7 @@ sub _latex_header() {
   }
   # define additional commands used in @*table description format
   foreach my $command (sort(keys(%description_command_new_commands))) {
-    if ($self->{'description_format_commands'}->{$command}) {
+    if (exists($self->{'description_format_commands'}->{$command})) {
       $header_code .= '% command used in \description format for '.$command."\n";
       $header_code .= "\\newcommand"
                       .$description_command_new_commands{$command}."%\n";
@@ -1405,10 +1552,11 @@ sub _latex_header() {
     }
   }
   foreach my $command_context (sort(keys(%style_brace_format_command_new_commands))) {
-    if ($self->{'style_brace_format_commands'}->{$command_context}) {
+    if (exists($self->{'style_brace_format_commands'}->{$command_context})) {
       foreach my $command
          (sort(keys(%{$style_brace_format_command_new_commands{$command_context}}))) {
-        if ($self->{'style_brace_format_commands'}->{$command_context}->{$command}) {
+        if (exists($self->{'style_brace_format_commands'}
+                                         ->{$command_context}->{$command})) {
           $header_code .= '% style command for '.$command
                           ." in '$command_context' formatting context\n";
           $header_code .= "\\newcommand"
@@ -1438,7 +1586,7 @@ sub _latex_header() {
 
 ';
 
-  if ($self->{'packages'}->{'babel'}) {
+  if (exists($self->{'packages'}->{'babel'})) {
     $header_code .= '
 % this allows to select languages based on bcp47 codes.  bcp47 is a superset
 % of the LL_CC ISO 639-2 LL ISO 3166 CC information of @documentlanguage
@@ -1451,8 +1599,9 @@ sub _latex_header() {
 
   # disactivate microtype for fixed-width environments
   if (scalar(keys(%{$self->{'fixed_width_environments'}}))) {
-    if ($self->{'packages'}->{'microtype'}) {
-      foreach my $no_microtype_environment (sort(keys(%{$self->{'fixed_width_environments'}}))) {
+    if (exists($self->{'packages'}->{'microtype'})) {
+      foreach my $no_microtype_environment (
+                      sort(keys(%{$self->{'fixed_width_environments'}}))) {
         $header_code .= "\\AtBeginEnvironment{$no_microtype_environment}"
                         ."{\\microtypesetup{activate=false}}\n";
       }
@@ -1479,7 +1628,7 @@ sub _latex_header() {
 
 ';
 
-  if ($self->{'packages'}->{'caption'}) {
+  if (exists($self->{'packages'}->{'caption'})) {
     $header_code .= '% environment for non floating floats
 \newenvironment{'."$non_floating_float_environment".'}
   {\ignorespaces}
@@ -1488,23 +1637,23 @@ sub _latex_header() {
 ';
   }
 
-  if ($self->{'page_styles'}->{'single'}) {
+  if (exists($self->{'page_styles'}->{'single'})) {
     $header_code .=
-'\newpagestyle{single}{\sethead[\chaptername{} \thechapter{} \chaptertitle{}][][\thepage]
-                              {\chaptername{} \thechapter{} \chaptertitle{}}{}{\thepage}}
+'\newpagestyle{single}{\sethead[\Texinfothechapterheading{}\chaptertitle{}][][\thepage]
+                              {\Texinfothechapterheading{}\chaptertitle{}}{}{\thepage}}
 
 ';
   }
 
-  if ($self->{'page_styles'}->{'double'}) {
+  if (exists($self->{'page_styles'}->{'double'})) {
     $header_code .=
 '\newpagestyle{double}{\sethead[\thepage{}][][\Texinfosettitle]
-                              {\chaptername{} \thechapter{} \chaptertitle{}}{}{\thepage}}
+                              {\Texinfothechapterheading{}\chaptertitle{}}{}{\thepage}}
 
 ';
   }
 
-  if ($self->{'page_styles'}->{'doublepagenum'}) {
+  if (exists($self->{'page_styles'}->{'doublepagenum'})) {
     $header_code .=
 '\newpagestyle{doublepagenum}{\sethead[\thepage{}][][]
                               {}{}{\thepage}}
@@ -1512,7 +1661,7 @@ sub _latex_header() {
 ';
   }
 
-  if ($self->{'page_styles'}->{'singlepagenum'}) {
+  if (exists($self->{'page_styles'}->{'singlepagenum'})) {
     $header_code .=
 '\newpagestyle{singlepagenum}{\sethead[][][\thepage{}]
                               {}{}{\thepage}}
@@ -1520,7 +1669,7 @@ sub _latex_header() {
 ';
   }
 
-  if ($self->{'extra_definitions'}->{'Texinfonopagebreakheading'}) {
+  if (exists($self->{'extra_definitions'}->{'Texinfonopagebreakheading'})) {
     $header_code .=
 '% avoid pagebreak and headings setting for a sectioning command
 \newcommand{\Texinfonopagebreakheading}[2]{{\let\clearpage\relax \let\cleardoublepage\relax \let\thispagestyle\Texinfoplaceholder #1{#2}}}
@@ -1528,7 +1677,7 @@ sub _latex_header() {
 ';
   }
 
-  if ($self->{'packages'}->{'mdframed'}) {
+  if (exists($self->{'packages'}->{'mdframed'})) {
    $header_code .= '% the mdframed style for @cartouche
 \mdfdefinestyle{Texinfocartouche}{
 innertopmargin=10pt, innerbottommargin=10pt,%
@@ -1537,7 +1686,7 @@ roundcorner=10pt}
 ';
   }
 
-  if ($self->{'packages'}->{'embrac'}) {
+  if (exists($self->{'packages'}->{'embrac'})) {
     # in order to have brackets and parenthese upright in slanted typewriter
     # \textsl{\texttt, \EmbracMakeKnown{texttt} is needed.  However, we only
     # set it locally, otherwise \hyperref in \texttt can break.
@@ -1595,61 +1744,56 @@ roundcorner=10pt}
 \usepackage{etoolbox}
 \usepackage{titleps}
 ';
-    my $fontenc = 'T1';
-    if ($self->{'output_encoding_name'}) {
-      my $output_encoding = $self->{'output_encoding_name'};
-      my $encoding = $output_encoding;
-      if (defined($LaTeX_encoding_names_map{$output_encoding})) {
-        ($encoding, $fontenc) = @{$LaTeX_encoding_names_map{$output_encoding}};
-      }
-      $class_and_usepackage_begin .= "\\usepackage[$encoding]{inputenc}\n";
-    }
-    $class_and_usepackage_begin .= "\\usepackage[$fontenc]{fontenc}\n";
+    my $enc_usepackages = _enc_usepackage($self->{'output_encoding_name'});
+    $class_and_usepackage_begin .= $enc_usepackages;
   }
   my $usepackage_end = $self->get_conf('END_USEPACKAGE');
   if (!defined($usepackage_end)) {
-    if ($self->{'index_entries'}
+    #if (exists($self->{'packages'}->{'appendix'})) {
+    #  $usepackage_end .= "\\usepackage[toc]{appendix}\n";
+    #}
+    if (exists($self->{'index_entries'})
         and scalar(keys(%{$self->{'index_entries'}}))) {
       $usepackage_end .= "\\usepackage{imakeidx}\n";
     }
-    if ($self->{'packages'}->{'needspace'}) {
+    if (exists($self->{'packages'}->{'needspace'})) {
       $usepackage_end .= "\\usepackage{needspace}\n";
     }
-    if ($self->{'packages'}->{'microtype'}) {
+    if (exists($self->{'packages'}->{'microtype'})) {
       $usepackage_end .= "\\usepackage[activate=false]{microtype}\n";
     }
-    if ($self->{'packages'}->{'array'}) {
+    if (exists($self->{'packages'}->{'array'})) {
       $usepackage_end .= "\\usepackage{array}\n";
     }
-    if ($self->{'packages'}->{'embrac'}) {
+    if (exists($self->{'packages'}->{'embrac'})) {
       $usepackage_end .= "\\usepackage{embrac}\n";
       $usepackage_end .= "\\usepackage{expl3}\n";
     }
-    if ($self->{'packages'}->{'tabularx'}) {
+    if (exists($self->{'packages'}->{'tabularx'})) {
       $usepackage_end .= "\\usepackage{tabularx}\n";
     }
-    if ($self->{'packages'}->{'mdframed'}) {
+    if (exists($self->{'packages'}->{'mdframed'})) {
       # framemethod=tikz needed for roundcorners for @cartouche
       $usepackage_end .= "\\usepackage[framemethod=tikz]{mdframed}\n";
     }
-    if ($self->{'packages'}->{'caption'}) {
+    if (exists($self->{'packages'}->{'caption'})) {
       # capt-of gives an error for float.t float_in_block_commands test
       #$usepackage_end .= "\\usepackage{capt-of}\n";
       $usepackage_end .= "\\usepackage{caption}\n";
     }
-    if ($self->{'packages'}->{'fontsize'}) {
+    if (exists($self->{'packages'}->{'fontsize'})) {
       $usepackage_end .= "\\usepackage{fontsize}\n";
     }
     if (scalar(keys(%{$self->{'list_environments'}}))) {
       $usepackage_end .= "\\usepackage{enumitem}\n";
     }
-    if ($self->{'packages'}->{'geometry'}) {
+    if (exists($self->{'packages'}->{'geometry'})) {
       $usepackage_end .= "\\usepackage{geometry}\n";
     }
-    if ($floats) {
+    if (defined($floats)) {
       $usepackage_end .= "\\usepackage{float}\n";
     }
-    if ($self->{'packages'}->{'babel'}) {
+    if (exists($self->{'packages'}->{'babel'})) {
       $usepackage_end .= "\\usepackage{babel}\n";
     }
     # Documentation says to include last
@@ -1662,14 +1806,13 @@ roundcorner=10pt}
 }
 
 # return LaTeX output code for informative @-commands.
-sub _informative_command_output($$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $value = shift;
+sub _informative_command_output($$) {
+  my ($self, $cmdname) = @_;
 
   if ($cmdname eq 'documentlanguage') {
     my $language = $self->get_conf($cmdname);
+    Texinfo::Convert::Utils::switch_lang_translations($self, $language,
+                                $self->get_conf('COMMAND_LINE_ENCODING'));
     $language =~ s/_/-/;
     $self->{'packages'}->{'babel'} = 1;
     return "\\selectlanguage{$language}%\n";
@@ -1753,6 +1896,8 @@ sub _informative_command_output($$)
   return '';
 }
 
+# Defaults for LaTeX documents.  If set to those values, do not output
+# anything.
 my %LaTeX_defaults = (
   'firstparagraphindent' => 'none',
   'fonttextsize' => 11,
@@ -1760,26 +1905,24 @@ my %LaTeX_defaults = (
   'microtype' => 'off',
 );
 
-sub _latex_begin_output($)
-{
+sub _latex_begin_output($) {
   my $self = shift;
 
-  #my $header = "\n";
-  my $header = "";
+  my $result_text = "";
   # Special treatment for setchapternewpage, we want to avoid
   # a useless headings set just below
-  $header .= "% set default for \@setchapternewpage\n";
+  $result_text .= "% set default for \@setchapternewpage\n";
   my $heading_set;
   if (defined($self->get_conf('setchapternewpage'))) {
     my $setchapternewpage_result;
     ($setchapternewpage_result, $heading_set)
       = _set_chapter_new_page($self, $self->get_conf('setchapternewpage'));
-    $header .= $setchapternewpage_result;
+    $result_text .= $setchapternewpage_result;
   }
   my $heading = $self->get_conf('headings');
   if (defined($heading) and (not defined($heading_set)
                              or $heading_set ne $heading)) {
-    $header .= _set_headings($self, $heading);
+    $result_text .= _set_headings($self, $heading);
   }
 
   # only output if different from default
@@ -1787,47 +1930,79 @@ sub _latex_begin_output($)
     my $conf_value = $self->get_conf($informative_cmdname);
     if (defined($conf_value)
         and $conf_value ne $LaTeX_defaults{$informative_cmdname}) {
-      $header .= _informative_command_output($self, $informative_cmdname);
+      $result_text .= _informative_command_output($self, $informative_cmdname);
     }
   }
   foreach my $informative_cmdname ('documentlanguage', 'pagesizes',
                                                'paragraphindent') {
     my $conf_value = $self->get_conf($informative_cmdname);
-    if (defined ($conf_value)) {
-      $header .= _informative_command_output($self, $informative_cmdname);
+    if (defined($conf_value)) {
+      $result_text .= _informative_command_output($self, $informative_cmdname);
     }
   }
 
   foreach my $cmdname (sort(keys(%paper_geometry_commands))) {
     if (defined($self->get_conf($cmdname))) {
-      $header .= _informative_command_output($self, $cmdname);
+      $result_text .= _informative_command_output($self, $cmdname);
     }
   }
 
-  $header .= "\n";
-  return $header;
+  $result_text .= "\n";
+  return $result_text;
 }
 
-sub _begin_document($)
-{
+sub _tableofcontents_after_title($$;$) {
+  my ($self, $global_commands, $restore_pagenums) = @_;
+
+  my $result = '';
+
+  if (exists($global_commands->{'contents'})
+      and not (defined($self->get_conf('CONTENTS_OUTPUT_LOCATION'))
+               and $self->get_conf('CONTENTS_OUTPUT_LOCATION') eq 'inline')) {
+    my $sections_list = $self->{'document'}->sections_list();
+
+    if (defined($sections_list) and scalar(@$sections_list)) {
+      if ($restore_pagenums) {
+        $result .= _set_headings($self, 'pagenum');
+      }
+      $result .= "\\tableofcontents\\newpage\n";
+    }
+  }
+
+  return $result;
+}
+
+sub _begin_document($) {
   my $self = shift;
 
   my $result = '';
   $result .= '\begin{document}
 ';
   my $global_commands;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $global_commands = $self->{'document'}->global_commands_information();
   }
 
-  if ($global_commands
-      and ($global_commands->{'titlepage'}
-           or $global_commands->{'shorttitlepage'})) {
+  return if (!defined($global_commands));
+
+  my $with_maketitle = (exists($global_commands->{'maketitle'}));
+
+  my $with_title_page = (exists($global_commands->{'titlepage'})
+                   or exists($global_commands->{'shorttitlepage'}));
+
+  if ($with_maketitle or $with_title_page) {
     $result .= "\n";
     $result .= $front_main_matter_definitions{$documentclass}->{'front'}."\n";
     $result .= _set_headings($self, 'off');
 
-    if ($global_commands->{'titlepage'}) {
+    if ($with_maketitle) {
+      # do nothing here, output the titlepage where @maketitle appears
+      # TODO instaed of doing the formatting of the title page explicitly,
+      # we could format \title and \author here, and call \maketitle.
+      # There is no subtitle in maketitle, though, so we may want to do
+      # it only if there is no subtitle.  But then the formatting of the
+      # title page with and without subtitle would be quite different.
+    } elsif (exists($global_commands->{'titlepage'})) {
       my $element = $global_commands->{'titlepage'};
       # Start a group such that the changes are forgotten when front cover
       # is done.
@@ -1843,13 +2018,13 @@ sub _begin_document($)
     \\vglue\\titlepagetopglue\n";
       $self->{'titlepage_formatting'} = {'in_front_cover' => 1};
       _push_new_context($self, 'titlepage');
-      $result .= $self->_convert({'contents' => $element->{'contents'}});
+      $result .= _convert($self, {'contents' => $element->{'contents'}});
       _pop_context($self);
       $result .= _finish_front_cover_page($self);
       $result .= "\\end{titlepage}\n";
     } else {
       my $element = $global_commands->{'shorttitlepage'};
-      my $title_text = _title_font($self, $element);
+      my $title_text = _title($self, $element);
       $result .= "\\begin{titlepage}\n";
       $result .= "{\\raggedright $title_text}\n";
       # first newpage ends the title page, phantom and second newpage
@@ -1859,49 +2034,37 @@ sub _begin_document($)
     }
   }
 
-  if ($global_commands and $global_commands->{'contents'}
-      and not (defined($self->get_conf('CONTENTS_OUTPUT_LOCATION'))
-               and $self->get_conf('CONTENTS_OUTPUT_LOCATION') eq 'inline')) {
-    my $sections_list;
-    if ($self->{'document'}) {
-      $sections_list = $self->{'document'}->sections_list();
-    }
+  if (!$with_maketitle) {
+    $result .= _tableofcontents_after_title($self, $global_commands,
+                                            $with_title_page);
 
-    if ($sections_list) {
-      if ($global_commands->{'titlepage'}
-          or $global_commands->{'shorttitlepage'}) {
-        $result .= _set_headings($self, 'pagenum');
-      }
-      $result .= "\\tableofcontents\\newpage\n";
+    if ($with_title_page) {
+      $result .= $front_main_matter_definitions{$documentclass}->{'main'}."\n";
+      $result .= _set_headings($self, $self->get_conf('headings'));
     }
-  }
-
-  if ($global_commands
-      and ($global_commands->{'titlepage'}
-           or $global_commands->{'shorttitlepage'})) {
-    $result .= $front_main_matter_definitions{$documentclass}->{'main'}."\n";
-    $result .= _set_headings($self, $self->get_conf('headings'));
   }
 
   return $result;
 }
 
-sub _latex_footer {
-  return
-'\end{document}
-';
+sub _latex_footer($) {
+  my $self = shift;
+
+  my $result = '';
+  #if (exists($self->{'appendix_done'})) {
+  #  $result .= "\\end{appendices}\n";
+  #}
+  $result .= "\\end{document}\n";
+  return $result;
 }
 
 # all the new contexts should be created with that function
 # PREFORMATTED_CONTEXT and NON_FLOATING_COMMANDS can be specified, for
 # instance if the preformatted context is common with the surrounding
 # context, as is the case for floats.
-sub _push_new_context($$;$$)
-{
-  my $self = shift;
-  my $context_name = shift;
-  my $preformatted_context = shift;
-  my $non_floating_commands = shift;
+sub _push_new_context($$;$$) {
+  my ($self, $context_name, $preformatted_context,
+      $non_floating_commands) = @_;
 
   push @{$self->{'formatting_context'}},
      {
@@ -1909,7 +2072,7 @@ sub _push_new_context($$;$$)
        'context_name' => $context_name,
        'dot_not_end_sentence' => 0,
        'embrac' => [],
-       'in_quotation' => 0,
+       'quotations_authors' => [],
        'in_sectioning_command_heading' => 0,
        'in_skipped_node_top' => 0,
        'in_custom_heading' => 0,
@@ -1931,13 +2094,12 @@ sub _push_new_context($$;$$)
 }
 
 # for debug
-sub _show_top_context_stack($)
-{
+sub _show_top_context_stack($) {
   my $self = shift;
 
   my $top_context = $self->{'formatting_context'}->[-1];
   my @all_keys;
-  foreach my $key (sort (keys (%$top_context))) {
+  foreach my $key (sort(keys(%$top_context))) {
     my $key_str = $key;
     # keep only the first letters to have something not too long
     $key_str =~ s/(.{4}).*/$1/s;
@@ -1945,7 +2107,7 @@ sub _show_top_context_stack($)
     my $context_item_value;
     if (not defined($context_item)) {
       $context_item_value = 'UNDEF';
-    } elsif (ref ($context_item) eq 'ARRAY') {
+    } elsif (ref($context_item) eq 'ARRAY') {
       $context_item_value = join('|', @$context_item);
     } else {
       $context_item_value = $context_item;
@@ -1955,15 +2117,14 @@ sub _show_top_context_stack($)
   return scalar(@{$self->{'formatting_context'}})." ".join('; ', @all_keys);
 }
 
-sub _pop_context($)
-{
+sub _pop_context($) {
   my $self = shift;
+
   pop @{$self->{'formatting_context'}};
 }
 
 # FIXME should $ ~ be protected?
-sub _protect_url($$)
-{
+sub _protect_url($$) {
   my ($self, $text) = @_;
 
   $text =~ s/([{}\\#%])/\\$1/g;
@@ -1971,9 +2132,9 @@ sub _protect_url($$)
 }
 
 # in index entries !"@ have special meaning and need to be quoted with "
-sub _protect_index_text($)
-{
+sub _protect_index_text($) {
   my $text = shift;
+
   $text =~ s/([!|"@])/"$1/g;
 
   # if " is preceded by \ it does not quote the next character unless the
@@ -1983,8 +2144,7 @@ sub _protect_index_text($)
 }
 
 # Protect LaTeX special characters.
-sub _protect_text($$)
-{
+sub _protect_text($$) {
   my ($self, $text) = @_;
 
   if ($self->{'formatting_context'}->[-1]->{'text_context'}->[-1] eq 'ctx_math') {
@@ -2034,8 +2194,7 @@ sub _protect_text($$)
 # pagenum heading is not in Texinfo, it is used for the Table of Contents,
 # to avoid an ugly Chapter 0 that would be there for the default page
 # styles.
-sub _set_headings($$)
-{
+sub _set_headings($$) {
   my ($self, $headings_spec) = @_;
 
   my $headings_type;
@@ -2081,19 +2240,19 @@ my %custom_headings_map = (
 
 # this function converts the specification to LaTex and add or
 # replace the footing or heading specifications.
-sub _set_custom_headings($$$)
-{
+sub _set_custom_headings($$$) {
   my ($self, $cmdname, $headings_spec_element) = @_;
+
   my ($head_or_foot, $page_spec) = @{$custom_headings_map{$cmdname}};
 
   my $location_index = -1;
   my @headings = ('', '', '');
   _push_new_context($self, 'custom_heading');
   $self->{'formatting_context'}->[-1]->{'in_custom_heading'} = 1;
-  if ($headings_spec_element) {
+  if (defined($headings_spec_element)) {
     foreach my $location_heading_spec (@{$headings_spec_element->{'contents'}}) {
       $location_index++;
-      my $heading = $self->_convert($location_heading_spec);
+      my $heading = _convert($self, $location_heading_spec);
       $heading =~ s/^\s*//;
       $heading =~ s/\s*$//;
       $headings[$location_index] = $heading;
@@ -2107,9 +2266,9 @@ sub _set_custom_headings($$$)
   } else {
     @replaced_specs = ($page_spec);
   }
-  my $first_custom_heading;
+  my $is_first_custom_heading;
   if (not exists($self->{'custom_heading'})) {
-    $first_custom_heading = 1;
+    $is_first_custom_heading = 1;
     $self->{'custom_heading'} = {$head_or_foot => {}};
   } elsif (!exists($self->{'custom_heading'}->{$head_or_foot})) {
     $self->{'custom_heading'}->{$head_or_foot} = {};
@@ -2117,18 +2276,16 @@ sub _set_custom_headings($$$)
   foreach my $spec (@replaced_specs) {
     $self->{'custom_heading'}->{$head_or_foot}->{$spec} = \@headings;
   }
-  return _format_heading_command($self, $first_custom_heading);
+  return _format_heading_command($self, $is_first_custom_heading);
 }
 
 my @head_foot_order = ('head', 'foot');
 my @even_odd_order = (['E', 'bracket'], ['O', 'brace']);
-sub _format_heading_command($$)
-{
-  my $self = shift;
-  my $first_custom_heading = shift;
+sub _format_heading_command($$) {
+  my ($self, $is_first_custom_heading) = @_;
 
   my $result = '';
-  if ($first_custom_heading) {
+  if ($is_first_custom_heading) {
     $result .= "\\newpagestyle{custom}{%\n";
   } else {
     $result .= "\\renewpagestyle{custom}{%\n";
@@ -2182,12 +2339,11 @@ my %setchapternewpage_new_page_spec_code = (
 
 # Note that the code should probably be different if the default code
 # was not distinctive enough
-sub _set_chapter_new_page($$)
-{
+sub _set_chapter_new_page($$) {
   my ($self, $setchapternewpage_spec) = @_;
 
   my $substituted_code;
-  if (defined($self->{'prev_chapter_new_page_substitution'})) {
+  if (exists($self->{'prev_chapter_new_page_substitution'})) {
     $substituted_code = $self->{'prev_chapter_new_page_substitution'};
   } else {
     $substituted_code = $default_chapter_page_code;
@@ -2221,15 +2377,13 @@ foreach my $small_font_preformatted_command (
   $small_font_preformatted_commands{$small_font_preformatted_command} = 1;
 }
 
-sub _open_preformatted($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _open_preformatted($$) {
+  my ($self, $element) = @_;
 
   my $command
       = $self->{'formatting_context'}->[-1]->{'preformatted_context'}->[-1];
 
-  if ($preformatted_code_commands{$command}) {
+  if (exists($preformatted_code_commands{$command})) {
     push @{$self->{'formatting_context'}->[-1]->{'code'}}, 1;
   }
 
@@ -2238,42 +2392,36 @@ sub _open_preformatted($$)
   $self->{'fixed_width_environments'}->{'Texinfopreformatted'} = 1;
   # The % comments out the newline to avoid extra vertical space.
 
-  if ($preformatted_code_commands{$command}) {
+  if (exists($preformatted_code_commands{$command})) {
     $result .= '\\ttfamily ';
   }
-  if ($small_font_preformatted_commands{$command}) {
+  if (exists($small_font_preformatted_commands{$command})) {
     $result .= "\\$small_font_size ";
   }
   return $result;
 }
 
-sub _close_preformatted($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _close_preformatted($$) {
+  my ($self, $element) = @_;
 
   my $command
      = $self->{'formatting_context'}->[-1]->{'preformatted_context'}->[-1];
-  if ($preformatted_code_commands{$command}) {
+  if (exists($preformatted_code_commands{$command})) {
     pop @{$self->{'formatting_context'}->[-1]->{'code'}};
   }
   return '\\end{Texinfopreformatted}'."\n";
 }
 
-sub _open_preformatted_command($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub _open_preformatted_command($$) {
+  my ($self, $command) = @_;
 
   push @{$self->{'formatting_context'}->[-1]->{'preformatted_context'}},
          $command;
   return '';
 }
 
-sub _close_preformatted_command($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub _close_preformatted_command($$) {
+  my ($self, $command) = @_;
 
   my $old_context
     = pop @{$self->{'formatting_context'}->[-1]->{'preformatted_context'}};
@@ -2281,10 +2429,8 @@ sub _close_preformatted_command($$)
   return '';
 }
 
-sub _open_preformatted_stack($$)
-{
-  my $self = shift;
-  my $stack = shift;
+sub _open_preformatted_stack($$) {
+  my ($self, $stack) = @_;
 
   my $result = '';
   foreach my $preformatted_command (@$stack) {
@@ -2293,10 +2439,8 @@ sub _open_preformatted_stack($$)
   return $result;
 }
 
-sub _close_preformatted_stack($$)
-{
-  my $self = shift;
-  my $stack = shift;
+sub _close_preformatted_stack($$) {
+  my ($self, $stack) = @_;
 
   my $result = '';
   foreach my $preformatted_command (reverse @$stack) {
@@ -2305,46 +2449,59 @@ sub _close_preformatted_stack($$)
   return $result;
 }
 
-sub _title_font($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _title($$) {
+  my ($self, $element) = @_;
 
-  if ($element->{'args'} and $element->{'args'}->[0]->{'contents'}) {
+  if (exists($element->{'contents'}->[0]->{'contents'})) {
     # in Texinfo TeX seems a bit smaller, but LARGE seems too small
     my $result = "{\\huge \\bfseries ";
-    $result .= _convert($self, $element->{'args'}->[0]);
+    $result .= _convert($self, $element->{'contents'}->[0]);
     $result .= '}';
     return $result;
   }
   return '';
 }
 
-sub _set_environment_options($$$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $element = shift;
+sub _title_font($$) {
+  my ($self, $element) = @_;
+
+  if (exists($element->{'contents'})
+      and exists($element->{'contents'}->[0]->{'contents'})) {
+    # in Texinfo TeX seems a bit smaller, but LARGE seems too small
+    my $result = "{\\huge \\bfseries ";
+    $result .= _convert($self, $element->{'contents'}->[0]);
+    $result .= '}';
+    return $result;
+  }
+  return '';
+}
+
+sub _set_environment_options($$$) {
+  my ($self, $command, $element) = @_;
 
   if (exists($LaTeX_environment_options{$command})) {
-   my $option = $LaTeX_environment_options{$command};
-   if ($command eq 'cartouche'
-       and $element->{'args'} and $element->{'args'}->[0]
-       and $element->{'args'}->[0]->{'contents'}
-       and @{$element->{'args'}->[0]->{'contents'}}) {
-      $option
-        = {'mdframed' => $option->{'mdframed'}
-                      . ', frametitle={' . $self->_convert({'contents'
-                           => $element->{'args'}->[0]->{'contents'}}) .'}'};
+    my $option = $LaTeX_environment_options{$command};
+    if ($command eq 'cartouche') {
+      # arguments_line type element
+      my $arguments_line = $element->{'contents'}->[0];
+      my $block_line_arg = $arguments_line->{'contents'}->[0];
+      if (exists($block_line_arg->{'contents'})) {
+        $option
+          = {'mdframed' => $option->{'mdframed'} . ', frametitle={'
+               . _convert($self, {'contents' => $block_line_arg->{'contents'}})
+               .'}'};
+      }
     }
     return $option;
   }
 
   if ($command eq 'enumerate') {
     my $environment = $LaTeX_environment_commands{$command}[0];
-    if ($element->{'extra'} and
-        exists($element->{'extra'}->{'enumerate_specification'})) {
-      my $specification = $element->{'extra'}->{'enumerate_specification'};
+    my $arguments_line = $element->{'contents'}->[0];
+    my $block_line_arg = $arguments_line->{'contents'}->[0];
+    if (exists($block_line_arg->{'contents'})
+        and exists($block_line_arg->{'contents'}->[0]->{'text'})) {
+      my $specification = $block_line_arg->{'contents'}->[0]->{'text'};
       if ($specification eq 'a') {
         return {$environment => 'label=\alph*.'};
       } elsif ($specification eq 'A') {
@@ -2356,22 +2513,33 @@ sub _set_environment_options($$$)
       } elsif ($specification =~ /^[A-Z]+$/) {
         return {$environment
              => 'label=\Alph*.,start='.(ord($specification) - ord('A') + 1)};
-      } else {
+      } elsif ($specification =~ /^\d+$/) {
         return {$environment => "start=$specification"};
       }
     }
+    # both for no argument and bogus argument
+    return {$environment => "start=1"};
   } elsif ($command eq 'itemize') {
+    # arguments_line type element
     my $environment = $LaTeX_environment_commands{$command}[0];
-    if ($element->{'extra'} and $element->{'extra'}->{'command_as_argument'}
-        and $element->{'extra'}->{'command_as_argument'}->{'cmdname'} eq 'w') {
+    my $arguments_line = $element->{'contents'}->[0];
+    my $block_line_arg = $arguments_line->{'contents'}->[0];
+    my $command_as_argument_name;
+    my $prepended_element
+      = Texinfo::Common::itemize_line_prepended_element($block_line_arg);
+    if (defined($prepended_element)) {
+      $command_as_argument_name = $prepended_element->{'cmdname'};
+    }
+    if (defined($command_as_argument_name)
+        and $command_as_argument_name eq 'w') {
       # the result with \hbox{} would probably have been the same,
       # but using an empty label is more consistent with the Texinfo manual
       return {$environment => 'label={}'};
-    } elsif ($element->{'args'} and $element->{'args'}->[0]->{'contents'}) {
+    } elsif (exists($block_line_arg->{'contents'})) {
       # NOTE when @itemize is in a preformatted environment (@example...),
       # we are not in a preformatted type here, such that the conversion
       # does not take into account the preformatted environment.  Ok or best.
-      my $itemize_label = _convert($self, $element->{'args'}->[0]);
+      my $itemize_label = _convert($self, $block_line_arg);
       if ($itemize_label ne '') {
         return {$environment => 'label='.$itemize_label};
       }
@@ -2380,55 +2548,58 @@ sub _set_environment_options($$$)
   return undef;
 }
 
-sub _xtable_description_command_format($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _xtable_description_command_format($$) {
+  my ($self, $element) = @_;
 
-  if ($element->{'extra'}
-      and $element->{'extra'}->{'command_as_argument'}) {
-    my $command_as_argument
-      = $element->{'extra'}->{'command_as_argument'}->{'cmdname'};
-    $command_as_argument = 'code' if ($command_as_argument eq 'kbd'
+  # arguments_line type element
+  my $arguments_line = $element->{'contents'}->[0];
+  my $block_line_arg = $arguments_line->{'contents'}->[0];
+
+  my $command_as_argument
+    = Texinfo::Common::block_line_argument_command($block_line_arg);
+
+  if (defined($command_as_argument)) {
+    my $command_as_arg_name = $command_as_argument->{'cmdname'};
+    $command_as_arg_name = 'code' if ($command_as_arg_name eq 'kbd'
                                       and _kbd_code_style($self));
-    if (exists($description_command_format{$command_as_argument})
-        and $description_command_format{$command_as_argument} ne '') {
+    if (exists($description_command_format{$command_as_arg_name})
+        and $description_command_format{$command_as_arg_name} ne '') {
       # gather for outputting in the preamble if associated to a new command
-      if (exists($description_command_new_commands{$command_as_argument})) {
-        $self->{'description_format_commands'}->{$command_as_argument} = 1;
-      } elsif ($style_brace_format_command_new_commands{'cmd_text'}
-                                                     ->{$command_as_argument}) {
+      if (exists($description_command_new_commands{$command_as_arg_name})) {
+        $self->{'description_format_commands'}->{$command_as_arg_name} = 1;
+      } elsif (exists($style_brace_format_command_new_commands{'cmd_text'}
+                                                 ->{$command_as_arg_name})) {
         $self->{'style_brace_format_commands'}->{'cmd_text'}
-                                                 ->{$command_as_argument} = 1;
+                                                 ->{$command_as_arg_name} = 1;
       }
-      return $description_command_format{$command_as_argument}
+      return $description_command_format{$command_as_arg_name}
     }
   }
   return undef;
 }
 
-sub _kbd_code_style($)
-{
+sub _kbd_code_style($) {
   my $self = shift;
+
   my $kbdinputstyle = $self->get_conf('kbdinputstyle');
   return (defined($kbdinputstyle)
           and ($kbdinputstyle eq 'code'
             or ($kbdinputstyle eq 'example'
               and (not (scalar(@{$self->{'formatting_context'}->[-1]
                                                    ->{'preformatted_context'}})
-                        and $preformatted_code_commands{
-                                       $self->{'formatting_context'}->[-1]
-                                         ->{'preformatted_context'}->[-1]})))));
+                        and exists($preformatted_code_commands{
+                                     $self->{'formatting_context'}->[-1]
+                                       ->{'preformatted_context'}->[-1]}))))));
 }
 
-sub _finish_front_cover_page($)
-{
+sub _finish_front_cover_page($) {
   my $self = shift;
+
   my $result = '';
-  if ($self->{'titlepage_formatting'}
+  if (exists($self->{'titlepage_formatting'})
       and $self->{'titlepage_formatting'}->{'in_front_cover'}) {
     # add a rule if there was a @title (same as in Texinfo TeX)
-    if ($self->{'titlepage_formatting'}->{'title'}) {
+    if (exists($self->{'titlepage_formatting'}->{'title'})) {
       delete $self->{'titlepage_formatting'}->{'title'};
       $result .= '\vskip4pt \hrule height 2pt width \hsize
   \vskip\titlepagebottomglue
@@ -2440,11 +2611,12 @@ sub _finish_front_cover_page($)
   return $result;
 }
 
-sub _tree_anchor_label {
+sub _tree_anchor_label($) {
   my $node_content = shift;
 
-  my $label = Texinfo::Convert::NodeNameNormalization::convert_to_identifier
-    ({'contents' => $node_content});
+  my $label
+   = Texinfo::Convert::NodeNameNormalization::convert_to_node_identifier(
+       Texinfo::TreeElement::new({'contents' => $node_content}));
   return "anchor:$label";
 }
 
@@ -2453,13 +2625,13 @@ my %LaTeX_see_index_commands_text = (
   'seealso' => 'seealso'
 );
 
-sub _index_entry($$)
-{
-  my $self = shift;
-  my $element = shift;
-  if ($element->{'extra'} and $element->{'extra'}->{'index_entry'}) {
+sub _index_entry($$) {
+  my ($self, $element) = @_;
+
+  if (exists($element->{'extra'})
+      and exists($element->{'extra'}->{'index_entry'})) {
     my $indices_information;
-    if ($self->{'document'}) {
+    if (exists($self->{'document'})) {
       $indices_information = $self->{'document'}->indices_information();
     }
 
@@ -2468,7 +2640,7 @@ sub _index_entry($$)
                                            $indices_information);
     my $entry_index_name = $entry->{'index_name'};
     my $index_name = $entry_index_name;
-    if ($index_info->{'merged_in'}) {
+    if (exists($index_info->{'merged_in'})) {
       $index_name
         = $index_info->{'merged_in'};
     }
@@ -2477,12 +2649,8 @@ sub _index_entry($$)
       $in_code = 1;
     }
     my @subindex_commands = ($element);
-    my $current_element = $element;
-    while ($current_element->{'extra'}
-      and $current_element->{'extra'}->{'subentry'}) {
-      $current_element = $current_element->{'extra'}->{'subentry'};
-      push @subindex_commands, $current_element;
-    }
+    Texinfo::Common::collect_subentries($element,
+                                        \@subindex_commands);
     _push_new_context($self, 'index_entry');
     $self->{'formatting_context'}->[-1]->{'index'} = 1;
     my @result;
@@ -2528,13 +2696,15 @@ sub _index_entry($$)
     }
     my $seeresult = '';
     foreach my $seecommand (('seeentry', 'seealso')) {
-      if ($element->{'extra'}->{$seecommand}
-          and $element->{'extra'}->{$seecommand}->{'args'}->[0]) {
-        my $seeconverted = _convert($self,
-                 $element->{'extra'}->{$seecommand}->{'args'}->[0]);
+      my $referred_element
+        = Texinfo::Common::index_entry_referred_entry($element,
+                                                      $seecommand);
+      if (defined($referred_element)) {
+        my $seeconverted
+          = _convert($self, $referred_element);
         $seeresult = '|'.$LaTeX_see_index_commands_text{$seecommand}.'{'
-                   .$seeconverted.'}';
-         last;
+                        .$seeconverted.'}';
+        last;
       }
     }
     _pop_context($self);
@@ -2544,10 +2714,9 @@ sub _index_entry($$)
 }
 
 # turn off embrac for an opening @-command
-sub _stop_embrac
-{
-  my $self = shift;
-  my $result = shift;
+sub _stop_embrac($$) {
+  my ($self, $result) = @_;
+
   my $did_stop_embrac = 0;
 
   if ($self->{'formatting_context'}->[-1]->{'embrac'}
@@ -2562,11 +2731,8 @@ sub _stop_embrac
 
 # turn on embrac, should be after closing an @-command that lead
 # to turning off embrac
-sub _restart_embrac_if_needed
-{
-  my $self = shift;
-  my $result = shift;
-  my $did_stop_embrac = shift;
+sub _restart_embrac_if_needed($$$) {
+  my ($self, $result, $did_stop_embrac) = @_;
 
   if ($did_stop_embrac) {
     $self->{'formatting_context'}->[-1]->{'embrac'}->[-1]->{'status'} = 1;
@@ -2575,25 +2741,22 @@ sub _restart_embrac_if_needed
   return $result;
 }
 
-sub _include_file_name($$)
-{
-  my $self = shift;
-  my $source_mark = shift;
+sub _include_file_name($$) {
+  my ($self, $source_mark) = @_;
+
   my $file_name;
-  if ($source_mark->{'element'} and $source_mark->{'element'}->{'args'}
-      and scalar (@{$source_mark->{'element'}->{'args'}})) {
+  if (exists($source_mark->{'element'})
+      and exists($source_mark->{'element'}->{'contents'})) {
     _push_new_context($self, 'include');
-    $file_name = $self->_convert($source_mark->{'element'}->{'args'}->[0]);
+    $file_name = _convert($self, $source_mark->{'element'}->{'contents'}->[0]);
     _pop_context($self);
     $file_name = undef if ($file_name !~ /\S/);
   }
   return $file_name;
 }
 
-sub _convert_def_line($$)
-{
-  my $self = shift;
-  my $element =shift;
+sub _convert_def_line($$) {
+  my ($self, $element) = @_;
 
   my $result = '';
   my ($category_element, $class_element,
@@ -2602,14 +2765,14 @@ sub _convert_def_line($$)
   if (defined($category_element) or defined($class_element)
       or defined($type_element) or defined($name_element)) {
     my $command;
-    if ($Texinfo::Common::def_aliases{$element->{'extra'}->{'def_command'}}) {
+    if (exists($Texinfo::Common::def_aliases{$element->{'extra'}->{'def_command'}})) {
       $command
        = $Texinfo::Common::def_aliases{$element->{'extra'}->{'def_command'}};
     } else {
       $command = $element->{'extra'}->{'def_command'};
     }
 
-    my $deftypefnnewline = ($self->get_conf('deftypefnnewline')
+    my $with_deftypefnnewline = ($self->get_conf('deftypefnnewline')
            and $self->get_conf('deftypefnnewline') eq 'on'
            and ($command eq 'deftypefn' or $command eq 'deftypeop'));
 
@@ -2620,7 +2783,10 @@ sub _convert_def_line($$)
 
     my $converted_category;
     my $category
-      = Texinfo::Convert::Utils::definition_category_tree($self, $element);
+      = Texinfo::Convert::Utils::definition_category_tree($element,
+                                     $self->{'current_lang_translations'},
+                                     $self->get_conf('COMMAND_LINE_ENCODING'),
+                                             $self->get_conf('DEBUG'));
     if (defined($category)) {
       # category is converted in normal text context
       my $converted = _convert($self, $category);
@@ -2651,14 +2817,14 @@ sub _convert_def_line($$)
     # the def* line except for the category is converted in code context
     push @{$self->{'formatting_context'}->[-1]->{'code'}}, 1;
 
-    if ($type_element) {
+    if (defined($type_element)) {
       $def_line_result .= _convert($self, $type_element);
-      if ($deftypefnnewline) {
-       if (defined($converted_category)) {
-          $def_line_result .= "}& $converted_category\\\\\n\\texttt{"
-        } else {
-          $def_line_result .= "}\\\\\n\\texttt{";
-        }
+      if ($with_deftypefnnewline) {
+        if (defined($converted_category)) {
+           $def_line_result .= "}& $converted_category\\\\\n\\texttt{"
+         } else {
+           $def_line_result .= "}\\\\\n\\texttt{";
+         }
       } else {
         $def_line_result .= ' ';
       }
@@ -2668,9 +2834,9 @@ sub _convert_def_line($$)
     # embrac, like texttt and need to have the symbol undefined
     # such that they can be redefined later
     my $known_embrac_commands;
-    if ($arguments) {
+    if (defined($arguments)) {
       $def_line_result .= $def_space;
-      if ($Texinfo::Common::def_no_var_arg_commands{$command}) {
+      if (exists($Texinfo::Common::def_no_var_arg_commands{$command})) {
         $def_line_result .= _convert($self, $arguments);
       } else {
         $self->{'packages'}->{'embrac'} = 1;
@@ -2702,7 +2868,7 @@ sub _convert_def_line($$)
     pop @{$self->{'formatting_context'}->[-1]->{'no_eol'}};
 
     $def_line_result .= "& $converted_category\n"
-      if (defined($converted_category) and not $deftypefnnewline);
+      if (defined($converted_category) and not $with_deftypefnnewline);
 
     $def_line_result .= "\\end{tabularx}\n";
     # Add commands associated to embrac, prepended to be before tabularx.
@@ -2735,11 +2901,121 @@ sub _convert_def_line($$)
   $result .= _index_entry($self, $element);
 }
 
+sub _format_title($$) {
+  my ($self, $element) = @_;
+
+  my $result = '';
+  my $title_text = _title($self, $element);
+  # FIXME In Texinfo TeX the interline space seems more even
+  $result .= "{\\raggedright $title_text}\n";
+  # same formatting for the rule as in Texinfo TeX
+  $result .= "\\vskip 4pt \\hrule height 4pt width \\hsize \\vskip 4pt\n";
+  return $result;
+}
+
+
+sub _make_title($$) {
+  my ($self, $document) = @_;
+
+  my $result = '';
+
+  my $title_page_info
+    = Texinfo::Convert::Utils::get_titlepage_publication_info($document);
+  if (defined($title_page_info)) {
+    my $has_title = 0;
+    $result .= "\\begin{titlepage}\n";
+    if (exists($title_page_info->{'title'})) {
+      $has_title = 1;
+
+      foreach my $element (@{$title_page_info->{'title'}}) {
+        $result .= _format_title($self, $element);
+      }
+    }
+    if (exists($title_page_info->{'subtitle'})) {
+      foreach my $element (@{$title_page_info->{'subtitle'}}) {
+        $result .= _convert($self, $element);
+      }
+    }
+    if (exists($title_page_info->{'author'})) {
+      my $first_author = 1;
+      foreach my $element (@{$title_page_info->{'author'}}) {
+        if (exists($element->{'contents'}->[0]->{'contents'})) {
+          if ($first_author) {
+            # first author, add space before
+            $result .= "\\vskip 0pt plus 1filll\n";
+            $first_author = 0;
+          }
+          my $author_name = _convert($self,
+              {'contents' => $element->{'contents'}->[0]->{'contents'}});
+          # use \leftline as in Texinfo TeX
+          # FIXME In Texinfo TeX the interline space between @author lines
+          # seems better
+          $result .= "\\leftline{\\Large \\bfseries $author_name}%\n";
+        }
+      }
+    }
+    if ($has_title) {
+      $result .= '\vskip 4pt \hrule height 2pt width \hsize
+';
+    }
+
+    if (exists($title_page_info->{'copying'})
+        or exists($title_page_info->{'publication'})) {
+      # the phantom is added such that successive new pages create blank pages
+      $result .= "\\newpage{}%\n\\phantom{blabla}%\n";
+      $result .= "\\vskip 0pt plus 1filll\n";
+
+      if (exists($title_page_info->{'copying'})) {
+        $result .= _convert($self,
+              {'contents' => $title_page_info->{'copying'}->{'contents'}});
+      }
+      if (exists($title_page_info->{'publication'})) {
+        $result .= "\n";
+        $result .= _convert($self,
+              {'contents' => $title_page_info->{'publication'}->{'contents'}});
+      }
+    }
+    $result .= "\\end{titlepage}\n";
+  }
+  return $result;
+}
+
+sub _format_brace_command($$) {
+  my ($self, $cmdname) = @_;
+
+  if ($cmdname eq 'lbracechar') {
+    $cmdname = '{';
+  } elsif ($cmdname eq 'rbracechar') {
+    $cmdname = '}';
+  }
+
+  # Index entries need balanced braces so we can't use \{ and \}.
+  if ($self->{'formatting_context'}->[-1]->{'index'}) {
+    if ($cmdname eq '{') {
+      if ($self->{'formatting_context'}->[-1]->{'text_context'}->[-1]
+           eq 'ctx_math') {
+        return '\\lbrace{}';
+      } else {
+        return '\\textbraceleft{}';
+      }
+    } elsif ($cmdname eq '}') {
+      if ($self->{'formatting_context'}->[-1]->{'text_context'}->[-1]
+           eq 'ctx_math') {
+        return '\\rbrace{}';
+      } else {
+        return '\\textbraceright{}';
+      }
+    }
+  } else {
+    # always protect, even in math mode
+    return "\\$cmdname";
+  }
+}
+
 sub _convert($$);
 
 # Convert the Texinfo tree under $ELEMENT
-sub _convert($$)
-{
+sub _convert($$) {
   my ($self, $element) = @_;
 
   if ($self->{'debug'}) {
@@ -2752,8 +3028,8 @@ sub _convert($$)
 
   my $result = '';
 
-  if ($self->{'collected_includes'}) {
-    if ($element->{'source_marks'}) {
+  if (exists($self->{'collected_includes'})) {
+    if (exists($element->{'source_marks'})) {
       foreach my $source_mark (@{$element->{'source_marks'}}) {
         if ($source_mark->{'sourcemark_type'} eq 'include') {
           my $file_name;
@@ -2774,7 +3050,7 @@ sub _convert($$)
               }
             }
             if (scalar(@{$self->{'collected_includes'}})) {
-              my $revious_include_info = pop @{$self->{'collected_includes'}};
+              my $previous_include_info = pop @{$self->{'collected_includes'}};
             }
             if (scalar(@{$self->{'collected_includes'}})) {
               $file_name = $self->{'collected_includes'}->[-1]->[1];
@@ -2794,25 +3070,26 @@ sub _convert($$)
   my $type = $element->{'type'};
   my $cmdname = $element->{'cmdname'};
 
-  if ((defined($type) and $self->{'ignored_types'}->{$type})
+  if ((defined($type) and exists($self->{'ignored_types'}->{$type}))
       # ignore command as argument inserted in order to use the default
       # setting for @itemize if there is no argument
-      or ($element->{'info'} and $element->{'info'}->{'inserted'}
-          and $element->{'parent'} and $element->{'parent'}->{'parent'}
-          and $element->{'parent'}->{'parent'}->{'cmdname'}
+      or (exists($element->{'info'}) and $element->{'info'}->{'inserted'}
+          and exists($element->{'parent'})
+          and exists($element->{'parent'}->{'parent'})
+          and exists($element->{'parent'}->{'parent'}->{'cmdname'})
           and $element->{'parent'}->{'parent'}->{'cmdname'} eq 'itemize')
        or (defined($cmdname)
-            and ($self->{'ignored_commands'}->{$cmdname}
-                 or ($Texinfo::Commands::brace_commands{$cmdname}
+            and (exists($self->{'ignored_commands'}->{$cmdname})
+                 or (exists($Texinfo::Commands::brace_commands{$cmdname})
                      and $Texinfo::Commands::brace_commands{$cmdname} eq 'inline'
                      and $cmdname ne 'inlinefmtifelse'
-                     and (($inline_format_commands{$cmdname}
-                          and (!$element->{'extra'}
-                               or !$element->{'extra'}->{'format'}
+                     and ((exists($inline_format_commands{$cmdname})
+                          and (!exists($element->{'extra'})
+                               or !exists($element->{'extra'}->{'format'})
                                or !$self->{'expanded_formats'}
                                       ->{$element->{'extra'}->{'format'}}))
-                         or (!$inline_format_commands{$cmdname}
-                             and (!$element->{'extra'}
+                         or (!exists($inline_format_commands{$cmdname})
+                             and (!exists($element->{'extra'})
                      or !defined($element->{'extra'}->{'expand_index'})))))))) {
     return $result;
   }
@@ -2821,29 +3098,35 @@ sub _convert($$)
     my $node_element;
     if (defined($cmdname) and $cmdname eq 'node') {
       $node_element = $element;
-    } elsif (defined($cmdname) and $cmdname eq 'part' and $element->{'extra'}
-             and $element->{'extra'}->{'part_following_node'}) {
-      $node_element = $element->{'extra'}->{'part_following_node'};
+    } elsif (defined($cmdname) and $cmdname eq 'part'
+             and exists($self->{'document'})) {
+      my $sections_list = $self->{'document'}->sections_list();
+      my $part_relations
+       = $sections_list->[$element->{'extra'}->{'section_number'} -1];
+      if (exists($part_relations->{'part_following_node'})) {
+        $node_element = $part_relations->{'part_following_node'}->{'element'};
+      }
     }
-    if (($node_element
-         and not ($node_element->{'extra'}
-                  and $node_element->{'extra'}->{'normalized'}
+    if ((defined($node_element)
+         and not (exists($node_element->{'extra'})
+                  and exists($node_element->{'extra'}->{'normalized'})
                   and $node_element->{'extra'}->{'normalized'} eq 'Top'))
          or (defined($type) and $type eq 'ignored_top_node_paragraph')
         or (defined($cmdname) and $cmdname eq 'part')) {
       $self->{'formatting_context'}->[-1]->{'in_skipped_node_top'} = 0;
     } elsif (not ((defined($cmdname)
-                   and ($informative_commands{$cmdname}
-                        or $sectioning_heading_commands{$cmdname}
+                   and (exists($informative_commands{$cmdname})
+                        or exists($sectioning_heading_commands{$cmdname})
                         or $cmdname eq 'float'
-                        or $cmdname eq 'anchor'))
-                   or ($type and $type eq 'paragraph'))) {
+                        or $cmdname eq 'anchor'
+                        or $cmdname eq 'namedanchor'))
+                   or (defined($type) and $type eq 'paragraph'))) {
       return '';
     }
   }
 
   # in ignorable spaces, keep only form feeds.
-  if ($type and $self->{'ignorable_space_types'}->{$type}) {
+  if (defined($type) and exists($self->{'ignorable_space_types'}->{$type})) {
     if ($type eq 'spaces_after_close_brace') {
       if ($element->{'text'} =~ /\f/) {
         $result = '\par{}';
@@ -2852,7 +3135,7 @@ sub _convert($$)
     return $result;
   }
 
-  if ($type and ($type eq 'empty_line')) {
+  if (defined($type) and ($type eq 'empty_line')) {
     if ($element->{'text'} =~ /\f/) {
       $result .= '\par{}';
     }
@@ -2860,21 +3143,21 @@ sub _convert($$)
   }
 
   # process text
-  if (defined($element->{'text'})) {
+  if (exists($element->{'text'})) {
     $result .= _protect_text($self, $element->{'text'});
     return $result;
   }
 
   # for displaymath that closes the preformatted
   my $preformatted_to_reopen;
-  if ($cmdname) {
+  if (defined($cmdname)) {
     my $unknown_command;
     my $command_format_context = 'cmd_text';
     if ($self->{'formatting_context'}->[-1]->{'text_context'}->[-1] eq 'ctx_math') {
       $command_format_context = 'cmd_math';
     }
     my $did_stop_embrac;
-    if (defined($nobrace_symbol_text{$cmdname})) {
+    if (exists($nobrace_symbol_text{$cmdname})) {
       if ($cmdname eq ':') {
         if ($command_format_context ne 'cmd_math') {
           $result .= "\\\@";
@@ -2885,12 +3168,23 @@ sub _convert($$)
               and $self->{'formatting_context'}->[-1]->{'no_eol'}->[-1]) {
             # in tabularx in @def* we ignore @*
             $result .= ' ';
+          } elsif ($self->{'formatting_context'}->[-1]
+                                         ->{'in_sectioning_command_heading'}) {
+            # add command to substitute a space in table of contents
+            # if in heading command.
+            # In internal horizontal or vertical mode, convert explicit line
+            # breaks from @* into spaces for page heading lines.  The
+            # code is based on Texinfo TeX code, but with a different
+            # code for the case where an end of line is output.
+            $result .= "\\texorpdfstring{"
+                  ."\\ifinner\\unskip\\space\\ignorespaces"
+                  ."\\else\\leavevmode{}\\\\\\fi}{ }";
           } else {
-            # FIXME \leavevmode{} is added to avoid
+            # NOTE \leavevmode{} is added to avoid
             # ! LaTeX Error: There's no line here to end.
-            # but it is not clearly correct
+            #$result .= "\\ifinner\\unskip\\space\\ignorespaces".
+            #           "\\else\\leavevmode{}\\\\\\fi%\n";
             $result .= "\\leavevmode{}\\\\";
-            #$result = "\\linebreak[4]\n";
           }
         } else {
           if ($self->{'formatting_context'}->[-1]->{'math_style'}->[-1]
@@ -2912,27 +3206,7 @@ sub _convert($$)
         $result .= "\\-{}";
 
       } elsif ($cmdname eq '{' or $cmdname eq '}') {
-        # Index entries need balanced braces so we can't use \{ and \}.
-        if ($self->{'formatting_context'}->[-1]->{'index'}) {
-          if ($cmdname eq '{') {
-            if ($self->{'formatting_context'}->[-1]->{'text_context'}->[-1]
-                 eq 'ctx_math') {
-                $result .= '\\lbrace{}';
-            } else {
-                $result .= '\\textbraceleft{}';
-            }
-          } elsif ($cmdname eq '}') {
-            if ($self->{'formatting_context'}->[-1]->{'text_context'}->[-1]
-                 eq 'ctx_math') {
-                $result .= '\\rbrace{}';
-            } else {
-                $result .= '\\textbraceright{}';
-            }
-          }
-        } else {
-          # always protect, even in math mode
-          $result .= "\\$cmdname";
-        }
+        $result .= _format_brace_command($self, $cmdname);
       } elsif ($cmdname eq '\\'
              and $self->{'formatting_context'}->[-1]->{'text_context'}->[-1]
                  eq 'ctx_math') {
@@ -2943,13 +3217,9 @@ sub _convert($$)
       return $result;
     } elsif (exists($brace_no_arg_commands{$cmdname})) {
       my $converted_command = $cmdname;
-      if ($cmdname eq 'click' and $element->{'extra'}
-        and exists($element->{'extra'}->{'clickstyle'})) {
-        $converted_command = $element->{'extra'}->{'clickstyle'};
-      }
       if ($self->{'output_characters'}) {
         my $encoding = $self->{'output_encoding_name'};
-        if ($letter_no_arg_commands{$converted_command}) {
+        if (exists($letter_no_arg_commands{$converted_command})) {
           my $conversion
            = Texinfo::Convert::Unicode::brace_no_arg_command($converted_command,
                                                              $encoding);
@@ -2983,6 +3253,9 @@ sub _convert($$)
                                                           ->{$converted_command}
             # TODO translation
             .'}{error}'
+        } elsif ($converted_command eq 'lbracechar'
+                   or $converted_command eq 'rbracechar') {
+          $result .= _format_brace_command($self, $converted_command);
         } else {
           $result .= $LaTeX_no_arg_brace_commands{$command_format_context}
                                                          ->{$converted_command};
@@ -2992,7 +3265,7 @@ sub _convert($$)
       }
       return $result;
     # commands with braces
-    } elsif ($accent_commands{$cmdname}) {
+    } elsif (exists($accent_commands{$cmdname})) {
       if ($self->{'output_characters'}) {
         my $encoding = $self->{'output_encoding_name'};
         my $sc;
@@ -3002,17 +3275,17 @@ sub _convert($$)
       } else {
         my $accent_arg = '';
 
-        if ($LaTeX_accent_commands{$command_format_context}->{$cmdname}) {
+        if (exists($LaTeX_accent_commands{$command_format_context}->{$cmdname})) {
           $result
            .= "\\$LaTeX_accent_commands{$command_format_context}->{$cmdname}\{";
-          if ($element->{'args'}) {
-            $accent_arg = _convert($self, $element->{'args'}->[0]);
+          if (exists($element->{'contents'})) {
+            $accent_arg = _convert($self, $element->{'contents'}->[0]);
           }
           $result .= $accent_arg;
           $result .= '}';
         } elsif ($cmdname eq 'dotless') {
-          if ($element->{'args'}) {
-            $accent_arg = _convert($self, $element->{'args'}->[0]);
+          if (exists($element->{'contents'})) {
+            $accent_arg = _convert($self, $element->{'contents'}->[0]);
           }
           if ($accent_arg eq 'i' or $accent_arg eq 'j') {
             if ($command_format_context eq 'cmd_math') {
@@ -3028,14 +3301,14 @@ sub _convert($$)
           return $result;
         # accent without math mode command, use slanted text
         } elsif ($command_format_context eq 'cmd_math'
-                 and $LaTeX_accent_commands{'cmd_text'}->{$cmdname}) {
+                 and exists($LaTeX_accent_commands{'cmd_text'}->{$cmdname})) {
           $result
                .= "\\textsl{\\$LaTeX_accent_commands{'cmd_text'}->{$cmdname}\{";
           # we do not want accents within to be math accents
-          if ($element->{'args'}) {
+          if (exists($element->{'contents'})) {
             push @{$self->{'formatting_context'}->[-1]->{'text_context'}},
                  'ctx_text';
-            $accent_arg = _convert($self, $element->{'args'}->[0]);
+            $accent_arg = _convert($self, $element->{'contents'}->[0]);
             my $old_context
               = pop @{$self->{'formatting_context'}->[-1]->{'text_context'}};
           }
@@ -3045,7 +3318,7 @@ sub _convert($$)
       }
       return $result;
     } elsif (exists($LaTeX_style_brace_commands{'cmd_text'}->{$cmdname})
-         or ($element->{'type'}
+         or (exists($element->{'type'})
              and $element->{'type'} eq 'definfoenclose_command')) {
       my $did_stop_embrac = 0;
       ($result, $did_stop_embrac) = _stop_embrac($self, $result)
@@ -3057,12 +3330,12 @@ sub _convert($$)
       } else {
         $formatted_cmdname = $cmdname;
       }
-      if ($brace_code_commands{$cmdname}) {
+      if (exists($brace_code_commands{$cmdname})) {
         push @{$self->{'formatting_context'}->[-1]->{'code'}}, 1;
       } elsif ($roman_style_commands{$cmdname}) {
         push @{$self->{'formatting_context'}->[-1]->{'code'}}, 0;
       }
-      if ($self->{'quotes_map'}->{$formatted_cmdname}) {
+      if (exists($self->{'quotes_map'}->{$formatted_cmdname})) {
         $result .= $self->{'quotes_map'}->{$formatted_cmdname}->[0];
       }
       my $command_format_context = $command_format_context;
@@ -3090,8 +3363,8 @@ sub _convert($$)
         }
         $result .= "$LaTeX_style_command\{";
       }
-      if ($element->{'args'}) {
-        $result .= _convert($self, $element->{'args'}->[0]);
+      if ($element->{'contents'}) {
+        $result .= _convert($self, $element->{'contents'}->[0]);
       }
       if ($LaTeX_style_brace_commands{$command_format_context}
                                                    ->{$formatted_cmdname}) {
@@ -3109,11 +3382,13 @@ sub _convert($$)
       return $result;
     } elsif ($def_line_commands{$cmdname}) {
       $result .= _convert_def_line($self, $element);
+      return $result;
     } elsif ($cmdname eq 'dmn') {
       $result .= '\\thinspace ';
-      if ($element->{'args'}) {
-        $result .= _convert($self, $element->{'args'}->[0]);
+      if ($element->{'contents'}) {
+        $result .= _convert($self, $element->{'contents'}->[0]);
       }
+      return $result;
     } elsif ($cmdname eq 'verb') {
       # NOTE \verb is forbidden in other macros in LaTeX.  We do
       # not enforce this constraint here, nor warn.  Checking
@@ -3132,8 +3407,8 @@ sub _convert($$)
       my @lines;
 
       push @{$self->{'formatting_context'}->[-1]->{'text_context'}}, 'ctx_raw';
-      if ($element->{'args'}) {
-        $contents = _convert($self, $element->{'args'}->[0]);
+      if ($element->{'contents'}) {
+        $contents = _convert($self, $element->{'contents'}->[0]);
         @lines = split /\n/, $contents, -1;
       }
       my $old_context
@@ -3159,8 +3434,8 @@ sub _convert($$)
       $result .= join "\\\\\n", @lines_out;
       return $result;
     } elsif ($cmdname eq 'image') {
-      if ($element->{'args'}
-          and $element->{'args'}->[0]->{'contents'}) {
+      if ($element->{'contents'}
+          and $element->{'contents'}->[0]->{'contents'}) {
         # distinguish text basefile used to find the file and
         # converted basefile with special characters escaped
         Texinfo::Convert::Text::set_options_code(
@@ -3168,7 +3443,7 @@ sub _convert($$)
         Texinfo::Convert::Text::set_options_encoding_if_not_ascii($self,
                                   $self->{'convert_text_options'});
         my $basefile = Texinfo::Convert::Text::convert_to_text(
-                                        $element->{'args'}->[0],
+                                        $element->{'contents'}->[0],
                                     $self->{'convert_text_options'});
         Texinfo::Convert::Text::reset_options_code(
                                  $self->{'convert_text_options'});
@@ -3208,14 +3483,14 @@ sub _convert($$)
         $converted_basefile =~ s/([%{}\\])/\\$1/g;
         my $image_file = $converted_basefile;
         my $width;
-        if ((@{$element->{'args'}} >= 2)
-              and defined($element->{'args'}->[1])
-              and $element->{'args'}->[1]->{'contents'}
-              and @{$element->{'args'}->[1]->{'contents'}}){
+        if ((@{$element->{'contents'}} >= 2)
+              and defined($element->{'contents'}->[1])
+              and $element->{'contents'}->[1]->{'contents'}
+              and @{$element->{'contents'}->[1]->{'contents'}}){
           push @{$self->{'formatting_context'}->[-1]->{'text_context'}},
                'ctx_raw';
           $width = _convert($self, {'contents'
-                         => $element->{'args'}->[1]->{'contents'}});
+                         => $element->{'contents'}->[1]->{'contents'}});
           my $old_context
             = pop @{$self->{'formatting_context'}->[-1]->{'text_context'}};
           die if ($old_context ne 'ctx_raw');
@@ -3224,14 +3499,14 @@ sub _convert($$)
           }
         }
         my $height;
-        if ((@{$element->{'args'}} >= 3)
-              and defined($element->{'args'}->[2])
-              and $element->{'args'}->[2]->{'contents'}
-              and @{$element->{'args'}->[2]->{'contents'}}) {
+        if ((@{$element->{'contents'}} >= 3)
+              and defined($element->{'contents'}->[2])
+              and $element->{'contents'}->[2]->{'contents'}
+              and @{$element->{'contents'}->[2]->{'contents'}}) {
           push @{$self->{'formatting_context'}->[-1]->{'text_context'}},
                'ctx_raw';
           $height = _convert($self, {'contents'
-                         => $element->{'args'}->[2]->{'contents'}});
+                         => $element->{'contents'}->[2]->{'contents'}});
           my $old_context
              = pop @{$self->{'formatting_context'}->[-1]->{'text_context'}};
           die if ($old_context ne 'ctx_raw');
@@ -3257,22 +3532,22 @@ sub _convert($$)
       }
       return $result;
     } elsif ($cmdname eq 'email') {
-      if ($element->{'args'}) {
+      if ($element->{'contents'}) {
         my $name;
         my $converted_name;
         my $email_arg;
         my $email_text;
-        if (scalar (@{$element->{'args'}}) == 2
-            and $element->{'args'}->[1]->{'contents'}) {
-          $name = $element->{'args'}->[1];
+        if (scalar (@{$element->{'contents'}}) == 2
+            and $element->{'contents'}->[1]->{'contents'}) {
+          $name = $element->{'contents'}->[1];
           $converted_name = _convert($self, $name);
         }
-        if ($element->{'args'}->[0]->{'contents'}) {
-          $email_arg = $element->{'args'}->[0];
+        if ($element->{'contents'}->[0]->{'contents'}) {
+          $email_arg = $element->{'contents'}->[0];
           Texinfo::Convert::Text::set_options_code(
                           $self->{'convert_text_options'});
           $email_text
-            = $self->_protect_url(Texinfo::Convert::Text::convert_to_text(
+            = _protect_url($self, Texinfo::Convert::Text::convert_to_text(
                                                     $email_arg,
                                        $self->{'convert_text_options'}));
           Texinfo::Convert::Text::reset_options_code(
@@ -3288,23 +3563,23 @@ sub _convert($$)
       }
       return $result;
     } elsif ($cmdname eq 'uref' or $cmdname eq 'url') {
-      if ($element->{'args'}) {
-        if (scalar(@{$element->{'args'}}) == 3
-             and $element->{'args'}->[2]->{'contents'}) {
+      if ($element->{'contents'}) {
+        if (scalar(@{$element->{'contents'}}) == 3
+             and $element->{'contents'}->[2]->{'contents'}) {
           unshift @{$self->{'current_contents'}->[-1]},
-                     $element->{'args'}->[2];
-        } elsif ($element->{'args'}->[0]->{'contents'}) {
-          my $url_arg = $element->{'args'}->[0];
+                     $element->{'contents'}->[2];
+        } elsif ($element->{'contents'}->[0]->{'contents'}) {
+          my $url_arg = $element->{'contents'}->[0];
           Texinfo::Convert::Text::set_options_code(
                                    $self->{'convert_text_options'});
-          my $url_text = $self->_protect_url(
+          my $url_text = _protect_url($self,
             Texinfo::Convert::Text::convert_to_text($url_arg,
                                  $self->{'convert_text_options'}));
           Texinfo::Convert::Text::reset_options_code(
                                    $self->{'convert_text_options'});
-          if (scalar(@{$element->{'args'}}) == 2
-              and $element->{'args'}->[1]->{'contents'}) {
-            my $description_text = _convert($self, $element->{'args'}->[1]);
+          if (scalar(@{$element->{'contents'}}) == 2
+              and $element->{'contents'}->[1]->{'contents'}) {
+            my $description_text = _convert($self, $element->{'contents'}->[1]);
             my $text = $self->cdt_string('{text} ({url})',
               {'text' => $description_text, 'url' => "\\nolinkurl{$url_text}"});
             $result .= "\\href{$url_text}{$text}";
@@ -3313,42 +3588,42 @@ sub _convert($$)
             $result .= "\\url{$url_text}";
             return $result;
           }
-        } elsif (scalar(@{$element->{'args'}}) == 2
-                 and defined($element->{'args'}->[1])
-                 and $element->{'args'}->[1]->{'contents'}
-                 and @{$element->{'args'}->[1]->{'contents'}}) {
+        } elsif (scalar(@{$element->{'contents'}}) == 2
+                 and defined($element->{'contents'}->[1])
+                 and $element->{'contents'}->[1]->{'contents'}
+                 and @{$element->{'contents'}->[1]->{'contents'}}) {
           unshift @{$self->{'current_contents'}->[-1]},
-            {'contents' => $element->{'args'}->[1]->{'contents'}};
+            {'contents' => $element->{'contents'}->[1]->{'contents'}};
         }
       }
       return $result;
     } elsif ($cmdname eq 'footnote') {
       _push_new_context($self, 'footnote');
       $result .= '\footnote{';
-      if ($element->{'args'}) {
-        $result .= $self->_convert($element->{'args'}->[0]);
+      if ($element->{'contents'}) {
+        $result .= _convert($self, $element->{'contents'}->[0]);
       }
       $result .= '}';
       _pop_context($self);
       return $result;
-    } elsif ($cmdname eq 'anchor') {
-      if ($element->{'args'}) {
+    } elsif ($cmdname eq 'anchor' or $cmdname eq 'namedanchor') {
+      if ($element->{'contents'}) {
         my $anchor_label
-           = _tree_anchor_label($element->{'args'}->[0]->{'contents'});
+           = _tree_anchor_label($element->{'contents'}->[0]->{'contents'});
         $result .= "\\label{$anchor_label}%\n";
       }
       return $result;
     } elsif ($ref_commands{$cmdname}) {
-      if ($element->{'args'} and scalar(@{$element->{'args'}})) {
+      if ($element->{'contents'} and scalar(@{$element->{'contents'}})) {
         my @args;
-        for my $arg (@{$element->{'args'}}) {
+        for my $arg (@{$element->{'contents'}}) {
           if (defined $arg->{'contents'} and @{$arg->{'contents'}}) {
             push @args, $arg;
           } else {
             push @args, undef;
           }
         }
-        my $node_arg = $element->{'args'}->[0];
+        my $node_arg = $element->{'contents'}->[0];
         if (($cmdname eq 'link' or $cmdname eq 'inforef')
             and scalar(@args) == 3) {
           $args[3] = $args[2]; # use as the manual argument
@@ -3395,8 +3670,19 @@ sub _convert($$)
           my $reference_node_content = $label_element->{'contents'};
 
           my $section_command;
-          if ($reference->{'extra'}->{'associated_section'}) {
-            $section_command = $reference->{'extra'}->{'associated_section'};
+          my $associated_title_command;
+          if ($reference->{'cmdname'} eq 'node' and $self->{'document'}
+              and $reference->{'extra'}
+              and $reference->{'extra'}->{'node_number'}) {
+            my $nodes_list = $self->{'document'}->nodes_list();
+            my $node_relations
+             = $nodes_list->[$reference->{'extra'}->{'node_number'} -1];
+            $associated_title_command
+              = $node_relations->{'associated_title_command'};
+          }
+
+          if ($associated_title_command) {
+            $section_command = $associated_title_command;
           } elsif ($reference->{'cmdname'} ne 'float') {
             my $normalized_name
               = $node_arg->{'extra'}->{'normalized'};
@@ -3411,8 +3697,7 @@ sub _convert($$)
               # otherwise it would have been associated in
               # _associate_other_nodes_to_sections.  Nothing to do in that case.
             } else {
-              # an anchor.  Find associated section using top level parent
-              # @-command.
+              # Find associated section using top level parent @-command.
               my $current = $reference;
               while ($current->{'parent'}) {
                 $current = $current->{'parent'};
@@ -3421,12 +3706,19 @@ sub _convert($$)
                   if ($current->{'cmdname'} ne 'node') {
                     $section_command = $current;
                   } else {
-                    if ($current->{'extra'}->{'associated_section'}) {
-                      $section_command
-                           = $current->{'extra'}->{'associated_section'};
-                    } elsif (exists($current->{'extra'}->{'normalized'})
+                    if ($self->{'document'}) {
+                      my $nodes_list = $self->{'document'}->nodes_list();
+                      my $node_relations
+                        = $nodes_list->[$current->{'extra'}->{'node_number'} -1];
+                      if ($node_relations->{'associated_section'}) {
+                        $section_command
+                         = $node_relations->{'associated_section'}->{'element'};
+                      }
+                    }
+                    if (!$section_command
+                        and (exists($current->{'extra'}->{'normalized'})
                              and $self->{'normalized_nodes_associated_section'}
-                                        ->{$current->{'extra'}->{'normalized'}}) {
+                                      ->{$current->{'extra'}->{'normalized'}})) {
                       $section_command
                         = $self->{'normalized_nodes_associated_section'}
                                            ->{$current->{'extra'}->{'normalized'}};
@@ -3460,7 +3752,9 @@ sub _convert($$)
           if (exists($reference->{'cmdname'})
               and $reference->{'cmdname'} eq 'float') {
             if ($reference->{'extra'}->{'float_type'} ne '') {
-              $float_type = _convert($self, $reference->{'args'}->[0]);
+              $float_type
+                = _convert($self,
+                           $reference->{'contents'}->[0]->{'contents'}->[0]);
             } else {
               $float_type = '';
             }
@@ -3489,10 +3783,22 @@ sub _convert($$)
             $name = $args[2];
           } elsif (not defined($float_type)) {
             if (defined($self->get_conf('xrefautomaticsectiontitle'))
-                and $self->get_conf('xrefautomaticsectiontitle') eq 'on'
-                and $section_command) {
-              $name = $section_command->{'args'}->[0];
-            } else {
+                and $self->get_conf('xrefautomaticsectiontitle') eq 'on') {
+              if (exists($reference->{'cmdname'})
+                  and $reference->{'cmdname'} eq 'namedanchor'
+                  and scalar(@{$reference->{'contents'}}) > 1
+                  and $reference->{'contents'}->[1]->{'contents'}) {
+                $name = $reference->{'contents'}->[1];
+              } elsif ($section_command) {
+                # arguments_line type element
+                my $arguments_line = $section_command->{'contents'}->[0];
+                # there may not be any argument at all for xrefname
+                if ($arguments_line->{'contents'}) {
+                  $name = $arguments_line->{'contents'}->[0];
+                }
+              }
+            }
+            if (!defined($name)) {
               $name = {'contents' => $reference_node_content};
             }
           }
@@ -3534,7 +3840,13 @@ sub _convert($$)
             # If an unwanted comma is added, follow the argument with a command such as @:
             if ($reference->{'cmdname'} and $reference->{'cmdname'} eq 'node'
                 and $section_command) {
-              if ($section_command->{'extra'}->{'section_level'} > 1) {
+              # @*heading and @xrefname
+              if (!defined($section_command->{'extra'}->{'section_level'})) {
+                # TODO translation
+                $reference_result
+  .= "\\hyperref[$reference_label]{[$name_text], page~\\pageref*{$reference_label}}";
+
+              } elsif ($section_command->{'extra'}->{'section_level'} > 1) {
                 # TODO command that could be used for translation \sectionname
                 # does not exist in the default case.  it is defined in the
                 # pagenote package together with \pagename which is page in
@@ -3544,8 +3856,13 @@ sub _convert($$)
   .= "\\hyperref[$reference_label]{Section~\\ref*{$reference_label} [$name_text], page~\\pageref*{$reference_label}}";
               } else {
                 # TODO translation
-                $reference_result
+                if ($section_command->{'cmdname'} =~ /appendix/) {
+                  $reference_result
+  .= "\\hyperref[$reference_label]{\\appendixname~\\ref*{$reference_label} [$name_text], page~\\pageref*{$reference_label}}";
+                } else {
+                  $reference_result
   .= "\\hyperref[$reference_label]{\\chaptername~\\ref*{$reference_label} [$name_text], page~\\pageref*{$reference_label}}";
+                }
               }
             } else {
               # anchor or document without sectioning commands
@@ -3619,26 +3936,27 @@ sub _convert($$)
       }
       return $result;
     } elsif ($explained_commands{$cmdname}) {
-      if ($element->{'args'}
-          and $element->{'args'}->[0]->{'contents'}) {
+      if ($element->{'contents'}
+          and $element->{'contents'}->[0]->{'contents'}) {
         # in abbr spaces never end a sentence.
         my $argument;
         if ($cmdname eq 'abbr') {
-          $argument = {'type' => '_dot_not_end_sentence',
-                       'contents' => [$element->{'args'}->[0]]};
+          $argument
+            = Texinfo::TreeElement::new({'type' => '_dot_not_end_sentence',
+                                'contents' => [$element->{'contents'}->[0]]});
         } else {
         # TODO in TeX, acronym is in a smaller font (1pt less).
-          $argument = $element->{'args'}->[0];
+          $argument = $element->{'contents'}->[0];
         }
-        if (scalar (@{$element->{'args'}}) == 2
-            and defined($element->{'args'}->[-1])
-            and $element->{'args'}->[-1]->{'contents'}
-            and @{$element->{'args'}->[-1]->{'contents'}}) {
+        if (scalar (@{$element->{'contents'}}) == 2
+            and defined($element->{'contents'}->[-1])
+            and $element->{'contents'}->[-1]->{'contents'}
+            and @{$element->{'contents'}->[-1]->{'contents'}}) {
           my $prepended
            = $self->cdt('{abbr_or_acronym} ({explanation})',
                         {'abbr_or_acronym' => $argument,
                          'explanation'
-                                   => $element->{'args'}->[-1]});
+                                   => $element->{'contents'}->[-1]});
           $result .= _convert($self, $prepended);
         } else {
           $result .= _convert($self, $argument);
@@ -3654,16 +3972,16 @@ sub _convert($$)
                                         ->{$element->{'extra'}->{'format'}})) {
         $arg_index = 2;
       }
-      if (scalar(@{$element->{'args'}}) > $arg_index
-         and defined($element->{'args'}->[$arg_index])
-         and $element->{'args'}->[$arg_index]->{'contents'}
-         and scalar(@{$element->{'args'}->[$arg_index]->{'contents'}})) {
+      if (scalar(@{$element->{'contents'}}) > $arg_index
+         and defined($element->{'contents'}->[$arg_index])
+         and $element->{'contents'}->[$arg_index]->{'contents'}
+         and scalar(@{$element->{'contents'}->[$arg_index]->{'contents'}})) {
         if ($cmdname eq 'inlineraw') {
           push @{$self->{'formatting_context'}->[-1]->{'text_context'}},
                'ctx_raw';
         }
         $result .= _convert($self, {'contents'
-                         => $element->{'args'}->[$arg_index]->{'contents'}});
+                       => $element->{'contents'}->[$arg_index]->{'contents'}});
         if ($cmdname eq 'inlineraw') {
           my $old_context
               = pop @{$self->{'formatting_context'}->[-1]->{'text_context'}};
@@ -3676,9 +3994,9 @@ sub _convert($$)
       if (not exists($block_commands{$cmdname})) {
         push @{$self->{'formatting_context'}->[-1]->{'math_style'}}, 'one-line';
         if ($cmdname eq 'math') {
-          if ($element->{'args'}) {
+          if ($element->{'contents'}) {
             $result .= '$';
-            $result .= _convert($self, $element->{'args'}->[0]);
+            $result .= _convert($self, $element->{'contents'}->[0]);
             $result .= '$';
           }
         }
@@ -3700,28 +4018,34 @@ sub _convert($$)
         }
       }
     } elsif ($cmdname eq 'caption' or $cmdname eq 'shortcaption') {
-      if (not defined($element->{'extra'})
-          or not defined($element->{'extra'}->{'float'})) {
+      my $float;
+      if ($element->{'parent'}
+          and $element->{'parent'}->{'cmdname'}
+          and $element->{'parent'}->{'cmdname'} eq 'float') {
+        $float = $element->{'parent'};
+      }
+      if (not defined($float)) {
         return $result;
       }
-      my $float = $element->{'extra'}->{'float'};
       my $shortcaption;
+      my ($float_caption, $float_shortcaption)
+        =Texinfo::Common::find_float_caption_shortcaption($float);
       if ($cmdname eq 'shortcaption') {
-        if ($float->{'extra'}->{'caption'}) {
+        if ($float_caption) {
           # nothing to do, will use @shortcaption when converting @caption
           return $result;
         } else {
           # shortcaption used as caption;
         }
       } else {
-        if ($float->{'extra'}->{'shortcaption'}) {
-          $shortcaption = $float->{'extra'}->{'shortcaption'};
+        if ($float_shortcaption) {
+          $shortcaption = $float_shortcaption;
         }
       }
       my $caption_text = '';
-      if ($element->{'args'}->[0]->{'contents'}) {
+      if ($element->{'contents'}->[0]->{'contents'}) {
         _push_new_context($self, 'latex_caption');
-        $caption_text = _convert($self, $element->{'args'}->[0]);
+        $caption_text = _convert($self, $element->{'contents'}->[0]);
         _pop_context($self);
       }
 
@@ -3742,9 +4066,10 @@ sub _convert($$)
       }
 
       if (defined($shortcaption)
-          and $shortcaption->{'args'}->[0]->{'contents'}) {
+          and $shortcaption->{'contents'}->[0]->{'contents'}) {
         _push_new_context($self, 'latex_shortcaption');
-        my $shortcaption_text = _convert($self, $shortcaption->{'args'}->[0]);
+        my $shortcaption_text
+          = _convert($self, $shortcaption->{'contents'}->[0]);
         _pop_context($self);
         $result .= '['.$shortcaption_text.']';
       }
@@ -3754,10 +4079,10 @@ sub _convert($$)
       $result .= _title_font($self, $element);
       return $result;
     } elsif ($cmdname eq 'U') {
-      if ($element->{'args'}
-          and $element->{'args'}->[0]->{'contents'}
-          and $element->{'args'}->[0]->{'contents'}->[0]->{'text'}) {
-        my $arg_text = $element->{'args'}->[0]->{'contents'}->[0]->{'text'};
+      if ($element->{'contents'}
+          and $element->{'contents'}->[0]->{'contents'}
+          and $element->{'contents'}->[0]->{'contents'}->[0]->{'text'}) {
+        my $arg_text = $element->{'contents'}->[0]->{'contents'}->[0]->{'text'};
 
         if (defined($arg_text)) {
           # Syntactic checks on the value were already done in Parser.pm,
@@ -3787,7 +4112,7 @@ sub _convert($$)
     } elsif ($cmdname eq 'value') {
       my $expansion = $self->cdt('@{No value for `{value}\'@}',
                                  {'value'
-                                    => $element->{'args'}->[0]});
+                                    => $element->{'contents'}->[0]});
       $expansion = {'type' => 'paragraph',
                     'contents' => [$expansion]};
       $result .= _convert($self, $expansion);
@@ -3838,46 +4163,56 @@ sub _convert($$)
                 $description_command_format;
       }
       if ($cmdname eq 'quotation' or $cmdname eq 'smallquotation') {
-        # this is only used to avoid @author converted as
-        # a @titlepage author, for a @quotation in @titlepage @author
-        $self->{'formatting_context'}->[-1]->{'in_quotation'} += 1;
-        if ($element->{'args'} and $element->{'args'}->[0]
-            and $element->{'args'}->[0]->{'contents'}
-            and @{$element->{'args'}->[0]->{'contents'}}) {
+        # to collect quotation authors elements
+        push @{$self->{'formatting_context'}->[-1]->{'quotations_authors'}}, [];
+        # arguments_line type element
+        my $arguments_line = $element->{'contents'}->[0];
+        my $block_line_arg = $arguments_line->{'contents'}->[0];
+        if ($block_line_arg->{'contents'}
+            and scalar(@{$block_line_arg->{'contents'}})) {
           my $prepended = $self->cdt('@b{{quotation_arg}:} ',
-                      {'quotation_arg' => $element->{'args'}->[0]});
-          $result .= $self->_convert($prepended);
+                                {'quotation_arg' => $block_line_arg});
+          $result .= _convert($self, $prepended);
         }
       } elsif ($cmdname eq 'multitable') {
         # for m{} in tabular header
         $self->{'packages'}->{'array'} = 1;
         $result .= '\begin{tabular}{';
         my @fractions;
-        if ($element->{'extra'}->{'columnfractions'}) {
-          @fractions
-      = @{$element->{'extra'}->{'columnfractions'}->{'extra'}->{'misc_args'}};
-        } elsif ($element->{'args'} and scalar(@{$element->{'args'}})
-                 and $element->{'args'}->[0]->{'contents'}) {
-          my @prototypes_length;
-          my $total_length = 0.;
-          foreach my $content (@{$element->{'args'}->[0]->{'contents'}}) {
-            if ($content->{'type'} and $content->{'type'} eq 'bracketed_arg') {
-              my $prototype_text = '';
-              if ($content->{'contents'}) {
-                $prototype_text
-                    = Texinfo::Convert::Text::convert_to_text(
-                                 $content,
-                                 $self->{'convert_text_options'});
-              }
-              my $length
-                 = Texinfo::Convert::Unicode::string_width($prototype_text);
-              $total_length += $length;
-              push @prototypes_length, $length;
-            }
+        my $columnfractions
+          = Texinfo::Common::multitable_columnfractions($element);
+        if ($columnfractions) {
+          if ($columnfractions->{'extra'}
+              and $columnfractions->{'extra'}->{'misc_args'}) {
+            @fractions
+              = @{$columnfractions->{'extra'}->{'misc_args'}};
           }
-          if ($total_length > 0.) {
-            foreach my $length (@prototypes_length) {
-              push @fractions, $length / $total_length;
+        } else {
+          # arguments_line type element
+          my $arguments_line = $element->{'contents'}->[0];
+          my $block_line_arg = $arguments_line->{'contents'}->[0];
+          if ($block_line_arg->{'contents'}) {
+            my @prototypes_length;
+            my $total_length = 0.;
+            foreach my $content (@{$block_line_arg->{'contents'}}) {
+              if ($content->{'type'} and $content->{'type'} eq 'bracketed_arg') {
+                my $prototype_text = '';
+                if ($content->{'contents'}) {
+                  $prototype_text
+                      = Texinfo::Convert::Text::convert_to_text(
+                                   $content,
+                                   $self->{'convert_text_options'});
+                }
+                my $length
+                   = Texinfo::Convert::Unicode::string_width($prototype_text);
+                $total_length += $length;
+                push @prototypes_length, $length;
+              }
+            }
+            if ($total_length > 0.) {
+              foreach my $length (@prototypes_length) {
+                push @fractions, $length / $total_length;
+              }
             }
           }
         }
@@ -3907,13 +4242,18 @@ sub _convert($$)
           $result .= "\\begin{$latex_float_environment}\n";
         }
       }
+     # after block commands
     } elsif ($cmdname eq 'node' or $sectioning_heading_commands{$cmdname}) {
       my $node_element;
       if ($cmdname eq 'node') {
         $node_element = $element;
-      } elsif ($cmdname eq 'part' and $element->{'extra'}
-               and $element->{'extra'}->{'part_following_node'}) {
-        $node_element = $element->{'extra'}->{'part_following_node'};
+      } elsif ($cmdname eq 'part' and $self->{'document'}) {
+        my $sections_list = $self->{'document'}->sections_list();
+        my $part_relations
+          = $sections_list->[$element->{'extra'}->{'section_number'} -1];
+        if ($part_relations->{'part_following_node'}) {
+          $node_element = $part_relations->{'part_following_node'}->{'element'};
+        }
       }
       if ($node_element and $node_element->{'extra'}
           and $node_element->{'extra'}->{'normalized'}
@@ -3922,28 +4262,53 @@ sub _convert($$)
       }
       if ($cmdname eq 'node') {
         # add the label only if not associated with a section
-        if (!$element->{'extra'}
-            or not $element->{'extra'}->{'associated_section'}) {
+        my $associated_section_relations;
+        if ($self->{'document'} and $element->{'extra'}
+            and $element->{'extra'}->{'node_number'}) {
+          my $nodes_list = $self->{'document'}->nodes_list();
+          my $node_relations
+            = $nodes_list->[$element->{'extra'}->{'node_number'} -1];
+          $associated_section_relations
+            = $node_relations->{'associated_section'};
+        }
+        if (!$associated_section_relations) {
+          # arguments_line type element
+          my $arguments_line = $element->{'contents'}->[0];
+          my $line_arg = $arguments_line->{'contents'}->[0];
           my $node_label
-            = _tree_anchor_label($element->{'args'}->[0]->{'contents'});
+            = _tree_anchor_label($line_arg->{'contents'});
           $result .= "\\label{$node_label}%\n";
         }
       } else {
-        if ($cmdname eq 'appendix' and not $self->{'appendix_done'}) {
+        if ($cmdname eq 'appendix' and not exists($self->{'appendix_done'})) {
           $result .= "\\appendix\n";
+          # needed for headings to have Appendix instead of Chapter
+          $result
+       .= "\\renewcommand{\\Texinfoheadingchaptername}{\\appendixname}\n";
+          #$result .= "\\begin{appendices}\n";
+          #$self->{'packages'}->{'appendix'} = 1;
           $self->{'appendix_done'} = 1;
         }
         if (not $self->{'formatting_context'}->[-1]->{'in_skipped_node_top'}) {
           my $heading = '';
-          if ($element->{'args'}->[0]->{'contents'}) {
+          my $line_arg;
+          if ($root_commands{$element->{'cmdname'}}) {
+            # arguments_line type element
+            my $arguments_line = $element->{'contents'}->[0];
+            $line_arg = $arguments_line->{'contents'}->[0];
+          } else {
+            # @heading* command
+            $line_arg = $element->{'contents'}->[0];
+          }
+          if ($line_arg->{'contents'}) {
             # It is useful to know that this is a heading formatting as
             # the formatted heading is in the table of content, and some
             # formatting may be different for that case, for instance with
             # \texorpdfstring
             $self->{'formatting_context'}->[-1]
                                   ->{'in_sectioning_command_heading'} = 1;
-            $heading = $self->_convert(
-                        {'contents' => $element->{'args'}->[0]->{'contents'}});
+            $heading = _convert($self,
+                        {'contents' => $line_arg->{'contents'}});
             $self->{'formatting_context'}->[-1]
                                   ->{'in_sectioning_command_heading'} = 0;
           }
@@ -3962,34 +4327,52 @@ sub _convert($$)
         }
         # we add a label even if in_skipped_node_top (should only
         # be for the Top node, as another node ends in_skipped_node_top).
-        if ($element->{'extra'} and $element->{'extra'}->{'associated_node'}) {
-          my $associated_node = $element->{'extra'}->{'associated_node'};
-          my $node_label
-            = _tree_anchor_label($associated_node->{'args'}->[0]->{'contents'});
-          $result .= "\\label{$node_label}%\n";
+        my $sections_list;
+        if ($self->{'document'}) {
+          $sections_list = $self->{'document'}->sections_list();
+        }
+        if ($sections_list and $element->{'extra'}
+            and $element->{'extra'}->{'section_number'}) {
+          my $section_relations
+            = $sections_list->[$element->{'extra'}->{'section_number'} -1];
+          if ($section_relations->{'associated_node'}) {
+            my $associated_node
+              = $section_relations->{'associated_node'}->{'element'};
+            # arguments_line type element
+            my $arguments_line = $associated_node->{'contents'}->[0];
+            my $line_arg = $arguments_line->{'contents'}->[0];
+            my $node_label
+              = _tree_anchor_label($line_arg->{'contents'});
+            $result .= "\\label{$node_label}%\n";
+          }
         }
       }
+      return $result unless ($root_commands{$element->{'cmdname'}});
     } elsif (($cmdname eq 'item' or $cmdname eq 'itemx')
-            and $element->{'args'} and $element->{'args'}->[0]
-            and $element->{'args'}->[0]->{'type'}
-            and $element->{'args'}->[0]->{'type'} eq 'line_arg') {
+             and $element->{'contents'}->[0]->{'type'}
+             and $element->{'contents'}->[0]->{'type'} eq 'line_arg') {
       # item in @*table
       my $last_item = 0;
-      if ($element->{'args'}->[0]->{'contents'}) {
+      if ($element->{'contents'}->[0]->{'contents'}) {
         my $code_style = 0;
         my $table_command = $element->{'parent'}->{'parent'}->{'parent'};
-        if ($table_command->{'extra'}
-            and $table_command->{'extra'}->{'command_as_argument'}) {
-          my $command_as_argument
-            = $table_command->{'extra'}->{'command_as_argument'}->{'cmdname'};
-          if ($brace_code_commands{$command_as_argument}) {
+        # arguments_line type element
+        my $arguments_line = $table_command->{'contents'}->[0];
+        my $block_line_arg = $arguments_line->{'contents'}->[0];
+
+        my $command_as_argument
+           = Texinfo::Common::block_line_argument_command($block_line_arg);
+
+        if ($command_as_argument) {
+          my $command_as_arg_name = $command_as_argument->{'cmdname'};
+          if ($brace_code_commands{$command_as_arg_name}) {
             $code_style = 1;
           }
         }
         if ($code_style) {
           push @{$self->{'formatting_context'}->[-1]->{'code'}}, 1;
         }
-        my $converted_arg = _convert($self, $element->{'args'}->[0]);
+        my $converted_arg = _convert($self, $element->{'contents'}->[0]);
         if ($code_style) {
           pop @{$self->{'formatting_context'}->[-1]->{'code'}};
         }
@@ -4011,6 +4394,7 @@ sub _convert($$)
         $result .= "\n";
       }
       $result .= $index_entry;
+      return $result;
     } elsif ($cmdname eq 'item' and $element->{'parent'}->{'cmdname'}
              and $block_commands{$element->{'parent'}->{'cmdname'}}
              and $block_commands{$element->{'parent'}->{'cmdname'}}
@@ -4022,45 +4406,58 @@ sub _convert($$)
       # nothing to do here.  The condition ensures that the commands are not
       # considered as unknown commands in the else below.
     } elsif ($cmdname eq 'center') {
-      if ($element->{'args'}->[0]->{'contents'}) {
+      if ($element->{'contents'}->[0]->{'contents'}) {
         $result .= "\\begin{center}\n";
         $result .= $self->_convert (
-                       {'contents' => $element->{'args'}->[0]->{'contents'}});
+                  {'contents' => $element->{'contents'}->[0]->{'contents'}});
         $result .= "\n\\end{center}\n";
       }
       return $result;
     } elsif ($cmdname eq 'exdent') {
-      if ($element->{'args'}->[0]->{'contents'}) {
+      if ($element->{'contents'}->[0]->{'contents'}) {
         # FIXME \leavevmode{} is added to avoid
         # ! LaTeX Error: There's no line here to end.
         # but it is not clearly correct
         $result .= "\\leavevmode{}\\\\\n";
         $result .= "\\hbox{\\kern -\\leftmargin}%\n";
-        $result .= $self->_convert(
-                   {'contents' => $element->{'args'}->[0]->{'contents'}})."\n";
+        $result .= _convert($self,
+            {'contents' => $element->{'contents'}->[0]->{'contents'}})."\n";
         $result .= "\\\\\n";
       }
       return $result;
     } elsif ($cmdname eq 'verbatiminclude') {
-      my $expansion = Texinfo::Convert::Utils::expand_verbatiminclude(
-                                                              $self, $element);
+      my $expansion = $self->expand_verbatiminclude($element);
       unshift @{$self->{'current_contents'}->[-1]}, $expansion
         if ($expansion);
       return $result;
     } elsif ($cmdname eq 'insertcopying') {
       my $global_commands;
-      if ($self->{'document'}) {
+      if (exists($self->{'document'})) {
         $global_commands = $self->{'document'}->global_commands_information();
       }
 
-      if ($global_commands and $global_commands->{'copying'}) {
+      if (defined($global_commands)
+          and exists($global_commands->{'copying'})) {
         unshift @{$self->{'current_contents'}->[-1]},
            {'contents' => $global_commands->{'copying'}->{'contents'}};
       }
       return $result;
+    } elsif ($cmdname eq 'maketitle') {
+      my $global_commands;
+      if (exists($self->{'document'})) {
+        $global_commands = $self->{'document'}->global_commands_information();
+      }
+      if (defined($global_commands)) {
+        $result .= _make_title($self, $self->{'document'});
+        $result .= _tableofcontents_after_title($self, $global_commands, 1);
+      }
+      $result .= $front_main_matter_definitions{$documentclass}->{'main'}."\n";
+      $result .= _set_headings($self, $self->get_conf('headings'));
+      return $result;
     } elsif ($cmdname eq 'printindex') {
       my $index_name;
-      if ($element->{'extra'} and $element->{'extra'}->{'misc_args'}
+      if (exists($element->{'extra'})
+          and exists($element->{'extra'}->{'misc_args'})
           and defined($element->{'extra'}->{'misc_args'}->[0])) {
         $index_name = $element->{'extra'}->{'misc_args'}->[0];
         if (exists($self->{'index_entries'})
@@ -4072,13 +4469,13 @@ sub _convert($$)
     } elsif ($cmdname eq 'listoffloats') {
       my $normalized_float_type = $element->{'extra'}->{'float_type'};
       my $floats;
-      if ($self->{'document'}) {
+      if (exists($self->{'document'})) {
         $floats = $self->{'document'}->floats_information();
       }
 
-      if ($floats
-          and $floats->{$normalized_float_type}
-          and @{$floats->{$normalized_float_type}}) {
+      if (defined($floats)
+          and exists($floats->{$normalized_float_type})
+          and scalar(@{$floats->{$normalized_float_type}})) {
         if (not exists($self->{'normalized_float_latex'}
                                                  ->{$normalized_float_type})) {
           cluck("\@listoffloats $normalized_float_type: not found\n");
@@ -4115,8 +4512,8 @@ sub _convert($$)
       return $result;
     } elsif ($cmdname eq 'sp') {
       my $sp_nr = '';
-      if ($element->{'extra'}
-          and $element->{'extra'}->{'misc_args'}) {
+      if (exists($element->{'extra'})
+          and exists($element->{'extra'}->{'misc_args'})) {
         $sp_nr = $element->{'extra'}->{'misc_args'}->[0];
       }
       # NOTE \vskip is a TeX primitive that does what we need here,
@@ -4126,46 +4523,51 @@ sub _convert($$)
       return $result;
     } elsif ($cmdname eq 'need') {
       $self->{'packages'}->{'needspace'} = 1;
-      if ($element->{'extra'}->{'misc_args'}->[0]) {
+      if (exists($element->{'extra'})
+          and exists($element->{'extra'}->{'misc_args'})
+          and defined($element->{'extra'}->{'misc_args'}->[0])) {
         my $need_value = 0.001 * $element->{'extra'}->{'misc_args'}->[0];
         $result .= "\\needspace{${need_value}pt}%\n";
       }
       return $result;
-    } elsif (defined($LaTeX_in_heading_commands_formatting{$cmdname})) {
+    } elsif (exists($LaTeX_in_heading_commands_formatting{$cmdname})) {
       $result .= $LaTeX_in_heading_commands_formatting{$cmdname};
       if ($cmdname eq 'thisfile'
           and $self->{'formatting_context'}->[-1]->{'in_custom_heading'}) {
-        $self->{'collected_includes'} = [] unless ($self->{'collected_includes'});
+        $self->{'collected_includes'} = []
+           unless (exists($self->{'collected_includes'}));
+      } elsif ($cmdname eq 'thispart') {
+        $self->{'need_parttitle'} = 1;
       }
       return $result;
     } elsif ($cmdname eq 'title') {
-      my $title_text = _title_font($self, $element);
-      # FIXME In Texinfo TeX the interline space seems more even
-      $result .= "{\\raggedright $title_text}\n";
-      # same formatting for the rule as in Texinfo TeX
-      $result .= "\\vskip 4pt \\hrule height 4pt width \\hsize \\vskip 4pt\n";
+      $result .= _format_title($self, $element);
       # TODO warn if not in titlepage?  Or even not in
       # $self->{'titlepage_formatting'}->{'in_front_cover'}
       $self->{'titlepage_formatting'}->{'title'} = 1
-         if ($self->{'titlepage_formatting'});
+         if (exists($self->{'titlepage_formatting'}));
+      return $result;
     } elsif ($cmdname eq 'subtitle') {
-      if ($element->{'args'}->[0]->{'contents'}) {
+      if (exists($element->{'contents'}->[0]->{'contents'})) {
         my $subtitle_text = _convert($self,
-               {'contents' => $element->{'args'}->[0]->{'contents'}});
+               {'contents' => $element->{'contents'}->[0]->{'contents'}});
         # too much vertical spacing with flushright environment
         #$result .= "\\begin{flushright}\n";
         #$result .= $subtitle_text."\n";
         #$result .= "\\end{flushright}\n";
         $result .= "\\rightline{$subtitle_text}\n";
       }
+      return $result;
     } elsif ($cmdname eq 'author') {
-      if (not $self->{'formatting_context'}->[-1]->{'in_quotation'}) {
-        if ($element->{'args'}->[0]->{'contents'}) {
+      my $quotations_authors
+        = $self->{'formatting_context'}->[-1]->{'quotations_authors'};
+      if (not scalar(@$quotations_authors)) {
+        if (exists($element->{'contents'}->[0]->{'contents'})) {
           my $author_name = _convert($self,
-                       {'contents' => $element->{'args'}->[0]->{'contents'}});
-          if ($self->{'titlepage_formatting'}
+              {'contents' => $element->{'contents'}->[0]->{'contents'}});
+          if (exists($self->{'titlepage_formatting'})
               and $self->{'titlepage_formatting'}->{'in_front_cover'}) {
-            if (not $self->{'titlepage_formatting'}->{'author'}) {
+            if (not exists($self->{'titlepage_formatting'}->{'author'})) {
               # first author, add space before
               $self->{'titlepage_formatting'}->{'author'} = 1;
               $result .= "\\vskip 0pt plus 1filll\n";
@@ -4179,45 +4581,45 @@ sub _convert($$)
             $result .= "{\\bfseries $author_name}%\n";
           }
         }
-        return $result;
+      } else {
+        push @{$quotations_authors->[-1]}, $element;
       }
+      return $result;
     } elsif ($cmdname eq 'vskip') {
-      if ($element->{'args'}) {
-        # no need for space in front and end of line they are in the
-        # argument
-        $result .= "\\vskip$element->{'args'}->[0]->{'text'}";
+      if (exists($element->{'contents'}->[0]->{'contents'})) {
+        $result .= "\\vskip "
+          .$element->{'contents'}->[0]->{'contents'}->[0]->{'text'}."\n";
       }
       return $result;
     } elsif ($cmdname eq 'contents') {
       my $sections_list;
-      if ($self->{'document'}) {
+      if (exists($self->{'document'})) {
         $sections_list = $self->{'document'}->sections_list();
       }
 
       if (defined($self->get_conf('CONTENTS_OUTPUT_LOCATION'))
           and $self->get_conf('CONTENTS_OUTPUT_LOCATION') eq 'inline'
-          and $sections_list
+          and defined($sections_list) and scalar(@$sections_list)
           and not $self->{'formatting_context'}->[-1]->{'in_skipped_node_top'}) {
         $result .= "\\tableofcontents\\newpage\n";
       }
       return $result;
     } elsif ($cmdname eq 'shortcontents' or $cmdname eq 'summarycontents') {
       my $sections_list;
-      if ($self->{'document'}) {
+      if (exists($self->{'document'})) {
         $sections_list = $self->{'document'}->sections_list();
       }
 
-      if ($sections_list) {
+      if (defined($sections_list) and scalar(@$sections_list)) {
         # TODO see notes at the beginning
         $result .= '';
       }
       return $result;
     } elsif ($heading_spec_commands{$cmdname}) {
-      if ($element->{'args'} and $element->{'args'}->[0]
-          and $element->{'args'}->[0]->{'contents'}) {
+      if (exists($element->{'contents'}->[0]->{'contents'})) {
         my $custom_headings_specification
          = Texinfo::Common::split_custom_heading_command_contents(
-                                             $element->{'args'}->[0]);
+                                             $element->{'contents'}->[0]);
         $result .= _set_custom_headings($self, $cmdname,
                                         $custom_headings_specification);
       }
@@ -4235,13 +4637,13 @@ sub _convert($$)
       $unknown_command = 1;
     }
     if ($unknown_command
-        and !($element->{'type'}
-                and ($element->{'type'} eq 'index_entry_command'))
+        and !(exists($element->{'type'})
+              and ($element->{'type'} eq 'index_entry_command'))
         # commands like def*x are not processed above, since only the def_line
         # associated is processed. If they have no name and no category they
         # are not considered as index entries either so they have a specific
         # condition
-        and !($def_commands{$cmdname}
+        and !(exists($def_commands{$cmdname})
               and ($cmdname eq 'defline'
                    or $cmdname eq 'deftypeline'
                    or $cmdname =~ /x$/))) {
@@ -4251,19 +4653,20 @@ sub _convert($$)
   }
 
   # open 'type' constructs.
-  if ($element->{'type'}) {
-
-    if ($container_ignored_if_empty{$element->{'type'}}
-        and !$element->{'contents'}) {
+  if (exists($element->{'type'})) {
+    if (exists($container_ignored_if_empty{$element->{'type'}})
+        and !exists($element->{'contents'})) {
       return $result;
     }
 
 
     if ($element->{'type'} eq 'index_entry_command') {
       $result .= _index_entry($self, $element);
+      return $result;
     }
     if ($element->{'type'} eq 'def_line') {
       $result .= _convert_def_line($self, $element);
+      return $result;
     } elsif ($element->{'type'} eq 'def_item') {
       $result .= "\\begin{quote}\n";
       # Remove vertical space and start paragaph, avoiding adding
@@ -4274,7 +4677,7 @@ sub _convert($$)
       # count @item/@itemx to add //\n to each except for the last
       my $nr_item = 0;
       foreach my $content (@{$element->{'contents'}}) {
-        if ($content->{'cmdname'} and
+        if (exists($content->{'cmdname'}) and
             ($content->{'cmdname'} eq 'item'
              or $content->{'cmdname'} eq 'itemx')) {
           $nr_item++;
@@ -4290,7 +4693,7 @@ sub _convert($$)
       # avoid needing to check if in table items using a context information,
       # we know that only comments and index entries or a lone preformatted
       # should be in inter_item.
-      if ($element->{'contents'}) {
+      if (exists($element->{'contents'})) {
         my $contents;
         # if in an preformatted context, ie in @example, the inter_item
         # content is within a preformatted.  In that case we use content
@@ -4299,16 +4702,17 @@ sub _convert($$)
         # that should be in inter_item, besides empty lines we want to
         # remove, are comments and index entries, which formatting should
         # not be affected.
-        if ($element->{'contents'}->[0]->{'type'}
+        if (exists($element->{'contents'}->[0]->{'type'})
             and $element->{'contents'}->[0]->{'type'} eq 'preformatted') {
           $contents = $element->{'contents'}->[0]->{'contents'}
-            if $element->{'contents'}->[0]->{'contents'};
+            if (exists($element->{'contents'}->[0]->{'contents'}));
         } else {
           $contents = $element->{'contents'};
         }
         foreach my $content (@$contents) {
           $result .= _convert($self, $content)
-            unless ($content->{'type'} and $content->{'type'} eq 'empty_line');
+            unless (exists($content->{'type'})
+                    and $content->{'type'} eq 'empty_line');
         }
       }
       return $result;
@@ -4318,8 +4722,8 @@ sub _convert($$)
       $self->{'formatting_context'}->[-1]->{'dot_not_end_sentence'} += 1;
     } elsif ($element->{'type'} eq 'untranslated_def_line_arg') {
       my $tree;
-      if ($element->{'extra'}
-          and $element->{'extra'}->{'translation_context'}) {
+      if (exists($element->{'extra'})
+          and defined($element->{'extra'}->{'translation_context'})) {
         $tree = $self->pcdt($element->{'extra'}->{'translation_context'},
                             $element->{'contents'}->[0]->{'text'});
       } else {
@@ -4331,10 +4735,10 @@ sub _convert($$)
   }
 
   # The processing of contents is done here.
-  if ($element->{'contents'}) {
+  if (exists($element->{'contents'})) {
     my @contents = @{$element->{'contents'}};
     push @{$self->{'current_contents'}}, \@contents;
-    while (@contents) {
+    while (scalar(@contents)) {
       my $content = shift @contents;
       my $text = _convert($self, $content);
       $result .= $text;
@@ -4353,7 +4757,7 @@ sub _convert($$)
   }
 
   # now closing. First, close types.
-  if ($type) {
+  if (defined($type)) {
     if ($type eq '_dot_not_end_sentence') {
       $self->{'formatting_context'}->[-1]->{'dot_not_end_sentence'} -= 1;
     } elsif ($type eq 'def_item') {
@@ -4371,7 +4775,7 @@ sub _convert($$)
         # triggers an empty \item.  It is mitigated by
         # move_index_entries_after_items for enumerate and itemize, but not
         # for @*table.
-        if ($block_commands{$element->{'parent'}->{'cmdname'}}
+        if (exists($block_commands{$element->{'parent'}->{'cmdname'}})
             and $block_commands{$element->{'parent'}->{'cmdname'}} eq 'item_line') {
           # it is important to have an empty optional argument otherwise
           # a quoted command will output the quotes, even with a detection
@@ -4395,27 +4799,32 @@ sub _convert($$)
   }
 
   # close commands
-  if ($cmdname) {
-    if ($block_commands{$cmdname} and $block_commands{$cmdname} eq 'item_line') {
+  if (defined($cmdname)) {
+    if (exists($block_commands{$cmdname})
+        and $block_commands{$cmdname} eq 'item_line') {
       pop @{$self->{'formatting_context'}->[-1]->{'table_command_format'}};
     }
-    if ($LaTeX_environment_commands{$cmdname}) {
+    if (exists($LaTeX_environment_commands{$cmdname})) {
       foreach my $environment (reverse @{$LaTeX_environment_commands{$cmdname}}) {
         $result .= "\\end{".$environment."}\n";
       }
     }
     pop @{$self->{'formatting_context'}->[-1]->{'non_floating_commands'}},
-      if ($LaTeX_non_floating_environment_commands{$cmdname});
-    if ($preformatted_commands{$cmdname}) {
+      if (exists($LaTeX_non_floating_environment_commands{$cmdname}));
+    if (exists($preformatted_commands{$cmdname})) {
       _close_preformatted_command($self, $cmdname);
     }
     if ($cmdname eq 'float') {
       # do that at the end of the float to be sure that it is after
       # the caption
-      if ($element->{'args'} and scalar(@{$element->{'args'}}) >= 2
-          and $element->{'args'}->[1]->{'contents'}) {
+      if (exists($element->{'contents'})
+          and exists($element->{'contents'}->[0]->{'contents'})
+          and scalar(@{$element->{'contents'}->[0]->{'contents'}}) >= 2
+          and exists($element->{'contents'}->[0]->{'contents'}->[1]
+                                                           ->{'contents'})) {
         my $float_label
-          = _tree_anchor_label($element->{'args'}->[1]->{'contents'});
+          = _tree_anchor_label(
+               $element->{'contents'}->[0]->{'contents'}->[1]->{'contents'});
         $result .= "\\label{$float_label}%\n";
       }
       if (not $self->{'formatting_context'}->[-1]->{'in_skipped_node_top'}) {
@@ -4438,32 +4847,33 @@ sub _convert($$)
         _pop_context($self);
       }
     } elsif ($cmdname eq 'quotation'
-               or $cmdname eq 'smallquotation') {
-      if ($element->{'extra'} and $element->{'extra'}->{'authors'}) {
+             or $cmdname eq 'smallquotation') {
+      my $authors
+        = pop @{$self->{'formatting_context'}->[-1]->{'quotations_authors'}};
+      if (scalar(@$authors)) {
         # NOTE when @quotation is in a preformatted environment (@example...),
         # we are not in a preformatted type here, such that the conversion
         # does not take into account the preformatted environment.
         # Probably best.
-        foreach my $author (@{$element->{'extra'}->{'authors'}}) {
-          if ($author->{'args'}->[0]->{'contents'}) {
+        foreach my $author (@$authors) {
+          if (exists($author->{'contents'}->[0]->{'contents'})) {
             $result .= _convert($self,
                  # TRANSLATORS: quotation author
                  $self->cdt('@center --- @emph{{author}}',
-                    {'author' => $author->{'args'}->[0]}));
+                    {'author' => $author->{'contents'}->[0]}));
           }
         }
       }
-      $self->{'formatting_context'}->[-1]->{'in_quotation'} -= 1;
     } elsif ($cmdname eq 'multitable') {
       $result .= '\end{tabular}%'."\n";
     }
 
     # close the contexts and register the cells
-    if ($block_raw_commands{$cmdname}) {
+    if (exists($block_raw_commands{$cmdname})) {
       my $old_context
           = pop @{$self->{'formatting_context'}->[-1]->{'text_context'}};
       die if ($old_context ne 'ctx_raw');
-    } elsif ($block_math_commands{$cmdname}) {
+    } elsif (exists($block_math_commands{$cmdname})) {
       my $old_context
           = pop @{$self->{'formatting_context'}->[-1]->{'text_context'}};
       die if ($old_context ne 'ctx_math');
@@ -4475,7 +4885,7 @@ sub _convert($$)
       my $old_math_style
          = pop @{$self->{'formatting_context'}->[-1]->{'math_style'}};
       die if ($old_math_style ne 'one-line');
-    } elsif ($element->{'parent'}->{'type'}
+    } elsif (exists($element->{'parent'}->{'type'})
              and $element->{'parent'}->{'type'} eq 'row') {
       my $cell_nr = $element->{'extra'}->{'cell_number'};
       my $multitable = $element->{'parent'}->{'parent'}->{'parent'};
@@ -4491,5 +4901,287 @@ sub _convert($$)
 
   return $result;
 }
+
+
+
+# math commands to images
+#
+# render math @-commands Texinfo tree elements as images.
+# Requires LaTeX with some math modules and the preview package.
+# Use dvipng to generate the images.
+
+sub convert_math_to_images($$$;$) {
+  my ($self, $document, $prefix, $destination_directory) = @_;
+
+  my $document_root = $document->tree();
+
+  my @math_at_commands = ('math', 'displaymath');
+
+  my $math2img_out_dir = $destination_directory;
+  if (!defined($math2img_out_dir) or $math2img_out_dir =~ /^\s*$/) {
+    $math2img_out_dir = File::Spec->curdir();
+  } else {
+    my ($encoded_math2img_out_dir, $math2img_out_dir_encoding)
+      = $self->encoded_output_file_name($math2img_out_dir);
+    $self->create_destination_directory($encoded_math2img_out_dir,
+                                        $math2img_out_dir);
+  }
+
+  my $math2img_basename = "${prefix}_math2img";
+
+  # Dots-per-inch value given as argument to -D flag of dvips.
+  # Note: in the absence of any image scaling in Emacs Info mode,
+  # this directly affects the size of the produced image.
+  my $dvipng_dpi = 180;
+
+  my $collected_commands = Texinfo::Common::collect_commands_list_in_tree(
+                                        $document_root, \@math_at_commands);
+
+  if (scalar(@$collected_commands) == 0) {
+    return undef;
+  }
+
+  my $math2img_latex_basefile = $math2img_basename.'.tex';
+
+  my ($encoded_math2img_latex_basefile, $latex_basefile_name_encoding)
+     = $self->encoded_output_file_name($math2img_latex_basefile);
+
+  my $math2img_latex_file_path_name
+    = "$math2img_out_dir/$math2img_latex_basefile";
+
+  my ($encoded_math2img_latex_file_path_name, $math2img_latex_path_encoding)
+     = $self->encoded_output_file_name($math2img_latex_file_path_name);
+
+  my %options_latex_math = copy_options_for_convert_to_latex_math($self);
+
+  my $latex_converter
+     = Texinfo::Convert::LaTeX->converter(\%options_latex_math);
+
+  my $fh;
+  my $counter = 0;
+  my $result = {};
+  foreach my $element (@$collected_commands) {
+    my $cmdname = $element->{'cmdname'};
+    my $tree;
+    if ($cmdname eq 'math') {
+      $tree = $element->{'contents'}->[0];
+    } elsif (exists($element->{'contents'})) {
+      $tree = {'contents' => [@{$element->{'contents'}}]};
+      # remove the arguments_line element
+      shift @{$tree->{'contents'}};
+      if (scalar(@{$tree->{'contents'}})
+          and exists($tree->{'contents'}->[0]->{'type'})
+          and ($tree->{'contents'}->[0]->{'type'} eq 'empty_line_after_command'
+               or $tree->{'contents'}->[0]->{'type'} eq 'elided_brace_command_arg'
+               or $tree->{'contents'}->[0]->{'type'} eq 'elided_rawpreformatted')) {
+        shift @{$tree->{'contents'}};
+      }
+      if (exists($tree->{'contents'}->[-1]->{'cmdname'})
+          and $tree->{'contents'}->[-1]->{'cmdname'} eq 'end') {
+        pop @{$tree->{'contents'}};
+      }
+    } else {
+      next;
+    }
+    if (scalar(@{$tree->{'contents'}}) == 0) {
+      # should correspond to an ignored block
+      next;
+    }
+
+    $counter++;
+    if ($counter == 1) {
+      local *MATH2IMG_TEXFILE;
+      unless (open(*MATH2IMG_TEXFILE,
+              ">$encoded_math2img_latex_file_path_name")) {
+        $self->converter_document_error(
+                sprintf(__("math to images: could not open %s: %s"),
+                                   $math2img_latex_file_path_name, $!));
+        return undef;
+      }
+      $fh = *MATH2IMG_TEXFILE;
+
+      # TODO why not use Texinfo::Convert::Utils::output_files_open_out?
+      my $output_encoding = $self->get_conf('OUTPUT_ENCODING_NAME');
+      my $output_perl_encoding
+        = Texinfo::Common::processing_output_encoding($output_encoding);
+      if (defined($output_perl_encoding)) {
+        binmode($fh, ":encoding($output_perl_encoding)");
+      }
+
+      print $fh "% Automatically generated by Texinfo math to image code\n";
+
+      # TODO customization of the packages loaded
+      # The following unused list from
+      # https://orgmode.org/worg/org-tutorials/org-latex-preview.html
+      my $unused_more_packages = '
+\usepackage[usenames]{color}
+\usepackage{amsmath}
+\usepackage[mathscr]{eucal}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+% Package fixltx2e omitted
+\usepackage{graphicx}
+% Package longtable omitted
+% Package float omitted
+% Package wrapfig omitted
+\usepackage[normalem]{ulem}
+\usepackage{textcomp}
+\usepackage{marvosym}
+\usepackage{wasysym}
+\usepackage{latexsym}
+\usepackage{amssymb}
+% Package amstext omitted
+% Package hyperref omitted
+';
+      my $class_and_usepackage_begin = '
+\documentclass[fleqn]{minimal}
+';
+      my $enc_usepackages
+        = _enc_usepackage($self->get_conf('OUTPUT_ENCODING_NAME'));
+      $class_and_usepackage_begin .= $enc_usepackages;
+
+      $class_and_usepackage_begin .= '\usepackage{amsmath}
+\usepackage{amsthm}
+\usepackage{amssymb}
+\usepackage{bm}
+\usepackage[active,tightpage]{preview}
+\pagestyle{empty}
+\setlength{\abovedisplayskip}{0pt}
+\setlength{\belowdisplayskip}{0pt}
+\setlength{\abovedisplayshortskip}{0pt}
+\setlength{\belowdisplayshortskip}{0pt}
+\begin{document}
+';
+      print $fh $class_and_usepackage_begin;
+    }
+    my $text;
+    $text = convert_to_latex_math($latex_converter, $tree, undef);
+    print $fh "\\begin{preview}\n";
+    if ($cmdname eq 'math') {
+      print $fh "\$$text\$\n";
+    } else { #displaymath
+      print $fh "\n\\[" . $text . "\\]\n";
+    }
+    print $fh "\\end{preview}\n\n";
+
+    my $png_file_name = $math2img_basename.$counter.'.png';
+    $result->{$element} = {'filename' => $png_file_name,
+                           'dpi' => $dvipng_dpi};
+  }
+  if ($counter > 0) {
+    print $fh "\\end{document}\n";
+    # FIXME check close error
+    close ($fh);
+  } else {
+    return undef;
+  }
+
+  # run LaTeX
+  my ($encoded_math2img_out_dir, $math2img_out_dir_encoding)
+    = $self->encoded_output_file_name($math2img_out_dir);
+
+  my $math2img_initial_dir = Cwd::abs_path();
+  unless (chdir $encoded_math2img_out_dir) {
+    $self->converter_document_warn(
+            sprintf(__("math to images: chdir %s failed: %s"),
+                         $math2img_out_dir, $!));
+    return undef;
+  }
+  print STDERR "cwd($encoded_math2img_out_dir): " . Cwd::cwd() ."\n"
+    if ($self->get_conf('VERBOSE'));
+
+  $self->converter_document_warn(
+              sprintf(__("math to images: output file missing: %s"),
+                               $math2img_latex_basefile))
+    unless (-f $encoded_math2img_latex_basefile);
+
+  my $exec = 'latex';
+  my $cmd = "$exec $math2img_latex_basefile";
+  my $encoding = $self->get_conf('COMMAND_LINE_ENCODING');
+
+  my $encoded_exec;
+  if (defined($encoding)) {
+    $encoded_exec = Encode::encode($encoding, $exec);
+  } else {
+    $encoded_exec = $exec;
+  }
+
+  my $encoded_cmd = $encoded_exec . " " . $encoded_math2img_latex_basefile;
+
+  print STDERR "math2img command: $encoded_cmd\n"
+    if ($self->get_conf('VERBOSE'));
+
+  # do not use system in order to be sure that STDIN is not
+  # mixed up with the main script STDIN.  It is important because
+  # if latex fails, it will may from STDIN and the input may trigger
+  # diverse actions.
+  if (not(open(MATH2IMG, "|-", $encoded_cmd))) {
+    $self->converter_document_error(sprintf(__(
+                         "math to images: command failed: %s"), $cmd));
+    return undef;
+  }
+  if (!close(MATH2IMG)) {
+    $self->converter_document_warn(sprintf(__(
+                     "math to images: closing communication failed: %s: %s"),
+                         $cmd, $!));
+    return undef;
+  }
+
+  my $math2img_dvi_basefile = $math2img_basename.'.dvi';
+
+  my ($encoded_math2img_dvi_basefile, $dvi_basefile_name_encoding)
+     = $self->encoded_output_file_name($math2img_dvi_basefile);
+
+  my $math2img_dvi_file_path_name = "$math2img_out_dir/$math2img_dvi_basefile";
+
+  my ($encoded_math2img_dvi_file_path_name, $math2img_dvi_path_encoding)
+     = $self->encoded_output_file_name($math2img_dvi_file_path_name);
+
+  $self->converter_document_warn(
+              sprintf(__("math to images: dvi file missing: %s"),
+                               $math2img_dvi_basefile))
+    unless (-f $encoded_math2img_dvi_basefile);
+
+  my @to_images_options = ('-T', 'tight', '-D', $dvipng_dpi, '--depth');
+  my @to_images_args = (@to_images_options, $encoded_math2img_dvi_basefile);
+
+  my $to_image_exec = 'dvipng';
+  my $dvipng_cmd = join(' ', $to_image_exec, @to_images_args);
+  my $dvipng_output = `$dvipng_cmd`;
+  my $status = $?;
+  print $dvipng_output;
+
+  if ($status != 0) {
+    $self->converter_document_warn(sprintf(__(
+     "math to images: system `%s' failed: %d\n"), $to_image_exec . ' ' .
+         join(' ', @to_images_options). ' '.$math2img_dvi_basefile, $?));
+    return undef;
+  }
+
+  unless (chdir $math2img_initial_dir) {
+    $self->converter_document_warn(sprintf(__(
+          "math to images: unable to return to initial directory: %s"), $!));
+    return undef;
+  }
+
+  # Now extract depth information from output of dvipng, which looks like
+  # "[1 (preview-latex version 13.2) (preview-latex tightpage option
+  # detected, will use its bounding box) depth=2] [2 depth=10] [3 depth=2]".
+
+  my $page_ctr = 1;
+  my @depths;
+  while ($dvipng_output =~ s/.*?\[$page_ctr[^\]]*depth=(\d+)[^\]]*\]//) {
+    my $depth = $1;
+    push @depths, $depth;
+    $page_ctr++;
+  }
+  foreach my $element (@$collected_commands) {
+    last if scalar(@depths) == 0;
+    $result->{$element}->{'depth'} = shift @depths;
+  }
+
+  return $result;
+}
+
 
 1;

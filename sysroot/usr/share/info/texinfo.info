@@ -1,11 +1,11 @@
-This is texinfo.info, produced by texi2any version 7.2 from
+This is texinfo.info, produced by texi2any version 7.3 from
 texinfo.texi.
 
-This manual is for GNU Texinfo (version 7.2, 20 December 2024), a
+This manual is for GNU Texinfo (version 7.3, 1 March 2026), a
 documentation system that can produce both online information and a
 printed manual from a single source using semantic markup.
 
-   Copyright © 1988-2024 Free Software Foundation, Inc.
+   Copyright © 1988-2026 Free Software Foundation, Inc.
 
      Permission is granted to copy, distribute and/or modify this
      document under the terms of the GNU Free Documentation License,
@@ -19,7 +19,7 @@ START-INFO-DIR-ENTRY
 * install-info: (texinfo)Invoking install-info. Update info/dir entries.
 * texi2any: (texinfo)Invoking texi2any.         Translate Texinfo source.
 * makeinfo: (texinfo)Invoking texi2any.         Translate Texinfo source.
-* pod2texi: (pod2texi)Invoking pod2texi.        Translate Perl Pod to Texinfo.
+* pod2texi: (texinfo)Invoking pod2texi.         Translate Perl Pod to Texinfo.
 * texi2dvi: (texinfo)Format with texi2dvi.      Print Texinfo documents.
 * texi2pdf: (texinfo)PDF Output.                PDF output for Texinfo.
 * pdftexi2dvi: (texinfo)PDF Output.             PDF output for Texinfo.
@@ -28,603 +28,609 @@ END-INFO-DIR-ENTRY
 
 
 Indirect:
-texinfo.info-1: 1466
-texinfo.info-2: 302471
-texinfo.info-3: 603513
-texinfo.info-4: 915001
+texinfo.info-1: 1462
+texinfo.info-2: 302013
+texinfo.info-3: 602704
+texinfo.info-4: 928446
 
 Tag Table:
 (Indirect)
-Node: Top1466
-Node: Copying Conditions28546
-Node: Overview30459
-Ref: Using Texinfo30611
-Node: Reporting Bugs33286
-Node: Output Formats34777
-Node: Info Files40240
-Node: Printed Books42265
-Node: Adding Output Formats43507
-Node: History46021
-Ref: Reference Implementation51223
-Node: Writing a Texinfo File52089
-Ref: Beginning and Ending a File52183
-Node: Conventions53123
-Ref: Formatting Commands53280
-Node: Comments56441
-Node: Minimum58273
-Ref: Minimum-Footnote-160093
-Node: Short Sample Texinfo File60288
-Ref: Short Sample60417
-Ref: Sample Beginning60417
-Node: Texinfo File Header61697
-Node: First Line63609
-Node: @setfilename64717
-Ref: setfilename64922
-Ref: Setting the Output File Name64922
-Node: @settitle67792
-Ref: settitle67985
-Node: Preamble69252
-Node: Start and End of Header71432
-Ref: Start of Header71610
-Ref: End of Header72209
-Node: Directory Category72723
-Node: Document Permissions73665
-Ref: Software Copying Permissions73807
-Node: @copying75100
-Ref: copying75286
-Node: @insertcopying77897
-Ref: insertcopying78089
-Node: Titlepage & Copyright Page79343
-Node: @titlepage80921
-Ref: titlepage81071
-Ref: @titlepage-Footnote-183476
-Node: @title @subtitle @author83763
-Ref: title subtitle author84000
-Node: @titlefont @center @sp86200
-Ref: titlefont center sp86432
-Node: Copyright87736
-Node: Heading Generation89669
-Ref: end titlepage89820
-Node: Contents90873
-Node: The Top Node93064
-Ref: Top Node Example93259
-Node: Master Menu Parts94311
-Node: The Body of the Document96051
-Node: Ending a File97745
-Ref: File End98164
-Node: Nodes98309
-Ref: node98431
-Ref: @node98431
-Node: Writing a Node100367
-Node: Node Names103374
-Ref: Node Line Tips103640
-Node: Node Line Requirements105804
-Ref: Info Node Names Constraints107405
-Ref: Node Line Requirements-Footnote-1109528
-Node: First Node109716
-Node: @top Command111947
-Ref: top command112129
-Ref: makeinfo top112129
-Ref: makeinfo top command112129
-Node: Texinfo Document Structure113017
-Ref: Two Paths113201
-Node: Node Menu Illustration116084
-Node: Node Descriptions120200
-Node: Menus122064
-Node: Writing a Menu123489
-Node: Menu Example125376
-Node: Menu Location126904
-Node: Menu Parts127809
-Node: Less Cluttered Menu Entry129508
-Node: Other Info Files130129
-Node: Chapter Structuring131565
-Ref: Structuring131709
-Node: Tree Structuring132602
-Node: Structuring Command Types134139
-Node: @chapter137389
-Ref: chapter137595
-Node: @unnumbered @appendix138038
-Ref: unnumbered & appendix138299
-Node: @majorheading @chapheading139460
-Ref: majorheading & chapheading139719
-Node: @section140372
-Ref: section140602
-Node: @unnumberedsec @appendixsec @heading141308
-Ref: unnumberedsec appendixsec heading141549
-Node: @subsection142813
-Ref: subsection143077
-Node: @unnumberedsubsec @appendixsubsec @subheading143265
-Ref: unnumberedsubsec appendixsubsec subheading143487
-Node: @subsubsection144385
-Ref: subsubsection144625
-Node: @part145722
-Node: Raise/lower sections148100
-Node: Cross References150288
-Node: Cross Reference Commands153120
-Node: Cross Reference Parts154278
-Ref: Reference Syntax154470
-Node: One Argument157453
-Node: Two Arguments157911
-Node: Three Arguments158649
-Node: Four and Five Arguments160924
-Node: Referring to a Manual as a Whole164301
-Ref: Top Node Naming164508
-Node: @xref166200
-Ref: xref166342
-Node: @ref166485
-Ref: ref166599
-Node: @pxref167589
-Ref: pxref167711
-Node: @anchor168717
-Ref: anchor168930
-Node: @link170749
-Node: @inforef172023
-Ref: inforef172229
-Node: @url172901
-Ref: uref173097
-Ref: url173097
-Node: @url Examples174400
-Node: URL Line Breaking176029
-Node: @url PDF Output Format177287
-Node: @cite178370
-Ref: cite178514
-Node: PDF Colors178911
-Node: Marking Text180205
-Node: Indicating180868
-Node: Useful Highlighting182356
-Node: @code184089
-Ref: code184242
-Node: @kbd187875
-Ref: kbd188027
-Node: @key189907
-Ref: key190037
-Node: @samp191344
-Ref: samp191469
-Node: @verb192882
-Ref: verb193023
-Node: @var194205
-Ref: var194363
-Ref: @var-Footnote-1196024
-Node: @env196469
-Ref: env196623
-Node: @file197009
-Ref: file197147
-Node: @command197654
-Ref: command197809
-Node: @option198407
-Ref: option198557
-Node: @dfn198882
-Ref: dfn199009
-Node: @abbr199841
-Ref: abbr200009
-Node: @acronym201290
-Ref: acronym201462
-Node: @indicateurl204102
-Ref: indicateurl204295
-Node: @email204873
-Ref: email205051
-Node: Emphasis205796
-Node: @emph @strong206635
-Ref: emph & strong206801
-Node: Smallcaps207764
-Node: Fonts209009
-Node: Quotations and Examples211707
-Node: Block Enclosing Commands213541
-Node: @quotation215947
-Ref: quotation216149
-Node: @indentedblock218361
-Node: @example219197
-Ref: example219370
-Node: @verbatim221560
-Ref: verbatim221726
-Node: @lisp223565
-Ref: lisp223743
-Node: @display224197
-Ref: display224391
-Node: @format224813
-Ref: format225019
-Node: @exdent225624
-Ref: exdent225832
-Node: @flushleft @flushright226821
-Ref: flushleft & flushright227022
-Node: @raggedright228141
-Ref: raggedright228346
-Node: @noindent229552
-Ref: noindent229742
-Node: @indent231448
-Ref: indent231630
-Node: @cartouche232629
-Ref: cartouche232811
-Node: small234296
-Node: Lists and Tables236516
-Node: Introducing Lists237198
-Node: @itemize238918
-Ref: itemize239110
-Node: @enumerate241447
-Ref: enumerate241665
-Node: Two-column Tables243962
-Node: @table244657
-Ref: table244813
-Ref: @asis245466
-Node: @ftable @vtable247681
-Ref: ftable vtable247850
-Node: @itemx248857
-Ref: itemx249035
-Node: Multi-column Tables250163
-Node: Multitable Column Widths250892
-Node: Multitable Rows252689
-Node: Special Displays255171
-Node: Floats255957
-Node: @float256854
-Ref: float257038
-Ref: fig:ex1257556
-Node: @caption @shortcaption259324
-Ref: caption shortcaption259506
-Node: @listoffloats261212
-Ref: listoffloats261411
-Node: Images263022
-Node: Image Syntax263459
-Node: Image Scaling267298
-Node: Footnotes269077
-Ref: Footnotes-Footnote-1269691
-Node: Footnote Commands269976
-Ref: Footnote Commands-Footnote-1272214
-Node: Footnote Styles272251
-Node: Indices274879
-Node: Predefined Indices276208
-Node: Indexing Commands278524
-Node: Advanced Indexing281632
-Node: Index Entries283871
-Node: Printing Indices & Menus286390
-Node: Combining Indices288823
-Node: @syncodeindex290195
-Ref: syncodeindex290402
-Node: @synindex291969
-Ref: synindex292136
-Node: New Indices292566
-Node: Insertions295004
-Node: Special Characters296093
-Ref: Braces Atsign296291
-Ref: Atsign Braces Comma296291
-Node: Inserting an Atsign297055
-Node: Inserting Braces297681
-Node: Inserting a Comma298442
-Node: Inserting a Backslash299734
-Node: Inserting a Hashsign302471
-Node: Inserting an Ampersand303753
-Ref: Inserting an Ampersand-Footnote-1305240
-Node: Inserting Quote Characters305340
-Node: Inserting Space307244
-Node: Multiple Spaces307828
-Node: Not Ending a Sentence308873
-Node: Ending a Sentence310731
-Node: @frenchspacing313354
-Ref: frenchspacing313573
-Node: @dmn314680
-Ref: dmn314855
-Node: Inserting Accents315807
-Node: Inserting Quotation Marks318606
-Node: Inserting Subscripts and Superscripts322261
-Node: Inserting Math323241
-Ref: math323494
-Node: Glyphs for Text326372
-Ref: Glyphs326532
-Ref: TeX and copyright326532
-Node: @TeX @LaTeX327471
-Ref: tex327653
-Node: @copyright328185
-Ref: copyright symbol328352
-Node: @registeredsymbol328643
-Ref: registered symbol328818
-Node: @dots328984
-Ref: dots329177
-Ref: Dots Bullets329177
-Node: @bullet330004
-Ref: bullet330141
-Node: @euro330297
-Ref: euro330476
-Node: @pounds331012
-Ref: pounds331188
-Node: @textdegree331344
-Ref: textdegree331527
-Node: @minus331668
-Ref: minus331860
-Node: @geq @leq332406
-Ref: geq leq332606
-Node: Glyphs for Programming332825
-Node: Glyphs Summary334087
-Node: @result334833
-Ref: result335045
-Node: @expansion335410
-Ref: expansion335620
-Node: @print336455
-Ref: Print Glyph336664
-Node: @error337412
-Ref: Error Glyph337627
-Node: @equiv338393
-Ref: Equivalence338588
-Node: @point339205
-Ref: Point Glyph339421
-Node: Click Sequences340845
-Node: Inserting Unicode341852
-Node: Breaks343736
-Node: Break Commands345157
-Node: Line Breaks346063
-Node: @- @hyphenation346850
-Ref: - and hyphenation347083
-Node: @allowcodebreaks348256
-Ref: allowcodebreaks348472
-Node: @w349506
-Ref: w349669
-Node: @tie350700
-Ref: tie350868
-Node: @sp351647
-Ref: sp351792
-Node: @page352041
-Ref: page352184
-Node: @group352450
-Ref: group352603
-Node: @need353517
-Ref: need353666
-Node: Definition Commands354295
-Node: Def Cmd Template355677
-Node: Def Cmd Continuation Lines358021
-Node: Optional Arguments359663
-Node: No Space After Definition Name360978
-Node: @deffnx361656
-Ref: deffnx361891
-Node: Def Cmds in Detail362536
-Node: Functions Commands363239
-Node: Typed Functions365951
-Node: Variables Commands370462
-Node: Typed Variables372383
-Node: Data Types373914
-Node: Abstract Objects375113
-Node: Object-Oriented Variables375722
-Node: Object-Oriented Methods378158
-Node: Generic Definition Commands382187
-Node: Def Cmd Conventions383940
-Node: Sample Function Definition386288
-Node: Internationalization389001
-Node: @documentlanguage389659
-Ref: documentlanguage389885
-Node: @documentencoding392826
-Ref: documentencoding393030
-Ref: @documentencoding-Footnote-1397618
-Node: Conditionals397878
-Node: Conditional Commands399257
-Node: Conditional Not Commands402191
-Node: Raw Formatter Commands403543
-Node: Inline Conditionals406340
-Node: @set @clear @value408341
-Ref: set clear value408601
-Node: @set @value409817
-Ref: set value409971
-Node: @ifset @ifclear411918
-Ref: ifset ifclear412116
-Node: @inlineifset @inlineifclear414113
-Node: @value Example414948
-Ref: value Example415107
-Node: Testing for Texinfo Commands417131
-Node: Conditional Nesting419770
-Node: Defining New Texinfo Commands420542
-Node: Defining Macros422429
-Node: Invoking Macros424875
-Node: Macro Details428599
-Node: @alias435509
-Ref: alias435683
-Node: Line Macros437289
-Node: @definfoenclose440043
-Ref: definfoenclose440280
-Node: External Macro Processors442582
-Node: #line Directive443895
-Node: #line and TeX445407
-Node: #line Syntax Details446801
-Node: Include Files448099
-Node: Using Include Files448834
-Node: Sample Include File450342
-Node: @verbatiminclude451343
-Ref: verbatiminclude451551
-Node: Hardcopy with TeX452553
-Ref: Hardcopy452742
-Ref: Printing452742
-Ref: Within Emacs453353
-Ref: Emacs Shell Printing453353
-Node: Use TeX454373
-Ref: Obtaining TeX454786
-Node: Format with texi2dvi or texi2pdf455080
-Ref: PDF Output455309
-Ref: Format with texi2dvi455309
-Ref: Format with texi2dvi or texi2pdf-Footnote-1461071
-Node: Format with tex/texindex461224
-Ref: Names of index files462263
-Node: Formatting Partial Documents465034
-Node: Details of texindex466172
-Node: Preparing for TeX467445
-Node: Overfull hboxes470382
-Node: Printing Japanese and Chinese472550
-Node: Generic Translator texi2any474095
-Node: Invoking texi2any475855
-Ref: Invoking makeinfo476057
-Ref: makeinfo Options476497
-Ref: texi2any Options476497
-Ref: Pointer Validation486106
-Ref: Splitting Output490944
-Node: texi2any Environment Variables493232
-Node: texi2any Printed Output495713
-Node: Customization Variables497981
-Node: Customization Variables for @-Commands500053
-Node: Customization Variables and Options501926
-Node: Global Customization Variables506013
-Node: Info and Plaintext Customization Variables519832
-Node: LaTeX Customization Variables523431
-Node: Other Formats Customization Variables525616
-Node: Customization Variables for Multiple Formats526709
-Ref: Other Customization Variables526965
-Ref: NO_TOP_NODE_OUTPUT528037
-Ref: TOP_NODE_UP530276
-Node: Internationalization of Document Strings531412
-Node: Invoking pod2texi534655
-Node: pod2texi manual page535767
-Ref: pod2texi535875
-Ref: pod2texi NAME535904
-Ref: pod2texi SYNOPSIS535976
-Ref: pod2texi DESCRIPTION536050
-Ref: pod2texi OPTIONS536430
-Ref: pod2texi *--appendix-sections*536452
-Ref: pod2texi *--base-level*=_NUM|NAME_536653
-Ref: pod2texi *--debug*=_NUM_537603
-Ref: pod2texi *--generate-setfilename*537665
-Ref: pod2texi *--headings-as-sections*537861
-Ref: pod2texi *--help*538162
-Ref: pod2texi *--menus*538202
-Ref: pod2texi *--outdir*=_NAME_538409
-Ref: pod2texi *--output*=_NAME_538630
-Ref: pod2texi *--no-section-nodes*538777
-Ref: pod2texi *--no-fill-section-gaps*538852
-Ref: pod2texi *--preamble*=_STR_539010
-Ref: pod2texi *--setfilename*=_STR_539266
-Ref: pod2texi *--subdir*=_NAME_539554
-Ref: pod2texi *--unnumbered-sections*539882
-Ref: pod2texi *--top*=_TOP_540075
-Ref: pod2texi *--version*540178
-Ref: pod2texi SEE ALSO540260
-Ref: pod2texi COPYRIGHT AND LICENSE540540
-Ref: pod2texi AUTHOR540927
-Node: texi2html540965
-Node: Creating and Installing Info Files543958
-Ref: Creating an Info File544170
-Node: Installing an Info File544647
-Node: Directory File545479
-Node: New Info File547440
-Ref: New Info File-Footnote-1548592
-Node: Other Info Directories548678
-Node: Installing Dir Entries551893
-Node: Invoking install-info554659
-Node: Tag and Split Files561688
-Node: Info Format FAQ564870
-Node: Generating HTML569576
-Node: HTML Translation571379
-Node: HTML Splitting573517
-Node: HTML CSS575825
-Node: @documentdescription580102
-Ref: documentdescription580305
-Node: Generating EPUB580862
-Node: EPUB Output File and Directory582172
-Node: EPUB Cross-References583997
-Node: EPUB Conformance584735
-Node: EPUB HTML585672
-Node: Syntax Highlighting586961
-Node: HTML Xref588148
-Node: HTML Xref Link Basics589357
-Node: HTML Xref Node Name Expansion593289
-Node: HTML Xref Command Expansion596266
-Node: HTML Xref 8-bit Character Expansion599589
-Node: HTML Xref Configuration603513
-Ref: HTML Xref Mismatch603748
-Node: HTML Output Customization609570
-Node: HTML Output Structure Customization611126
-Node: File Names and Links Customization for HTML617055
-Ref: HTML Xref Configuration Customization622477
-Node: Customization of Navigation and Headers625311
-Node: HTML Features Customization628095
-Node: Customization of Inserted HTML Code630294
-Node: HTML Customization of Specific Output632724
-Node: HTML Customization for Math634884
-Ref: MathJax scripts636351
-Node: MathJax Customization Variables637975
-Node: latex2html Customization Variables640261
-Node: tex4ht Customization Variables642039
-Node: JavaScript Interface and Licenses643287
-Ref: JavaScript license web labels644033
-Node: HTML Customization Variables List644962
-Ref: HTML Customization Variables645183
-Node: @-Command Details661929
-Node: Command Syntax662312
-Node: Command List665772
-Node: Command Contexts713540
-Node: Obsolete @-Commands715493
-Node: Tips716687
-Ref: texi-elements-by-size726568
-Node: Sample Texinfo Files728421
-Node: GNU Sample Texts728733
-Node: Verbatim Copying License732816
-Node: All-permissive Copying License733920
-Node: Texinfo Mode734963
-Node: Texinfo Mode Overview736217
-Node: Emacs Editing737008
-Node: Inserting738893
-Node: Showing the Structure743983
-Node: Using texinfo-show-structure746546
-Node: Using occur749746
-Node: Updating Nodes and Menus751328
-Node: Updating Commands752982
-Node: Updating Requirements759448
-Node: Update Multiple Files761333
-Ref: texinfo-multiple-files-update761566
-Node: Include Files Requirements764117
-Node: Other Updating Commands765411
-Node: Info Formatting768150
-Node: texi2any in Emacs768650
-Ref: makeinfo in Emacs768859
-Ref: makeinfo Advantages768859
-Node: texinfo-format commands771470
-Node: Printing with Emacs772941
-Node: Texinfo Mode Printing773468
-Node: Compile-Command778892
-Node: Texinfo Mode Summary779774
-Node: Formatting Info files784690
-Node: Tagifying786032
-Node: Splitting786932
-Node: Catching Mistakes788286
-Node: texi2any Preferred789365
-Ref: makeinfo Preferred789527
-Node: Debugging with Info790170
-Node: Debugging with TeX793602
-Node: Running Info-validate797913
-Ref: Running Info-Validate798093
-Node: Using Info-validate799407
-Node: Unsplit and Tagify801323
-Ref: Unsplit801543
-Node: Batch Formatting803155
-Node: Global Document Commands804332
-Node: @setchapternewpage805421
-Ref: setchapternewpage805631
-Node: Headings808339
-Ref: Headings Introduced808498
-Node: @headings809845
-Ref: headings on off809988
-Node: Heading Format811354
-Node: Custom Headings813424
-Node: @paragraphindent819151
-Ref: paragraphindent819397
-Node: @firstparagraphindent820337
-Ref: firstparagraphindent820581
-Node: @exampleindent821639
-Ref: exampleindent821857
-Node: @smallbook822847
-Ref: smallbook823046
-Node: A4 Paper823840
-Node: @pagesizes824596
-Ref: pagesizes824822
-Node: Microtypography825718
-Node: Magnification827002
-Ref: Cropmarks and Magnification827140
-Node: Info Format Specification828252
-Node: Info Format Whole Manual830335
-Node: Info Format Preamble831555
-Node: Info Format Indirect Table832530
-Node: Info Format Tag Table834099
-Node: Info Format Local Variables835721
-Node: Info Format Regular Nodes836527
-Node: Info Format Menu838599
-Node: Info Format Image839542
-Node: Info Format Printindex840817
-Node: Info Format Cross Reference842284
-Node: GNU Free Documentation License844955
-Node: Command Index870128
-Node: Variables Index915001
-Node: General Index947762
+Node: Top1462
+Node: Copying Conditions28424
+Node: Overview30337
+Ref: Using Texinfo30489
+Node: Reporting Bugs33479
+Node: Output Formats34970
+Node: Info Files40433
+Node: Printed Books42458
+Node: History43686
+Ref: Reference Implementation47725
+Node: Adding Output Formats48426
+Node: Writing a Texinfo File51075
+Ref: Beginning and Ending a File51169
+Node: Conventions52092
+Ref: Formatting Commands52249
+Node: Comments55410
+Node: Minimum57242
+Ref: Minimum-Footnote-159062
+Node: Short Sample Texinfo File59257
+Ref: Short Sample59386
+Ref: Sample Beginning59386
+Node: Texinfo File Header60564
+Node: First Line62476
+Node: @setfilename63584
+Ref: setfilename63789
+Ref: Setting the Output File Name63789
+Node: @settitle66659
+Ref: settitle66852
+Node: Preamble68135
+Node: Start and End of Header70310
+Ref: Start of Header70488
+Ref: End of Header71086
+Node: Directory Category71600
+Node: Document Permissions73511
+Ref: Software Copying Permissions73653
+Node: @copying75320
+Ref: copying75506
+Node: @insertcopying78117
+Ref: insertcopying78309
+Node: Titlepage & Copyright Page79563
+Node: Document Metadata81685
+Node: @titlepage83641
+Ref: titlepage83811
+Ref: Copyright84895
+Node: @title @subtitle @author86473
+Ref: title subtitle author86679
+Node: @titlefont @center @sp89315
+Ref: titlefont center sp89517
+Node: Title Page Version90979
+Ref: Title Page Version-Footnote-191759
+Node: Heading Generation92046
+Ref: end titlepage92206
+Node: Contents93259
+Node: The Top Node95450
+Ref: Top Node Example95613
+Node: Master Menu Parts96962
+Node: The Body of the Document98691
+Node: Ending a File100385
+Ref: File End100804
+Node: Nodes100949
+Ref: node101071
+Ref: @node101071
+Node: Writing a Node103007
+Node: Node Names106014
+Ref: Node Line Tips106280
+Node: Node Line Requirements108575
+Ref: Info Node Names Constraints110176
+Ref: Node Line Requirements-Footnote-1112299
+Node: First Node112487
+Node: @top Command114719
+Ref: top command114901
+Ref: makeinfo top114901
+Ref: makeinfo top command114901
+Node: Texinfo Document Structure115789
+Ref: Two Paths115973
+Node: Node Menu Illustration118856
+Node: Node Descriptions122972
+Node: Menus124837
+Node: Writing a Menu126262
+Node: Menu Example128201
+Node: Menu Location129729
+Node: Menu Parts130634
+Node: Less Cluttered Menu Entry132333
+Node: Other Info Files132954
+Node: Chapter Structuring134390
+Ref: Structuring134534
+Node: Tree Structuring135501
+Node: Structuring Command Types137038
+Node: @chapter140288
+Ref: chapter140494
+Node: @unnumbered @appendix140937
+Ref: unnumbered & appendix141198
+Node: @majorheading @chapheading142359
+Ref: majorheading & chapheading142618
+Node: @section143271
+Ref: section143501
+Node: @unnumberedsec @appendixsec @heading144207
+Ref: unnumberedsec appendixsec heading144448
+Node: @subsection145712
+Ref: subsection145976
+Node: @unnumberedsubsec @appendixsubsec @subheading146164
+Ref: unnumberedsubsec appendixsubsec subheading146386
+Node: @subsubsection147284
+Ref: subsubsection147524
+Node: @part148621
+Node: Raise/lower sections150999
+Node: Unstructured Nodes153214
+Node: Cross References154883
+Node: Cross Reference Commands157715
+Node: Cross Reference Parts158873
+Ref: Reference Syntax159065
+Node: One Argument162048
+Node: Two Arguments162506
+Node: Three Arguments163244
+Ref: xrefautomaticsectiontitle164850
+Node: Four and Five Arguments165690
+Node: Referring to a Manual as a Whole169067
+Ref: Top Node Naming169274
+Node: @xref170966
+Ref: xref171108
+Node: @ref171251
+Ref: ref171365
+Node: @pxref172355
+Ref: pxref172477
+Node: @anchor173744
+Ref: anchor173957
+Node: @link176117
+Node: @inforef177391
+Ref: inforef177597
+Node: @url178269
+Ref: uref178465
+Ref: url178465
+Node: @url Examples179768
+Node: URL Line Breaking181403
+Node: @url PDF Output Format182661
+Node: @cite183747
+Ref: cite183891
+Node: PDF Colors184288
+Node: Marking Text185582
+Node: Indicating186245
+Node: Useful Highlighting187733
+Node: @code189466
+Ref: code189619
+Node: @kbd193252
+Ref: kbd193404
+Node: @key195284
+Ref: key195414
+Node: @samp196721
+Ref: samp196846
+Node: @verb198259
+Ref: verb198400
+Node: @var199582
+Ref: var199740
+Ref: @var-Footnote-1201401
+Node: @env201813
+Ref: env201967
+Node: @file202353
+Ref: file202491
+Node: @command202998
+Ref: command203153
+Node: @option203751
+Ref: option203901
+Node: @dfn204226
+Ref: dfn204353
+Node: @abbr205185
+Ref: abbr205353
+Node: @acronym206634
+Ref: acronym206806
+Node: @indicateurl209446
+Ref: indicateurl209639
+Node: @email210217
+Ref: email210395
+Node: Emphasis211140
+Node: @emph @strong211979
+Ref: emph & strong212145
+Node: Smallcaps213108
+Node: Fonts214353
+Node: Quotations and Examples217051
+Node: Block Enclosing Commands218885
+Node: @quotation221291
+Ref: quotation221493
+Node: @indentedblock223705
+Node: @example224541
+Ref: example224714
+Node: @verbatim226904
+Ref: verbatim227070
+Node: @lisp228909
+Ref: lisp229087
+Node: @display229715
+Ref: display229909
+Node: @format230331
+Ref: format230537
+Node: @exdent231142
+Ref: exdent231350
+Node: @flushleft @flushright232339
+Ref: flushleft & flushright232540
+Node: @raggedright233659
+Ref: raggedright233864
+Node: @noindent235070
+Ref: noindent235260
+Node: @indent236966
+Ref: indent237148
+Node: @cartouche238147
+Ref: cartouche238329
+Node: small239814
+Node: Lists and Tables242035
+Node: Introducing Lists242717
+Node: @itemize244437
+Ref: itemize244629
+Node: @enumerate246966
+Ref: enumerate247184
+Node: Two-column Tables249481
+Node: @table250176
+Ref: table250332
+Ref: @asis250985
+Node: @ftable @vtable253201
+Ref: ftable vtable253370
+Node: @itemx254377
+Ref: itemx254555
+Node: Multi-column Tables255683
+Node: Multitable Column Widths256412
+Node: Multitable Rows258209
+Node: Special Displays260691
+Node: Floats261477
+Node: @float262374
+Ref: float262558
+Ref: fig:ex1263076
+Node: @caption @shortcaption264844
+Ref: caption shortcaption265026
+Node: @listoffloats266732
+Ref: listoffloats266931
+Node: Images268542
+Node: Image Syntax268979
+Node: Image Scaling272849
+Node: Footnotes274628
+Ref: Footnotes-Footnote-1275242
+Node: Footnote Commands275527
+Ref: Footnote Commands-Footnote-1277765
+Node: Footnote Styles277802
+Node: Indices280430
+Node: Predefined Indices281759
+Node: Indexing Commands284071
+Node: Advanced Indexing287179
+Node: Index Entries289418
+Node: Printing Indices & Menus291937
+Node: Combining Indices294370
+Node: @syncodeindex295742
+Ref: syncodeindex295949
+Node: @synindex297516
+Ref: synindex297683
+Node: New Indices298113
+Node: Insertions302013
+Node: Special Characters303042
+Ref: Braces Atsign303240
+Ref: Atsign Braces Comma303240
+Node: Inserting an Atsign304004
+Node: Inserting Braces304630
+Node: Inserting a Comma305391
+Node: Inserting a Backslash306683
+Node: Inserting a Hashsign307954
+Node: Inserting an Ampersand309236
+Ref: Inserting an Ampersand-Footnote-1310722
+Node: Inserting Quote Characters310822
+Node: Inserting Space312726
+Node: Multiple Spaces313310
+Node: Not Ending a Sentence314355
+Node: Ending a Sentence316213
+Node: @frenchspacing318836
+Ref: frenchspacing319055
+Node: @dmn320162
+Ref: dmn320337
+Node: Inserting Accents321289
+Node: Inserting Quotation Marks324088
+Node: Inserting Subscripts and Superscripts327743
+Node: Glyphs for Text328724
+Ref: Glyphs328907
+Ref: TeX and copyright328907
+Node: @TeX @LaTeX329846
+Ref: tex330028
+Node: @copyright330560
+Ref: copyright symbol330727
+Node: @registeredsymbol331018
+Ref: registered symbol331193
+Node: @dots331359
+Ref: dots331552
+Ref: Dots Bullets331552
+Node: @bullet332379
+Ref: bullet332516
+Node: @euro332672
+Ref: euro332851
+Node: @pounds333387
+Ref: pounds333563
+Node: @textdegree333692
+Ref: textdegree333875
+Node: @minus333986
+Ref: minus334178
+Node: @geq @leq334724
+Ref: geq leq334924
+Node: Glyphs for Programming335143
+Node: Glyphs Summary336405
+Node: @result337151
+Ref: result337363
+Node: @expansion337728
+Ref: expansion337938
+Node: @print338773
+Ref: Print Glyph338982
+Node: @error339730
+Ref: Error Glyph339945
+Node: @equiv340711
+Ref: Equivalence340906
+Node: @point341523
+Ref: Point Glyph341739
+Node: Click Sequences343163
+Node: Inserting Unicode344160
+Node: Inserting Math346042
+Ref: math346184
+Node: Breaks349215
+Node: Break Commands350640
+Node: Line Breaks351546
+Node: @- @hyphenation352333
+Ref: - and hyphenation352566
+Node: @allowcodebreaks353739
+Ref: allowcodebreaks353955
+Node: @w354989
+Ref: w355152
+Node: @tie356183
+Ref: tie356351
+Node: @sp357130
+Ref: sp357275
+Node: @page357538
+Ref: page357681
+Node: @group357945
+Ref: group358098
+Node: @need359012
+Ref: need359161
+Node: Definition Commands359790
+Node: Def Cmd Template361172
+Node: Def Cmd Continuation Lines363516
+Node: Optional Arguments365158
+Node: No Space After Definition Name366473
+Node: @deffnx367157
+Ref: deffnx367392
+Node: Def Cmds in Detail368037
+Node: Functions Commands368740
+Node: Typed Functions371272
+Node: Variables Commands375616
+Node: Typed Variables377537
+Node: Data Types379068
+Node: Abstract Objects380267
+Node: Object-Oriented Variables380876
+Node: Object-Oriented Methods383312
+Node: Generic Definition Commands387341
+Node: Def Cmd Conventions389094
+Node: Sample Function Definition391442
+Node: Internationalization394142
+Node: @documentlanguage394800
+Ref: documentlanguage395026
+Node: @documentencoding398011
+Ref: documentencoding398215
+Ref: @documentencoding-Footnote-1402803
+Node: Conditionals403063
+Node: Conditional Commands404442
+Node: Conditional Not Commands407376
+Node: Raw Formatter Commands408728
+Node: Inline Conditionals411525
+Node: @set @clear @value413526
+Ref: set clear value413786
+Node: @set @value415002
+Ref: set value415156
+Node: @ifset @ifclear417103
+Ref: ifset ifclear417301
+Node: @inlineifset @inlineifclear419298
+Node: @value Example420133
+Ref: value Example420292
+Node: Testing for Texinfo Commands422267
+Node: Conditional Nesting424906
+Node: Defining New Texinfo Commands425678
+Node: Defining Macros427565
+Node: Invoking Macros430011
+Node: Macro Details433735
+Node: @alias440715
+Ref: alias440889
+Node: Line Macros442495
+Node: @definfoenclose445249
+Ref: definfoenclose445486
+Node: External Macro Processors447788
+Node: #line Directive449101
+Node: #line and TeX450613
+Node: #line Syntax Details452007
+Node: Include Files453305
+Node: Using Include Files454040
+Node: Sample Include File455548
+Node: @verbatiminclude456549
+Ref: verbatiminclude456757
+Node: Hardcopy with TeX457759
+Ref: Hardcopy457948
+Ref: Printing457948
+Ref: Within Emacs458559
+Ref: Emacs Shell Printing458559
+Node: Use TeX459579
+Ref: Obtaining TeX459992
+Node: Format with texi2dvi or texi2pdf460286
+Ref: PDF Output460515
+Ref: Format with texi2dvi460515
+Ref: Format with texi2dvi or texi2pdf-Footnote-1466277
+Node: Format with tex/texindex466430
+Ref: Names of index files467469
+Node: Formatting Partial Documents470240
+Node: Details of texindex471378
+Node: Preparing for TeX472651
+Node: Overfull hboxes475591
+Node: Printing Japanese and Chinese477779
+Node: Generic Translator texi2any479324
+Node: Invoking texi2any481638
+Ref: Invoking makeinfo481840
+Ref: makeinfo Options482280
+Ref: texi2any Options482280
+Ref: --node-files491654
+Ref: Pointer Validation492465
+Ref: Splitting Output497303
+Node: texi2any Environment Variables500122
+Node: texi2any Printed Output504305
+Node: Customization Variables506573
+Node: Customization Variables for @-Commands508682
+Node: Customization Variables and Options510536
+Node: Output Format Selection512539
+Node: Global Customization Variables514861
+Node: Info and Plaintext Customization Variables529682
+Node: LaTeX Customization Variables534234
+Node: Other Formats Customization Variables536419
+Node: Customization Variables for Multiple Formats537512
+Ref: Other Customization Variables537768
+Ref: NO_TOP_NODE_OUTPUT538840
+Ref: TOP_NODE_UP541072
+Node: Internationalization of Document Strings542209
+Node: Invoking pod2texi545452
+Node: pod2texi manual page546564
+Ref: pod2texi546672
+Ref: pod2texi NAME546701
+Ref: pod2texi SYNOPSIS546773
+Ref: pod2texi DESCRIPTION546847
+Ref: pod2texi OPTIONS547227
+Ref: pod2texi *--appendix-sections*547249
+Ref: pod2texi *--base-level*=_NUM|NAME_547450
+Ref: pod2texi *--debug*=_NUM_548400
+Ref: pod2texi *--generate-setfilename*548462
+Ref: pod2texi *--headings-as-sections*548658
+Ref: pod2texi *--help*548959
+Ref: pod2texi *--menus*548999
+Ref: pod2texi *--outdir*=_NAME_549206
+Ref: pod2texi *--output*=_NAME_549427
+Ref: pod2texi *--no-section-nodes*549574
+Ref: pod2texi *--no-fill-section-gaps*549649
+Ref: pod2texi *--preamble*=_STR_549807
+Ref: pod2texi *--setfilename*=_STR_550063
+Ref: pod2texi *--subdir*=_NAME_550351
+Ref: pod2texi *--unnumbered-sections*550679
+Ref: pod2texi *--top*=_TOP_550872
+Ref: pod2texi *--version*550975
+Ref: pod2texi SEE ALSO551057
+Ref: pod2texi COPYRIGHT AND LICENSE551337
+Ref: pod2texi AUTHOR551724
+Node: texi2html551762
+Node: Creating and Installing Info Files554755
+Ref: Creating an Info File554967
+Node: Installing an Info File555444
+Node: Directory File556276
+Node: New Info File558237
+Ref: New Info File-Footnote-1559389
+Node: Other Info Directories559475
+Node: Installing Dir Entries562690
+Node: Invoking install-info565676
+Node: Tag and Split Files572705
+Node: Info Format FAQ575887
+Node: Generating HTML580593
+Node: HTML Translation582396
+Node: HTML Splitting584534
+Node: HTML CSS586840
+Node: @documentdescription591117
+Ref: documentdescription591320
+Node: Generating EPUB591877
+Node: EPUB Output File and Directory593187
+Node: EPUB Cross-References595012
+Node: EPUB Conformance595750
+Node: EPUB HTML596687
+Node: Syntax Highlighting597976
+Node: HTML Xref599975
+Node: HTML Xref Link Basics602704
+Node: HTML Xref Node Name Expansion606412
+Node: HTML Xref Command Expansion609389
+Node: HTML Xref 8-bit Character Expansion612712
+Node: HTML Xref Configuration615154
+Ref: HTML Xref Mismatch615353
+Node: HTML Output Customization622272
+Node: HTML Output Structure Customization623828
+Node: File Names and Links Customization for HTML629486
+Ref: HTML Xref Configuration Customization634739
+Node: Customization of Navigation and Headers637665
+Node: HTML Features Customization640811
+Node: Customization of Inserted HTML Code643010
+Node: HTML Customization of Specific Output645440
+Node: HTML Customization for Math647600
+Ref: MathJax scripts649070
+Node: MathJax Customization Variables650694
+Node: latex2html Customization Variables652980
+Node: tex4ht Customization Variables654758
+Node: JavaScript Interface and Licenses656006
+Ref: JavaScript license web labels656752
+Node: HTML Customization Variables List657681
+Ref: HTML Customization Variables657902
+Node: @-Command Details674533
+Node: Command Syntax674916
+Node: Command List678376
+Node: Command Contexts726975
+Node: Obsolete @-Commands728928
+Node: Tips730122
+Ref: texi-elements-by-size738715
+Node: Sample Texinfo Files740089
+Node: GNU Sample Texts740401
+Node: Verbatim Copying License744375
+Node: All-permissive Copying License745479
+Node: Texinfo Mode746522
+Node: Texinfo Mode Overview747776
+Node: Emacs Editing748567
+Node: Inserting750452
+Node: Showing the Structure755542
+Node: Using texinfo-show-structure758105
+Node: Using occur761305
+Node: Updating Nodes and Menus762887
+Node: Updating Commands764541
+Node: Updating Requirements771007
+Node: Update Multiple Files772892
+Ref: texinfo-multiple-files-update773125
+Node: Include Files Requirements775676
+Node: Other Updating Commands776970
+Node: Info Formatting779709
+Node: texi2any in Emacs780209
+Ref: makeinfo in Emacs780418
+Ref: makeinfo Advantages780418
+Node: texinfo-format commands783029
+Node: Printing with Emacs784500
+Node: Texinfo Mode Printing785027
+Node: Compile-Command790451
+Node: Texinfo Mode Summary791333
+Node: Formatting Info files796249
+Node: Tagifying797591
+Node: Splitting798491
+Node: Catching Mistakes799845
+Node: texi2any Preferred800924
+Ref: makeinfo Preferred801086
+Node: Debugging with Info801729
+Node: Debugging with TeX805161
+Node: Running Info-validate809472
+Ref: Running Info-Validate809652
+Node: Using Info-validate810966
+Node: Unsplit and Tagify812882
+Ref: Unsplit813102
+Node: Batch Formatting814714
+Node: Global Document Commands815891
+Node: @setchapternewpage816980
+Ref: setchapternewpage817190
+Node: Headings819899
+Ref: Headings Introduced820058
+Node: @headings821404
+Ref: headings on off821547
+Node: Heading Format822913
+Node: Custom Headings824983
+Node: @paragraphindent830847
+Ref: paragraphindent831093
+Node: @firstparagraphindent832033
+Ref: firstparagraphindent832277
+Node: @exampleindent833335
+Ref: exampleindent833553
+Node: @smallbook834543
+Ref: smallbook834742
+Node: A4 Paper835536
+Node: @pagesizes836292
+Ref: pagesizes836518
+Node: Microtypography837414
+Node: Magnification838698
+Ref: Cropmarks and Magnification838836
+Node: Info Format Specification839948
+Node: Info Format Whole Manual842031
+Node: Info Format Preamble843251
+Node: Info Format Indirect Table844226
+Node: Info Format Tag Table845795
+Node: Info Format Local Variables847417
+Node: Info Format Regular Nodes848223
+Node: Info Format Menu850295
+Node: Info Format Image851238
+Node: Info Format Printindex853759
+Node: Info Format Cross Reference855226
+Node: GNU Free Documentation License857897
+Node: Command Index883070
+Node: Variables Index928446
+Node: General Index960174
 
 End Tag Table
 

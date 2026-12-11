@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Copyright 2015-2023 Free Software Foundation, Inc.
+# Copyright 2015-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,7 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Originally written by Karl Berry.
 # Please send bug reports, etc. to bug-texinfo@gnu.org.
@@ -30,7 +30,7 @@ mydir=`cd \`dirname $0\` && pwd`
 
 # 
 # allow user override for awk program location.
-awk_binary=
+awk_binary=gawk
 awk_envvar=$TEXINDEX_AWK
 if test -n "$awk_envvar"; then
   if test -s "$awk_envvar"; then
@@ -43,7 +43,7 @@ fi
 #
 # else use configured value for awk.
 if test -z "$awk_binary"; then
-  awk_binary="/usr/bin/awk"
+  awk_binary="/system/bin/awk"
 fi
 #
 # that should never be empty, but just in case, else fall back to plain

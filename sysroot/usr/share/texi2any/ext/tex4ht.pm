@@ -4,7 +4,7 @@
 #
 # tex4ht.pm: use tex4ht to convert tex to html
 #
-# Copyright 2005, 2007, 2009, 2011-2024 Free Software Foundation, Inc.
+# Copyright 2005, 2007, 2009, 2011-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -17,18 +17,14 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Originally written by Patrice Dumas.
 #
 #-##############################################################################
-# To customize the command and the options, you can set the
+# To customize, you can set the
 # T4H_MATH_CONVERSION, T4H_TEX_CONVERSION and T4H_LATEX_CONVERSION
-# customization variables and/or change
-# $Texinfo::TeX4HT::tex4ht_command_tex
-#    and $Texinfo::TeX4HT::tex4ht_options_tex
-# $Texinfo::TeX4HT::tex4ht_command_latex, $Texinfo::TeX4HT::tex4ht_command_texi
-#    and $Texinfo::TeX4HT::tex4ht_options_latex and $Texinfo::TeX4HT::tex4ht_options_texi
+# customization variables
 
 use strict;
 
@@ -37,6 +33,8 @@ use strict;
 
 use Cwd;
 use Encode qw(encode);
+
+use File::Spec;
 
 # Also for __(
 use Texinfo::Common;
@@ -53,33 +51,6 @@ texinfo_register_command_formatting('math', \&tex4ht_convert_command);
 texinfo_register_command_formatting('tex', \&tex4ht_convert_command);
 texinfo_register_command_formatting('latex', \&tex4ht_convert_command);
 texinfo_register_command_formatting('displaymath', \&tex4ht_convert_command);
-
-{
-
-package Texinfo::TeX4HT;
-
-use vars qw(
-$tex4ht_command_tex
-$tex4ht_command_latex
-$tex4ht_command_texi
-$tex4ht_options_tex
-$tex4ht_options_latex
-$tex4ht_options_texi
-);
-
-if (!defined($tex4ht_command_tex)) {
-  $tex4ht_command_tex = 'httex';
-}
-
-if (!defined($tex4ht_command_latex)) {
-  $tex4ht_command_latex = 'htlatex';
-}
-
-if (!defined($tex4ht_command_texi)) {
-  $tex4ht_command_texi = 'httexi';
-}
-
-}
 
 my %commands;
 # style of output
@@ -108,15 +79,15 @@ sub tex4ht_prepare($$)
   return 0 if (defined($self->get_conf('OUTFILE'))
         and $Texinfo::Common::null_device_file{$self->get_conf('OUTFILE')});
 
-  $formats{'tex'} = {'exec' => $Texinfo::TeX4HT::tex4ht_command_tex,
+  $formats{'tex'} = {'exec' => 'httex',
                      'commands' => [],
                      'results' => {}};
-  $formats{'latex'} = {'exec' => $Texinfo::TeX4HT::tex4ht_command_latex,
+  $formats{'latex'} = {'exec' => 'htlatex',
                        'commands' => [],
                        'results' => {}};
-  $formats{'texi'} = {'exec' => $Texinfo::TeX4HT::tex4ht_command_texi,
+  $formats{'texi'} = {'exec' => 'httexi',
                       'commands' => [],
-                     'results' => {}};
+                      'results' => {}};
 
   my $math_conversion = $self->get_conf('T4H_MATH_CONVERSION');
   if (defined($math_conversion) and !$formats{$math_conversion}) {
@@ -218,14 +189,20 @@ sub tex4ht_prepare($$)
         my $cmdname = $element->{'cmdname'};
         my $tree;
         if ($cmdname eq 'math') {
-          $tree = $element->{'args'}->[0];
+          $tree = $element->{'contents'}->[0];
         } elsif ($element->{'contents'}) {
-          $tree = {'contents' => [@{$element->{'contents'}}]};
-          if (scalar(@{$tree->{'contents'}})
+          my $contents_nr = scalar(@{$element->{'contents'}});
+          # first content is arguments_line, the block command is considered
+          # empty if it contains the arguments_line element only.
+          next if ($contents_nr <= 1);
+          $tree = Texinfo::TreeElement::new(
+                       {'contents' => [@{$element->{'contents'}}]});
+          while (scalar(@{$tree->{'contents'}})
               and $tree->{'contents'}->[0]->{'type'}
               and ($tree->{'contents'}->[0]->{'type'} eq 'empty_line_after_command'
                    or $tree->{'contents'}->[0]->{'type'} eq 'elided_brace_command_arg'
-                   or $tree->{'contents'}->[0]->{'type'} eq 'elided_rawpreformatted')) {
+                   or $tree->{'contents'}->[0]->{'type'} eq 'elided_rawpreformatted'
+                   or $tree->{'contents'}->[0]->{'type'} eq 'arguments_line')) {
             shift @{$tree->{'contents'}};
           }
           if ($tree->{'contents'}->[-1]->{'cmdname'}
@@ -322,8 +299,11 @@ sub tex4ht_prepare($$)
         } else {
           print $fh "\n\@bye\n";
         }
-        # FIXME check close error
-        close ($fh);
+        if (!close ($fh)) {
+          $self->converter_document_warn(
+                  sprintf(__("tex4ht.pm: error on closing %s: %s"),
+                                        $tex4ht_file_path_name, $!));
+        }
       }
     }
   }
@@ -382,16 +362,9 @@ sub tex4ht_process_format($$) {
 
   # run tex4ht
   my $options = '';
-  if ($format eq 'tex' and defined($Texinfo::TeX4HT::tex4ht_options_tex)) {
-    $options = $Texinfo::TeX4HT::tex4ht_options_tex;
-  } elsif ($format eq 'latex' and defined($Texinfo::TeX4HT::tex4ht_options_latex)) {
-    $options = $Texinfo::TeX4HT::tex4ht_options_latex;
-  } elsif ($format eq 'texi' and defined($Texinfo::TeX4HT::tex4ht_options_texi)) {
-    $options = $Texinfo::TeX4HT::tex4ht_options_texi;
-  }
 
   my $cmd = "$formats{$format}->{'exec'} $formats{$format}->{'basefile_name'} $options";
-  my $encoding = $self->get_conf('MESSAGE_ENCODING');
+  my $encoding = $self->get_conf('COMMAND_LINE_ENCODING');
   my $encoded_exec;
   my $encoded_options;
   if (defined($encoding)) {
@@ -543,6 +516,9 @@ sub tex4ht_finish($)
       }
     }
   }
+  # it is important to reset here, to have the corresponding references
+  # released, in particular references on tree elements.
+  %formats = ();
   return 0;
 }
 

@@ -1,11 +1,11 @@
-This is info-stnd.info, produced by texi2any version 7.2 from
+This is info-stnd.info, produced by texi2any version 7.3 from
 info-stnd.texi.
 
-This manual is for Stand-alone GNU Info (version 7.2, 10 October 2024),
-a program for viewing documents in Info format (usually created from
+This manual is for Stand-alone GNU Info (version 7.3, 1 March 2026), a
+program for viewing documents in Info format (usually created from
 Texinfo source files).
 
-   Copyright © 1992, 1993, 1996, 1997, 1998, 1999, 2001-2024 Free
+   Copyright © 1992, 1993, 1996, 1997, 1998, 1999, 2001-2026 Free
 Software Foundation, Inc.
 
      Permission is granted to copy, distribute and/or modify this
@@ -56,6 +56,7 @@ move forwards and backwards in it.
 * Variables::                  How to change the default behavior of Info.
 * Colors and Styles::          Customize the colors used by Info.
 * Custom Key Bindings::        How to define your own key-to-command bindings.
+* Hooks::                      If an Info manual is not installed.
 * MS-DOS/Windows keybindings:: Alternate DOS/Windows keybindings.
 
 Appendices
@@ -1216,6 +1217,21 @@ top-level menu as usual; since it isn't there (at this writing), it then
 looks in the indices.  If it's found there (which it is), the relevant
 node at the given location is displayed.
 
+   When Info looks for the second argument as an index entry, it will
+prefer to use an index entry that refers to the node that it found with
+the first argument.  For example, the following takes you to
+documentation of the ‘-s’ option of the ‘cp’ program:
+
+     info -- cp -s
+
+The first argument takes Info to the ‘cp invocation’ node within the
+‘coreutils’ manual.  The second argument takes it to the index entry for
+‘-s’ within this node, even though there are several other index entries
+for ‘-s’ within the ‘coreutils’ manual as a whole.  (We had to start the
+argument list with ‘--’ to mark the end of options so that the ‘-s’ text
+would be sought in the indices, rather than used as an option to Info
+itself.)
+
    If Info is invoked when its standard output is not a terminal, it
 does not attempt to start an interactive session; rather, it writes the
 contents of the loaded nodes and subnodes to standard output, as if the
@@ -1265,7 +1281,7 @@ pipe the contents of Info nodes to another program, such as a pager.
      Print additional debugging information.  The argument specifies the
      verbosity level, so a higher level includes all the information
      from lower levels.  For all available debugging output, use
-     ‘-x -1’.  Info version 7.2 has these levels:
+     ‘-x -1’.  Info version 7.3 has these levels:
 
      ‘1’
           Print information about file handling, such as looking for
@@ -1647,6 +1663,21 @@ order of precedence:
      filename and name of the node.  To not display the header line at
      all, use the value ‘no’.
 
+‘raw-utf8-output’
+     When set to ‘On’, always display non-ASCII UTF-8 sequences in nodes
+     by sending the bytes to the terminal, rather than iterating over
+     them with locale-dependent functions first.
+
+     By default, the default value is usually ‘Off’.  It is set to ‘On’
+     by default on MS-Windows when the console's output encoding is
+     UTF-8 (codepage 65001).
+
+     This variable will mainly be of use on MS-Windows in use cases
+     where the terminal is set up to support UTF-8, but a UTF-8 locale
+     is not fully supported by the system.  This should allow viewing
+     Info files with non-ASCII characters on such systems, although some
+     minor breakage in handling such characters may remain.
+
 ‘scroll-behavior’
 ‘scroll-behaviour’
      The two variable names are synonymous.  Control what happens when
@@ -1811,7 +1842,7 @@ take priority over those for search matches, so search matches there
 will still be displayed in yellow.)
 
 
-File: info-stnd.info,  Node: Custom Key Bindings,  Next: MS-DOS/Windows keybindings,  Prev: Colors and Styles,  Up: Top
+File: info-stnd.info,  Node: Custom Key Bindings,  Next: Hooks,  Prev: Colors and Styles,  Up: Top
 
 15 Customizing Key Bindings and Variables
 *****************************************
@@ -1832,14 +1863,17 @@ looks for a configuration file:
      SYSCONFDIR is was set when Info was built, usually to ‘/etc/’ or
      ‘/usr/local/etc’.
 
-   • Finally, Info checks through ‘$XDG_CONFIG_DIRS’ which is a
+   • Info then checks through ‘$XDG_CONFIG_DIRS’ which is a
      colon-separated list of directory names, for a file named
      ‘texinfo/infokey’.
 
-This search order is compatible with the XDG Base Directory
-Specification
-(https://specifications.freedesktop.org/basedir-spec/basedir-spec-latest.html)
-although doesn't follow it in every detail.
+   • Finally, Info then checks DATADIR/texinfo/infokey (where DATADIR is
+     specified at compile time, e.g., ‘/usr/local/share’).  (Info should
+     not normally find a file at this location as Texinfo's installation
+     rules do not copy a file there.)
+
+This search order is designed to be compatible with the XDG Base
+Directory Specification (2) although doesn't follow it in every detail.
 
    To use an alternative configuration file, use the ‘--init-file’
 option (*note --init-file::).
@@ -1863,6 +1897,9 @@ line override settings from the ‘infokey’ file.
    (1) Due to the limitations of DOS filesystems, the MS-DOS version of
 Info looks for a file ‘_infokey’ instead.  If the ‘HOME’ variable is not
 defined, Info additionally looks in the current directory.
+
+   (2) See
+<https://specifications.freedesktop.org/basedir-spec/basedir-spec-latest.html>.
 
 
 File: info-stnd.info,  Node: infokey format,  Up: Custom Key Bindings
@@ -2040,9 +2077,120 @@ not important, except that the command summary produced by the
 each command.
 
 
-File: info-stnd.info,  Node: MS-DOS/Windows keybindings,  Next: Index,  Prev: Custom Key Bindings,  Up: Top
+File: info-stnd.info,  Node: Hooks,  Next: MS-DOS/Windows keybindings,  Prev: Custom Key Bindings,  Up: Top
 
-16 Alternate MS-DOS/Windows keybindings
+16 Hooks for when a Manual is not Found
+***************************************
+
+Sometimes an Info manual might exist, but not be installed on a user's
+system.  By default, if Info cannot find a manual given on the command
+line, Info prints an error message.  The user would not be told about
+the existence of the Info manual, and they might assume that one does
+not exist, leading them to resort to worse sources of information such
+as man pages, or even random Internet forums.
+
+   Info provides “hooks” that can improve this situation.  A hook might
+check for information on the availability of a manual and give the user
+advice on how to install it, such as how to download it from the
+Internet, or via their operating system package manager.  Hooks are
+intended to offer similar functionality to the
+‘command_not_found_handle’ function of the Bash shell (*note
+(bash)Command Search and Execution::), which is used to advise on
+uninstalled programs.
+
+   To define a hook, you place an executable program by the same name in
+the directory ‘XDG_CONFIG_DIRS/texinfo/info-hooks’, where
+XDG_CONFIG_DIRS is one of the XDG directories described in the previous
+chapter (*note Custom Key Bindings::).
+
+   Currently, Info has the following hook:
+
+‘manual-not-found [--interactive] MANUAL’
+     This hook runs if a manual is not found.  The program is passed the
+     name of the manual or topic on the command line.  If run during an
+     interactive Info session (for example, when the user is following a
+     cross-reference to a non-existent Info manual), the hook is passed
+     the ‘--interactive’ argument as the first argument.
+
+     The hook should exit with a status of zero to indicate success.  If
+     the exit status of the hook is non-zero (perhaps if the hook
+     program encountered some problem), Info keeps on running as before,
+     exiting with its usual error message if the hook is run at startup
+     time.
+
+     If ‘--interactive’ is not given, then MANUAL could be a topic that
+     would occur in the dir file, such as the name of a program or
+     library function, as well as the name of a Texinfo manual.  For
+     example, if Info is run as ‘info ls’ and finds no entry for ‘ls’ in
+     the dir file, MANUAL would have the value ‘ls’.
+
+     When run at startup time, if the hook runs successfully and does
+     not print anything on its standard output, Info exits.  The hook
+     should print any messages for the user on standard error.
+
+     If the hook prints anything to standard output, Info creates a node
+     with this output, and displays this node to the user in an
+     interactive session.
+
+     For example, the following shell script is a hook program that
+     creates a node with a short message for the user.  It additionally
+     tries to find a man page, and if it succeeds, creates an Info menu
+     allowing the user to navigate to that man page from within Info:
+
+          #!/bin/sh
+
+          interactive=0
+          if test x$1 = x--interactive ; then
+            shift
+            interactive=1
+          fi
+
+          echo "Manual '$1' not found" >&2
+
+          manpage_exists=0
+          if man -w "$1" >/dev/null ; then
+            manpage_exists=1
+          fi
+
+          msg="An Info manual called '$1' was not found on your system.
+
+          See <https://www.gnu.org/doc/> in a web browser to get
+          information on GNU project documentation.
+          "
+
+          if test $manpage_exists = 1 ; then
+          msg="${msg}
+          You could try loading the man page instead, with the link
+          below:
+
+          * Menu:
+
+          * (*manpages*)$1::	$1 man page
+          "
+          fi
+
+          echo "$msg"
+
+          exit 0
+
+     (The hook would be need to be more sophisticated than this to be
+     useful in practice.)
+
+     Texinfo installs a default sample ‘manual-not-found’ shell script
+     and data file in its compile-time data directory.  (On MS-Windows,
+     the name of the file is ‘manual-not-found.cmd’.)
+
+   Hooks are run with the full file name used to run them in the first
+entry of their ‘argv’ array (i.e. the program name in ‘argv[0]’ in a C
+program, or ‘$0’ in a ‘bash’ command.)  If a hook program needs
+additional data files, a hook program can extract the directory part of
+this file name to find the name of the directory wherein to seek such
+files.  (See also *note (standards)Finding Program Files::.)
+
+
+File: info-stnd.info,  Node: MS-DOS/Windows keybindings,  Next: Index,  Prev: Hooks,  Up: Top
+
+17 Alternate MS-DOS/Windows keybindings
 ***************************************
 
 Here are some keybindings that are only used in Info on MS-DOS/Windows.
@@ -2109,35 +2257,52 @@ Appendix A Index
 * _info file (MS-DOS):                   Custom Key Bindings. (line   6)
 * -:                                     Miscellaneous Commands.
                                                               (line  72)
-* --all (-a) command line option:        Invoking Info.       (line  97)
-* --apropos (-k) command line option:    Invoking Info.       (line 121)
-* --debug (-x) command line option:      Invoking Info.       (line 133)
-* --directory (-d) command line option:  Invoking Info.       (line 152)
-* --dribble command line option:         Invoking Info.       (line 182)
-* --file (-f) command line option:       Invoking Info.       (line 188)
-* --help (-h) command line option:       Invoking Info.       (line 206)
-* --index-search command line option:    Invoking Info.       (line 210)
-* --init-file command line option:       Invoking Info.       (line 228)
-* --node (-n) command line option:       Invoking Info.       (line 233)
-* --output (-o) command line option:     Invoking Info.       (line 246)
-* --raw-escapes (-R) command line option: Invoking Info.      (line 252)
-* --restore command line option:         Invoking Info.       (line 261)
+* --all (-a) command line option:        Invoking Info.       (line 112)
+* --apropos (-k) command line option:    Invoking Info.       (line 136)
+* --debug (-x) command line option:      Invoking Info.       (line 148)
+* --directory (-d) command line option:  Invoking Info.       (line 167)
+* --dribble command line option:         Invoking Info.       (line 197)
+* --file (-f) command line option:       Invoking Info.       (line 203)
+* --help (-h) command line option:       Invoking Info.       (line 221)
+* --index-search command line option:    Invoking Info.       (line 225)
+* --init-file command line option:       Invoking Info.       (line 243)
+* --location (--where, -w) command line option: Invoking Info.
+                                                              (line 342)
+* --node (-n) command line option:       Invoking Info.       (line 248)
+* --output (-o) command line option:     Invoking Info.       (line 261)
+* --raw-escapes (-R) command line option: Invoking Info.      (line 267)
+* --restore command line option:         Invoking Info.       (line 276)
 * --show-malformed-multibytes command line option: Invoking Info.
-                                                              (line 268)
+                                                              (line 283)
 * --show-options (--usage, -O) command line option: Invoking Info.
-                                                              (line 274)
-* --speech-friendly (-b) command line option: Invoking Info.  (line 287)
-* --strict-node-location command line option: Invoking Info.  (line 295)
-* --subnodes, command line option:       Invoking Info.       (line 304)
-* --variable (-v) command line option:   Invoking Info.       (line 312)
-* --version command line option:         Invoking Info.       (line 315)
-* --vi-keys command line option:         Invoking Info.       (line 318)
+                                                              (line 289)
+* --speech-friendly (-b) command line option: Invoking Info.  (line 302)
+* --strict-node-location command line option: Invoking Info.  (line 310)
+* --subnodes, command line option:       Invoking Info.       (line 319)
+* --usage (--show-options, -O) command line option: Invoking Info.
+                                                              (line 289)
+* --variable (-v) command line option:   Invoking Info.       (line 327)
+* --version command line option:         Invoking Info.       (line 330)
+* --vi-keys command line option:         Invoking Info.       (line 333)
 * --where (--location, -w) command line option: Invoking Info.
-                                                              (line 327)
+                                                              (line 342)
+* -a (--all) command line option:        Invoking Info.       (line 112)
+* -b (--speech-friendly) command line option: Invoking Info.  (line 302)
+* -d (--directory) command line option:  Invoking Info.       (line 167)
+* -f (--file) command line option:       Invoking Info.       (line 203)
+* -h (--help) command line option:       Invoking Info.       (line 221)
+* -k (--apropos) command line option:    Invoking Info.       (line 136)
+* -n (--node) command line option:       Invoking Info.       (line 248)
+* -o (--output) command line option:     Invoking Info.       (line 261)
+* -O (--usage, --show-options) command line option: Invoking Info.
+                                                              (line 289)
+* -R (--raw-escapes) command line option: Invoking Info.      (line 267)
+* -v (--variable) command line option:   Invoking Info.       (line 327)
+* -w (--location, --where) command line option: Invoking Info.
+                                                              (line 342)
+* -x (--debug) command line option:      Invoking Info.       (line 148)
 * ,:                                     Index Commands.      (line  19)
 * ?:                                     Searching Commands.  (line  19)
-* ?, in Info windows:                    Miscellaneous Commands.
-                                                              (line  25)
 * [:                                     More Node Commands.  (line  29)
 * ]:                                     More Node Commands.  (line  22)
 * {:                                     Searching Commands.  (line  40)
@@ -2152,15 +2317,14 @@ Appendix A Index
                                                               (line  59)
 * 0, in Info windows:                    Selecting Xrefs.     (line  22)
 * 1 ... 9, in Info windows:              Selecting Xrefs.     (line  12)
-* 1 ... 9, in Info windows <1>:          Selecting Xrefs.     (line  12)
 * abort-key:                             Miscellaneous Commands.
                                                               (line  86)
 * absolute Info file names:              Invoking Info.       (line  49)
 * active-link-style:                     Colors and Styles.   (line  14)
 * add-digit-to-numeric-arg:              Miscellaneous Commands.
                                                               (line  59)
-* ANSI escape sequences in documents:    Invoking Info.       (line 252)
-* Apropos, in Info files:                Invoking Info.       (line 121)
+* ANSI escape sequences in documents:    Invoking Info.       (line 267)
+* Apropos, in Info files:                Invoking Info.       (line 136)
 * arguments, command line:               Invoking Info.       (line   6)
 * arguments, negative:                   Miscellaneous Commands.
                                                               (line  72)
@@ -2254,9 +2418,9 @@ Appendix A Index
 * clear-search:                          Searching Commands.  (line  93)
 * Colored background:                    Colors and Styles.   (line  49)
 * Colored foreground:                    Colors and Styles.   (line  34)
-* colors in documents:                   Invoking Info.       (line 252)
+* colors in documents:                   Invoking Info.       (line 267)
 * command line options:                  Invoking Info.       (line   6)
-* command-line options, how to find:     Invoking Info.       (line 274)
+* command-line options, how to find:     Invoking Info.       (line 289)
 * commands, describing:                  Miscellaneous Commands.
                                                               (line   9)
 * completion:                            The Echo Area.       (line  94)
@@ -2267,7 +2431,7 @@ Appendix A Index
 * cursor, moving:                        Cursor Commands.     (line   6)
 * customizing key bindings:              Custom Key Bindings. (line   6)
 * d:                                     Node Commands.       (line  42)
-* debugging:                             Invoking Info.       (line 133)
+* debugging:                             Invoking Info.       (line 148)
 * default key bindings, overriding:      Custom Key Bindings. (line   6)
 * DEL, in Info windows:                  Scrolling Commands.  (line  38)
 * DEL, in the echo area:                 The Echo Area.       (line  39)
@@ -2278,7 +2442,7 @@ Appendix A Index
                                                               (line  13)
 * describe-variable:                     Variables.           (line  26)
 * dir-node:                              Node Commands.       (line  42)
-* directory path:                        Invoking Info.       (line 152)
+* directory path:                        Invoking Info.       (line 167)
 * display-file-info:                     Miscellaneous Commands.
                                                               (line  36)
 * DOWN (an arrow key):                   Cursor Commands.     (line  17)
@@ -2321,7 +2485,7 @@ Appendix A Index
 * F1:                                    Miscellaneous Commands.
                                                               (line  25)
 * file names, relative:                  Invoking Info.       (line  49)
-* file, outputting to:                   Invoking Info.       (line 246)
+* file, outputting to:                   Invoking Info.       (line 261)
 * files, compressed:                     Invoking Info.       (line  35)
 * find-menu:                             Selecting Xrefs.     (line  30)
 * finding the Invocation node:           More Node Commands.  (line  52)
@@ -2350,17 +2514,17 @@ Appendix A Index
 * h:                                     Miscellaneous Commands.
                                                               (line  30)
 * hide-note-references:                  Variables.           (line  95)
-* highlight-searches:                    Searching Commands.  (line  93)
-* highlight-searches <1>:                Variables.           (line 103)
+* highlight-searches:                    Variables.           (line 103)
 * history-node:                          Node Commands.       (line  29)
 * Home:                                  MS-DOS/Windows keybindings.
                                                               (line  11)
+* Hooks:                                 Hooks.               (line   6)
 * i:                                     Index Commands.      (line  11)
 * I:                                     Index Commands.      (line  15)
 * incremental search:                    Searching Commands.  (line  58)
 * index:                                 Index Commands.      (line   6)
 * index search, selecting from the command line: Invoking Info.
-                                                              (line 210)
+                                                              (line 225)
 * index-apropos:                         Index Commands.      (line  23)
 * index-search:                          Index Commands.      (line  11)
 * index, searching:                      Index Commands.      (line  11)
@@ -2370,21 +2534,20 @@ Appendix A Index
 * Info files, compressed:                Invoking Info.       (line  35)
 * Info files, reading in Emacs:          Stand-alone Info.    (line  16)
 * Info files, relative:                  Invoking Info.       (line  49)
-* Info files, searching all indices:     Invoking Info.       (line 121)
-* Info manual location:                  Invoking Info.       (line 327)
-* Info manual, specifying initial:       Invoking Info.       (line 188)
+* Info files, searching all indices:     Invoking Info.       (line 136)
+* Info manual location:                  Invoking Info.       (line 342)
+* Info manual, specifying initial:       Invoking Info.       (line 203)
 * INFO_PRINT_COMMAND, environment variable: Printing Nodes.   (line  13)
 * info-version:                          Miscellaneous Commands.
                                                               (line  41)
 * Info, invoking:                        Invoking Info.       (line   6)
 * infokey format:                        infokey format.      (line   6)
-* infokey format <1>:                    infokey format.      (line   6)
 * infokey, program for customizing key bindings: Custom Key Bindings.
                                                               (line   6)
-* INFOPATH:                              Invoking Info.       (line 152)
+* INFOPATH:                              Invoking Info.       (line 167)
 * infopath-no-defaults:                  Variables.           (line 107)
-* initial node, specifying:              Invoking Info.       (line 188)
-* invocation description, how to find:   Invoking Info.       (line 274)
+* initial node, specifying:              Invoking Info.       (line 203)
+* invocation description, how to find:   Invoking Info.       (line 289)
 * invoking Info:                         Invoking Info.       (line   6)
 * isearch-backward:                      Searching Commands.  (line  63)
 * isearch-forward:                       Searching Commands.  (line  58)
@@ -2395,13 +2558,13 @@ Appendix A Index
 * key-time:                              Variables.           (line 123)
 * keys, describing:                      Miscellaneous Commands.
                                                               (line  13)
-* keystrokes, recording:                 Invoking Info.       (line 182)
+* keystrokes, recording:                 Invoking Info.       (line 197)
 * l:                                     Node Commands.       (line  29)
 * last-menu-item:                        Selecting Xrefs.     (line  22)
 * last-node:                             More Node Commands.  (line  16)
 * LEFT (an arrow key):                   Cursor Commands.     (line  35)
 * LEFT, in the echo area:                The Echo Area.       (line  21)
-* Less-like key bindings:                Invoking Info.       (line 318)
+* Less-like key bindings:                Invoking Info.       (line 333)
 * link-style:                            Colors and Styles.   (line  11)
 * list-visited-nodes:                    More Node Commands.  (line 101)
 * local printer device:                  Printing Nodes.      (line  18)
@@ -2414,7 +2577,6 @@ Appendix A Index
                                                               (line  59)
 * M-0, vi-like operation:                Selecting Xrefs.     (line  22)
 * M-1 ... M-9, vi-like operation:        Selecting Xrefs.     (line  12)
-* M-1 ... M-9, vi-like operation <1>:    Selecting Xrefs.     (line  12)
 * M-b, in Info windows:                  Cursor Commands.     (line  41)
 * M-b, in the echo area:                 The Echo Area.       (line  33)
 * M-BS, in the echo area:                The Echo Area.       (line  79)
@@ -2427,9 +2589,11 @@ Appendix A Index
 * M-TAB, in the echo area:               The Echo Area.       (line  59)
 * M-v:                                   Scrolling Commands.  (line  55)
 * M-y, in the echo area:                 The Echo Area.       (line  92)
-* malformed multibyte sequences, showing: Invoking Info.      (line 268)
+* malformed multibyte sequences, showing: Invoking Info.      (line 283)
 * man:                                   More Node Commands.  (line 111)
 * man pages, displaying:                 More Node Commands.  (line 111)
+* Manual not found, recovering:          Hooks.               (line   6)
+* manual-not-found script:               Hooks.               (line  29)
 * match-style:                           Colors and Styles.   (line  18)
 * menu-digit:                            Selecting Xrefs.     (line  12)
 * menu-item:                             Selecting Xrefs.     (line  25)
@@ -2452,18 +2616,18 @@ Appendix A Index
 * next-node:                             Node Commands.       (line  10)
 * next-window:                           Basic Windows.       (line  12)
 * node header line:                      Variables.           (line 162)
-* node, selecting from the command line: Invoking Info.       (line 233)
+* node, selecting from the command line: Invoking Info.       (line 248)
 * nodeline:                              Variables.           (line 161)
 * nodes, selection of:                   Node Commands.       (line   6)
-* Non-interactive usage:                 Invoking Info.       (line  87)
+* Non-interactive usage:                 Invoking Info.       (line 102)
 * numeric arguments:                     Miscellaneous Commands.
                                                               (line  46)
 * numeric arguments, negative:           Miscellaneous Commands.
                                                               (line  72)
 * O:                                     More Node Commands.  (line  52)
-* online help, using Info as:            Invoking Info.       (line 210)
+* online help, using Info as:            Invoking Info.       (line 225)
 * options, command line:                 Invoking Info.       (line   6)
-* outputting to a file:                  Invoking Info.       (line 246)
+* outputting to a file:                  Invoking Info.       (line 261)
 * overriding default key bindings:       Custom Key Bindings. (line   6)
 * p:                                     Node Commands.       (line  13)
 * PageDown:                              Scrolling Commands.  (line  25)
@@ -2484,13 +2648,14 @@ Appendix A Index
                                                               (line  92)
 * R:                                     Searching Commands.  (line  47)
 * r:                                     Selecting Xrefs.     (line  36)
+* raw-utf8-output:                       Variables.           (line 170)
 * redraw-display:                        Miscellaneous Commands.
                                                               (line  97)
 * regular expression search:             Searching Commands.  (line  11)
 * relative Info file names:              Invoking Info.       (line  49)
-* remembering user keystrokes:           Invoking Info.       (line 182)
+* remembering user keystrokes:           Invoking Info.       (line 197)
 * repeated search:                       Searching Commands.  (line  28)
-* replaying recorded keystrokes:         Invoking Info.       (line 261)
+* replaying recorded keystrokes:         Invoking Info.       (line 276)
 * RET, in Info windows:                  Selecting Xrefs.     (line  58)
 * RET, in the echo area:                 The Echo Area.       (line  52)
 * RIGHT (an arrow key):                  Cursor Commands.     (line  31)
@@ -2502,16 +2667,16 @@ Appendix A Index
 * scroll-backward:                       Scrolling Commands.  (line  39)
 * scroll-backward-page-only:             Scrolling Commands.  (line  55)
 * scroll-backward-page-only-set-window:  Scrolling Commands.  (line  62)
-* scroll-behavior:                       Variables.           (line 170)
-* scroll-behaviour:                      Variables.           (line 171)
+* scroll-behavior:                       Variables.           (line 185)
+* scroll-behaviour:                      Variables.           (line 186)
 * scroll-forward:                        Scrolling Commands.  (line  13)
 * scroll-forward-page-only:              Scrolling Commands.  (line  28)
 * scroll-forward-page-only-set-window:   Scrolling Commands.  (line  33)
 * scroll-half-screen-down:               Scrolling Commands.  (line  75)
 * scroll-half-screen-up:                 Scrolling Commands.  (line  81)
-* scroll-last-node:                      Variables.           (line 194)
+* scroll-last-node:                      Variables.           (line 209)
 * scroll-other-window:                   Basic Windows.       (line  42)
-* scroll-step:                           Variables.           (line 208)
+* scroll-step:                           Variables.           (line 223)
 * scrolling:                             Scrolling Commands.  (line   6)
 * scrolling through node structure:      Scrolling Commands.  (line  86)
 * search:                                Searching Commands.  (line  11)
@@ -2519,11 +2684,11 @@ Appendix A Index
 * search-case-sensitively:               Searching Commands.  (line  52)
 * search-next:                           Searching Commands.  (line  28)
 * search-previous:                       Searching Commands.  (line  40)
-* search-skip-screen:                    Variables.           (line 218)
+* search-skip-screen:                    Variables.           (line 233)
 * search, and case-sensitivity:          Searching Commands.  (line  97)
 * search, case-sensitive:                Searching Commands.  (line  52)
 * searching:                             Searching Commands.  (line   6)
-* Searching all indices:                 Invoking Info.       (line 121)
+* Searching all indices:                 Invoking Info.       (line 136)
 * searching, in the indices:             Index Commands.      (line  11)
 * select-reference-this-line:            Selecting Xrefs.     (line  58)
 * select-visited-node:                   More Node Commands.  (line 106)
@@ -2536,13 +2701,13 @@ Appendix A Index
                                                               (line  42)
 * show-footnotes:                        Miscellaneous Commands.
                                                               (line 130)
-* show-index-match:                      Variables.           (line 229)
+* show-index-match:                      Variables.           (line 244)
 * slow network connections:              Variables.           (line 124)
 * SPC, in Info windows:                  Scrolling Commands.  (line  12)
-* speech synthesizers:                   Invoking Info.       (line 287)
+* speech synthesizers:                   Invoking Info.       (line 302)
 * split-window:                          Basic Windows.       (line  26)
-* Standard output not a terminal:        Invoking Info.       (line  87)
-* startup node, specifying:              Invoking Info.       (line 188)
+* Standard output not a terminal:        Invoking Info.       (line 102)
+* startup node, specifying:              Invoking Info.       (line 203)
 * t:                                     Node Commands.       (line  39)
 * TAB, in Info windows:                  Selecting Xrefs.     (line  44)
 * TAB, in the echo area:                 The Echo Area.       (line 107)
@@ -2562,15 +2727,15 @@ Appendix A Index
 * UP (an arrow key):                     Cursor Commands.     (line  21)
 * up-line:                               Scrolling Commands.  (line  71)
 * up-node:                               Node Commands.       (line  16)
-* variable assignment:                   Invoking Info.       (line 312)
+* variable assignment:                   Invoking Info.       (line 327)
 * variables, describing:                 Variables.           (line  26)
 * variables, setting:                    Variables.           (line  20)
-* version information:                   Invoking Info.       (line 315)
-* vi-like key bindings:                  Invoking Info.       (line 318)
+* version information:                   Invoking Info.       (line 330)
+* vi-like key bindings:                  Invoking Info.       (line 333)
 * view-file:                             More Node Commands.  (line  95)
 * virtual-index:                         Index Commands.      (line  15)
-* visible-bell:                          Variables.           (line 235)
-* Where is an Info manual?:              Invoking Info.       (line 327)
+* visible-bell:                          Variables.           (line 250)
+* Where is an Info manual?:              Invoking Info.       (line 342)
 * where-is:                              Miscellaneous Commands.
                                                               (line  21)
 * windows, creating:                     Basic Windows.       (line  26)
@@ -2582,49 +2747,51 @@ Appendix A Index
 
 
 Tag Table:
-Node: Top1203
-Node: Stand-alone Info3361
-Node: Node Commands4897
-Node: More Node Commands7289
-Ref: goto-node8987
-Ref: goto-invocation9521
-Node: Cursor Commands12775
-Node: Scrolling Commands14575
-Node: Searching Commands18968
-Ref: repeated-search20066
-Ref: Searching Commands-Footnote-124143
-Node: Index Commands24258
-Node: Xref Commands26004
-Node: Parts of an Xref26683
-Node: Selecting Xrefs28662
-Node: Window Commands30822
-Node: The Mode Line31774
-Node: Basic Windows33175
-Node: The Echo Area35769
-Node: Printing Nodes40661
-Node: Miscellaneous Commands41850
-Node: Invoking Info47603
-Ref: command-line menu items50105
-Ref: --all51673
-Ref: --apropos52713
-Ref: INFOPATH53956
-Ref: --init-file57703
-Ref: --raw-escapes58695
-Ref: --show-options59615
-Ref: variable-assignment61500
-Ref: --vi-keys61689
-Ref: Invoking Info-Footnote-162334
-Node: Variables63016
-Ref: cursor-movement-scrolls65534
-Ref: infopath-no-defaults68316
-Ref: min-search-length70152
-Ref: scroll-behavior71496
-Node: Colors and Styles74715
-Node: Custom Key Bindings77175
-Ref: Custom Key Bindings-Footnote-179014
-Node: infokey format79227
-Node: MS-DOS/Windows keybindings84809
-Node: Index86073
+Node: Top1200
+Node: Stand-alone Info3425
+Node: Node Commands4961
+Node: More Node Commands7353
+Ref: goto-node9051
+Ref: goto-invocation9585
+Node: Cursor Commands12839
+Node: Scrolling Commands14639
+Node: Searching Commands19032
+Ref: repeated-search20130
+Ref: Searching Commands-Footnote-124207
+Node: Index Commands24322
+Node: Xref Commands26068
+Node: Parts of an Xref26747
+Node: Selecting Xrefs28726
+Node: Window Commands30886
+Node: The Mode Line31838
+Node: Basic Windows33239
+Node: The Echo Area35833
+Node: Printing Nodes40725
+Node: Miscellaneous Commands41914
+Node: Invoking Info47667
+Ref: command-line menu items50169
+Ref: --all52492
+Ref: --apropos53532
+Ref: INFOPATH54775
+Ref: --init-file58522
+Ref: --raw-escapes59514
+Ref: --show-options60434
+Ref: variable-assignment62319
+Ref: --vi-keys62508
+Ref: Invoking Info-Footnote-163153
+Node: Variables63835
+Ref: cursor-movement-scrolls66353
+Ref: infopath-no-defaults69135
+Ref: min-search-length70971
+Ref: scroll-behavior73055
+Node: Colors and Styles76274
+Node: Custom Key Bindings78734
+Ref: Custom Key Bindings-Footnote-180752
+Ref: Custom Key Bindings-Footnote-280965
+Node: infokey format81057
+Node: Hooks86639
+Node: MS-DOS/Windows keybindings91218
+Node: Index92468
 
 End Tag Table
 

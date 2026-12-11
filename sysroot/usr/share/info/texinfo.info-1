@@ -1,11 +1,11 @@
-This is texinfo.info, produced by texi2any version 7.2 from
+This is texinfo.info, produced by texi2any version 7.3 from
 texinfo.texi.
 
-This manual is for GNU Texinfo (version 7.2, 20 December 2024), a
+This manual is for GNU Texinfo (version 7.3, 1 March 2026), a
 documentation system that can produce both online information and a
 printed manual from a single source using semantic markup.
 
-   Copyright © 1988-2024 Free Software Foundation, Inc.
+   Copyright © 1988-2026 Free Software Foundation, Inc.
 
      Permission is granted to copy, distribute and/or modify this
      document under the terms of the GNU Free Documentation License,
@@ -19,7 +19,7 @@ START-INFO-DIR-ENTRY
 * install-info: (texinfo)Invoking install-info. Update info/dir entries.
 * texi2any: (texinfo)Invoking texi2any.         Translate Texinfo source.
 * makeinfo: (texinfo)Invoking texi2any.         Translate Texinfo source.
-* pod2texi: (pod2texi)Invoking pod2texi.        Translate Perl Pod to Texinfo.
+* pod2texi: (texinfo)Invoking pod2texi.         Translate Perl Pod to Texinfo.
 * texi2dvi: (texinfo)Format with texi2dvi.      Print Texinfo documents.
 * texi2pdf: (texinfo)PDF Output.                PDF output for Texinfo.
 * pdftexi2dvi: (texinfo)PDF Output.             PDF output for Texinfo.
@@ -32,7 +32,7 @@ File: texinfo.info,  Node: Top,  Next: Copying Conditions,  Up: (dir)
 Texinfo
 *******
 
-This manual is for GNU Texinfo (version 7.2, 20 December 2024), a
+This manual is for GNU Texinfo (version 7.3, 1 March 2026), a
 documentation system that can produce both online information and a
 printed manual from a single source using semantic markup.
 
@@ -55,6 +55,7 @@ menu lists all the lower-level nodes in the document.
 * Special Displays::           Floating figures and footnotes.
 * Indices::                    Creating indices.
 * Insertions::                 Inserting @-signs, braces, etc.
+* Inserting Math::             Formatting mathematical expressions.
 * Breaks::                     Forcing or preventing line and page breaks.
 * Definition Commands::        Describing functions and the like uniformly.
 * Internationalization::       Supporting languages other than English.
@@ -87,8 +88,8 @@ Overview of Texinfo
 * Output Formats::             Overview of the supported output formats.
 * Info Files::                 What is an Info file?
 * Printed Books::              Characteristics of a printed book or manual.
-* Adding Output Formats::      Man pages and implementing new formats.
 * History::                    Acknowledgements, contributors and genesis.
+* Adding Output Formats::      Man pages and implementing new formats.
 
 Writing a Texinfo File
 
@@ -101,7 +102,7 @@ Writing a Texinfo File
 * Document Permissions::       Ensuring your manual is free.
 * Titlepage & Copyright Page:: Creating the title and copyright pages.
 * Contents::                   How to create a table of contents.
-* The Top Node::               Creating the 'Top' node and master menu.
+* The Top Node::               Creating the 'Top' node
 * The Body of the Document::   The rest of the nodes.
 * Ending a File::              What is at the end of a Texinfo file?
 
@@ -120,16 +121,20 @@ Document Permissions
 
 Title and Copyright Pages
 
+* Document Metadata::          The ‘@documentinfo’, ‘@copying’, ‘@publication’,
+                               and ‘@maketitle’ commands.
 * @titlepage::                 Create a title for the printed document.
-* @title @subtitle @author::   The ‘@title’, ‘@subtitle’, and ‘@author’
-                               commands.
-* @titlefont @center @sp::     The ‘@titlefont’, ‘@center’, and ‘@sp’ commands.
-* Copyright::                  How to write the copyright notice and include
-                               copying permissions.
+* Title Page Version::         Version of a program or edition of a manual.
 * Heading Generation::         Turn on page headings after the title and
                                copyright pages.
 
-The 'Top' Node and Master Menu
+‘@titlepage’
+
+* @title @subtitle @author::   The ‘@title’, ‘@subtitle’, and ‘@author’
+                               commands.
+* @titlefont @center @sp::     The ‘@titlefont’, ‘@center’, and ‘@sp’ commands.
+
+The 'Top' Node
 
 * Master Menu Parts::
 
@@ -168,6 +173,7 @@ Chapter Structuring
 * @subsubsection::
 * @part::                      Collections of chapters.
 * Raise/lower sections::       How to change commands' hierarchical level.
+* Unstructured Nodes::         Nodes outside the main document structure.
 
 Cross-references
 
@@ -310,7 +316,6 @@ Special Insertions
 * Inserting Accents::          Inserting accents and special characters.
 * Inserting Quotation Marks::  Inserting quotation marks.
 * Inserting Subscripts and Superscripts::  Inserting sub/superscripts.
-* Inserting Math::             Formatting mathematical expressions.
 * Glyphs for Text::            Inserting dots, bullets, currencies, etc.
 * Glyphs for Programming::     Indicating results of evaluation, expansion of
                                macros, errors, etc.
@@ -393,8 +398,8 @@ The Definition Commands
 
 Object-Oriented Programming
 
-* Variables: Object-Oriented Variables.
-* Methods:   Object-Oriented Methods.
+* Object-Oriented Variables::
+* Object-Oriented Methods::
 
 Internationalization
 
@@ -468,13 +473,14 @@ Format with ‘tex’/‘texindex’
 
 Customization Variables
 
-* Commands: Customization Variables for @-Commands.
-* Options:  Customization Variables and Options.
-* Global:   Global Customization Variables.
-* Info:     Info and Plaintext Customization Variables.
-* LaTeX:    LaTeX Customization Variables.
-* Other:    Other Formats Customization Variables.
-* Formats:  Customization Variables for Multiple Formats.
+* Customization Variables for @-Commands::
+* Customization Variables and Options::
+* Output Format Selection::
+* Global Customization Variables::
+* Info and Plaintext Customization Variables::
+* LaTeX Customization Variables::
+* Other Formats Customization Variables::
+* Customization Variables for Multiple Formats::
 
 Invoking ‘pod2texi’: Convert Pod to Texinfo
 
@@ -517,11 +523,11 @@ Generating EPUB
 
 HTML Cross-references
 
-* Link Basics:       HTML Xref Link Basics.
-* Node Expansion:    HTML Xref Node Name Expansion.
-* Command Expansion: HTML Xref Command Expansion.
-* 8-bit Expansion:   HTML Xref 8-bit Character Expansion.
-* Configuration:     HTML Xref Configuration.  ‘htmlxref.cnf’.
+* HTML Xref Link Basics::
+* HTML Xref Node Name Expansion::
+* HTML Xref Command Expansion::
+* HTML Xref 8-bit Character Expansion::
+* HTML Xref Configuration::    ‘htmlxref.cnf’ and ‘htmlxref.d/*.cnf’.
 
 HTML Output Customization
 
@@ -637,16 +643,16 @@ Page Headings
 
 Info Format Specification
 
-* Whole:           Info Format Whole Manual.  Split vs. nonsplit manuals.
-* Preamble:        Info Format Preamble.
-* Indirect:        Info Format Indirect Table.
-* Tag table:       Info Format Tag Table.
-* Local variables: Info Format Local Variables.
-* Regular nodes:   Info Format Regular Nodes.
-* Menu:            Info Format Menu.
-* Image:           Info Format Image.
-* Printindex:      Info Format Printindex.
-* Cross-Reference: Info Format Cross Reference.
+* Info Format Whole Manual::   Split vs. nonsplit manuals.
+* Info Format Preamble::
+* Info Format Indirect Table::
+* Info Format Tag Table::
+* Info Format Local Variables::
+* Info Format Regular Nodes::
+* Info Format Menu::
+* Info Format Image::
+* Info Format Printindex::
+* Info Format Cross Reference::
 
 
 File: texinfo.info,  Node: Copying Conditions,  Next: Overview,  Prev: Top,  Up: Top
@@ -710,6 +716,12 @@ Texinfo processors what to do.  Texinfo's markup commands are almost
 entirely “semantic”; that is, they specify the intended meaning of text
 in the document, rather than physical formatting instructions.
 
+   Output to most output formats is handled by the ‘texi2any’ program.
+*Note Generic Translator texi2any::.  The exception is when Texinfo code
+is processed by TeX to DVI or PDF (*note Printed Books::, below).  Emacs
+also offers commands for converting Texinfo code to Info (*note
+texinfo-format commands::).
+
    GNU Emacs has a special mode, called Texinfo mode, that provides
 various Texinfo-related features.  (*Note Texinfo Mode::.)
 
@@ -731,7 +743,7 @@ TeX.  Pronounce TeX as if the ‘X’ were the last sound in the name
 
    Texinfo is the official documentation format of the GNU project.
 More information, including manuals for GNU packages, is available at
-the GNU documentation web page (http://www.gnu.org/doc/).
+the GNU documentation web page (https://www.gnu.org/doc/).
 
 * Menu:
 
@@ -739,8 +751,8 @@ the GNU documentation web page (http://www.gnu.org/doc/).
 * Output Formats::             Overview of the supported output formats.
 * Info Files::                 What is an Info file?
 * Printed Books::              Characteristics of a printed book or manual.
-* Adding Output Formats::      Man pages and implementing new formats.
 * History::                    Acknowledgements, contributors and genesis.
+* Adding Output Formats::      Man pages and implementing new formats.
 
 
 File: texinfo.info,  Node: Reporting Bugs,  Next: Output Formats,  Up: Overview
@@ -935,7 +947,7 @@ Emacs/W3, for example:
    The ‘info’ program itself does not follow URIs of any kind.
 
 
-File: texinfo.info,  Node: Printed Books,  Next: Adding Output Formats,  Prev: Info Files,  Up: Overview
+File: texinfo.info,  Node: Printed Books,  Next: History,  Prev: Info Files,  Up: Overview
 
 1.4 Printed Books
 =================
@@ -964,58 +976,9 @@ formatting commands that Texinfo supports are necessarily limited.
 manual with TeX.
 
 
-File: texinfo.info,  Node: Adding Output Formats,  Next: History,  Prev: Printed Books,  Up: Overview
+File: texinfo.info,  Node: History,  Next: Adding Output Formats,  Prev: Printed Books,  Up: Overview
 
-1.5 Adding Output Formats
-=========================
-
-The output formats in the previous sections handle a wide variety of
-usage, but of course there is always room for more.
-
-   If you are a programmer and would like to contribute to the GNU
-project by implementing additional output formats for Texinfo, that
-would be excellent.  The way to do this that would be most useful is to
-write a new back-end for ‘texi2any’, our reference implementation of a
-Texinfo parser; it creates a tree representation of the Texinfo input
-that you can use for the conversion.  The documentation in the source
-file ‘tp/Texinfo/Convert/Converter.pm’ is a good place to start (*note
-(texi2any_internals)Texinfo::Convert::Converter::).  *Note Generic
-Translator texi2any::.
-
-   Another viable approach is use the Texinfo XML output from ‘texi2any’
-as your input.  This XML is an essentially complete representation of
-the input, but without the Texinfo syntax and option peculiarities, as
-described above.
-
-   If you still cannot resist the temptation of writing a new program
-that reads Texinfo source directly, let us give some more caveats:
-please do not underestimate the amount of work required.  Texinfo is by
-no means a simple language to parse correctly, and remains under
-development, so you would be committing to an ongoing task.  You are
-advised to check that the tests of the language that come with
-‘texi2any’ give correct results with your new program.
-
-   From time to time, proposals are made to generate traditional Unix
-man pages from Texinfo source.  However, because man pages have a strict
-conventional format, creating a good man page requires a completely
-different source from that needed for the typical Texinfo applications
-of writing a good user tutorial and/or a good reference manual.  This
-makes generating man pages incompatible with the Texinfo design goal of
-not having to document the same information in different ways for
-different output formats.  You might as well write the man page
-directly.
-
-   As an alternative way to support man pages, you may find the program
-‘help2man’ to be useful.  It generates a traditional man page from the
-‘--help’ output of a program.  In fact, the man pages for the programs
-in the Texinfo distribution are generated with this.  It is GNU software
-written by Brendan O'Dea, available from
-<http://www.gnu.org/software/help2man>.
-
-
-File: texinfo.info,  Node: History,  Prev: Adding Output Formats,  Up: Overview
-
-1.6 History
+1.5 History
 ===========
 
 Richard M. Stallman invented the Texinfo format, wrote the initial
@@ -1060,72 +1023,106 @@ Reimplementing in Perl
 ----------------------
 
 In 2012, the C ‘makeinfo’ was itself replaced by a Perl implementation
-generically called ‘texi2any’.  This version supports the same level of
-output customization as ‘texi2html’, an independent program originally
-written by Lionel Cons, later with substantial work by many others.  The
-many additional features needed to make ‘texi2html’ a replacement for
-‘makeinfo’ were implemented by Patrice Dumas.  The first, never-released
-version of ‘texi2any’ was based on the ‘texi2html’ code.
+generically called ‘texi2any’.  This version was initially based on
+‘texi2html’, an independent program originally written by Lionel Cons,
+later with substantial work by many others.  The features needed to make
+‘texi2html’ a replacement for ‘makeinfo’ were implemented by Patrice
+Dumas.  That program, however, was never released.
 
-   That implementation, however, was abandoned in favor of the current
-program (also written by Patrice Dumas), which parses the Texinfo input
-into a tree for processing.  It inherited the design of customization
-and other features from ‘texi2html’ (for more on ‘texi2html’
-compatibility, *note texi2html::).  However, ‘texi2any’ is a full
-reimplementation: it constructs a tree-based representation of the input
-document for all back-ends to work from.
+   The current implementation (also written by Patrice Dumas) inherited
+the design of customization and other features from ‘texi2html’ (for
+more on ‘texi2html’ compatibility, *note texi2html::).  However,
+‘texi2any’ was a full reimplementation: unlike ‘texi2html’, it
+constructs a tree-based representation of the input document for all
+back-ends to work from.
 
-   The new Perl program is much slower than the old C program.  The
-speed gap has partially closed since first release, but it may not ever
-be entirely comparable.  So why did we switch?  In short, we intend and
-hope that the present program will be much easier than the previous C
-implementation of ‘makeinfo’ to extend to different output styles,
-back-end output formats, and all other customizations.  In more detail:
+   The new Perl program was intended to have the following advantages
+over the old C program:
 
    • HTML customization.  Many GNU and other free software packages had
      been happily using the HTML customization features in ‘texi2html’
      for years.  Thus, in effect two independent implementations of the
      Texinfo language had developed, and keeping them in sync was not
      simple.  Adding the HTML customization possible in ‘texi2html’ to a
-     C program would have been an enormous effort.
+     C program would have been an enormous effort at that time.
 
    • Unicode, and multilingual support generally, especially of east
      Asian languages.  At that time, doing it in C would have been
-     tantamount to rewriting the entire program.  Since then, the parser
-     and bits of converter back-ends have been rewritten in C, but the
-     converter back-ends are still mostly in Perl which has good
-     multilingual support built in.
+     tantamount to rewriting the entire program.
 
    • Additional back-ends.  The ‘makeinfo’ code had become convoluted to
      the point where adding a new back-end was quite complex, requiring
      complex interactions with existing back-ends.  In contrast, the new
      implementation provides a clean tree-based representation for all
-     back-ends to work from.  People have requested numerous different
+     back-ends to work from.  People had requested numerous different
      back-ends (LaTeX, the latest (X)HTML, ...); this change made them
-     much more feasible to implement.  Which leads to the last item:
+     much more feasible to implement.
 
-   • Making contributions easier.  In general, due to the cleaner
-     structure, the separate parser/back-ends implementation should be
-     considerably easier than the former C ‘makeinfo’ implementation for
-     anyone to read and contribute to, with the resulting obvious
-     benefits.  After ten years, contributed back-ends were yet to
-     happen, but it is still believed that this structure could in
-     theory lend better to contributions.
+   • ‘texi2any’ was intended to be a reference implementation that
+     defines parts of the language not fully specified by the manual,
+     and to provide a reference for command-line options for any other
+     program that might process Texinfo in the future.
 
-   ‘texi2any’ is intended to be a reference implementation that defines
-parts of the language not fully specified by the manual.  Without such a
-reference, alternative implementations would be very likely to have
-subtle, or not-so-subtle, differences in behavior, and thus Texinfo
-documents would become dependent on the processor.  It is also important
-to have consistent command-line options for all processors.  Extensive
-tests of the language and processor were developed at the same time as
-‘texi2any’; we encourage anyone thinking of writing a program to parse
-Texinfo input to make use of these tests.
+   At the time, the new Perl program was much slower than the old C
+program.  Since then, the parser, part of the Info converter and the
+HTML converter as a whole have been translated to C, leading to
+important gains in speed compared to the pure Perl implementation of
+‘texi2any’.  The main program has also been translated to C. The
+‘texi2any’ C implementation embeds a Perl interpreter for the parts that
+require Perl.
 
-   With the release of ‘texi2any’ as the reference implementation,
-development of both the C implementation of ‘makeinfo’ and ‘texi2html’
-has been halted.  Going forward, we ask authors of Texinfo documents to
-use only ‘texi2any’.
+
+File: texinfo.info,  Node: Adding Output Formats,  Prev: History,  Up: Overview
+
+1.6 Adding Output Formats
+=========================
+
+The output formats in the previous sections handle a wide variety of
+usage, but of course there is always room for more.
+
+   If you are a programmer and would like to contribute to the GNU
+project by implementing additional output formats for Texinfo, that
+would be excellent.  The way to do this that would be most useful is to
+write a new back-end for ‘texi2any’, our reference implementation of a
+Texinfo parser; it creates a tree representation of the Texinfo input
+that you can use for the conversion.  The documentation in the source
+file ‘tta/perl/Texinfo/Convert/Converter.pm’ is a good place to start if
+you are willing to develop in Perl (*note
+(texi2any_internals)Texinfo::Convert::Converter::).  *Note Generic
+Translator texi2any::.
+
+   Another viable approach is use the Texinfo XML output from ‘texi2any’
+as your input.  This XML is an essentially complete representation of
+the input, but without the Texinfo syntax and option peculiarities, as
+described above.
+
+   If you still cannot resist the temptation of writing a new program
+that reads Texinfo source directly, let us give some more caveats:
+please do not underestimate the amount of work required.  Texinfo is by
+no means a simple language to parse correctly, and remains under
+development, so you would be committing to an ongoing task.
+
+   Extensive tests of the language and processor are developed with
+‘texi2any’; we encourage anyone thinking of writing a program to process
+Texinfo to use these test cases and verify that they give correct
+results with your new program.
+
+   From time to time, proposals are made to generate traditional Unix
+man pages from Texinfo source.  However, because man pages have a strict
+conventional format, creating a good man page requires a completely
+different source from that needed for the typical Texinfo applications
+of writing a good user tutorial and/or a good reference manual.  This
+makes generating man pages incompatible with the Texinfo design goal of
+not having to document the same information in different ways for
+different output formats.  You might as well write the man page
+directly.
+
+   As an alternative way to support man pages, you may find the program
+‘help2man’ to be useful.  It generates a traditional man page from the
+‘--help’ output of a program.  In fact, the man pages for the programs
+in the Texinfo distribution are generated with this.  It is GNU software
+written by Brendan O'Dea, available from
+<https://www.gnu.org/software/help2man>.
 
 
 File: texinfo.info,  Node: Writing a Texinfo File,  Next: Nodes,  Prev: Overview,  Up: Top
@@ -1147,7 +1144,7 @@ file, and gives a short sample file.
 * Document Permissions::       Ensuring your manual is free.
 * Titlepage & Copyright Page:: Creating the title and copyright pages.
 * Contents::                   How to create a table of contents.
-* The Top Node::               Creating the 'Top' node and master menu.
+* The Top Node::               Creating the 'Top' node
 * The Body of the Document::   The rest of the nodes.
 * Ending a File::              What is at the end of a Texinfo file?
 
@@ -1311,15 +1308,12 @@ Here is a short sample Texinfo file.
      @copying
      This is a short example of a complete Texinfo file.
 
-     Copyright @copyright{} 2016 Free Software Foundation, Inc.
+     Copyright @copyright{} 2026 Free Software Foundation, Inc.
      @end copying
-
-     @titlepage
+     @documentinfo
      @title Sample Title
-     @page
-     @vskip 0pt plus 1filll
-     @insertcopying
-     @end titlepage
+     @end documentinfo
+     @maketitle
 
      @contents
 
@@ -1329,14 +1323,8 @@ Here is a short sample Texinfo file.
      This manual is for GNU Sample
      (version @value{VERSION}, @value{UPDATED}).
 
-     @menu
-     * First Chapter::    The first chapter is the
-                           only chapter in this sample.
-     * Index::            Complete index.
-     @end menu
-
-
      @node First Chapter
+     @nodedescription The first chapter is the only chapter in this sample.
      @chapter First Chapter
 
      @cindex chapter, first
@@ -1367,6 +1355,7 @@ Here is a short sample Texinfo file.
 
 
      @node Index
+     @nodedescription Complete Index
      @unnumbered Index
 
      @printindex cp
@@ -1530,7 +1519,7 @@ the title as it appears on the title page.  Thus, the two do not need
 not to match exactly.  A practice we recommend is to include the version
 or edition number of the manual in the ‘@settitle’ title; on the title
 page, the version number generally appears as a ‘@subtitle’ so it would
-be omitted from the ‘@title’.  *Note @titlepage::.
+be omitted from the ‘@title’.  *Note Titlepage & Copyright Page::.
 
 
 File: texinfo.info,  Node: Preamble,  Next: Start and End of Header,  Prev: @settitle,  Up: Texinfo File Header
@@ -1541,8 +1530,8 @@ File: texinfo.info,  Node: Preamble,  Next: Start and End of Header,  Prev: @set
 The “preamble” starts at the beginning of the Texinfo file and continues
 until the first directly output material.  It typically includes the
 file header (*note Texinfo File Header::), the ‘@copying’ block
-specifying the document permissions (*note @copying::) and the
-‘@titlepage’ specification (*note Titlepage & Copyright Page::).
+specifying the document permissions (*note @copying::) and the title
+page specifications (*note Titlepage & Copyright Page::).
 
    The preamble may contain commands that affect document formatting as
 a whole but which do not produce output, or do not produce output
@@ -1595,7 +1584,7 @@ File: texinfo.info,  Node: Start and End of Header,  Prev: Preamble,  Up: Texinf
 ---------------------------------------
 
 In Emacs, start- and end-of-header lines can be used to enclose commands
-that globally affect the document in the Texinfo preambule.  This allows
+that globally affect the document in the Texinfo preamble.  This allows
 you to format only part of a Texinfo file for Info or printing.  *Note
 texinfo-format commands::.
 
@@ -1627,32 +1616,62 @@ File: texinfo.info,  Node: Directory Category,  Next: Document Permissions,  Pre
 ======================
 
 Use the ‘@dircategory’ command to specify a category for the manual.
-Here are a few examples of category names:
 
-     Basics
-     Text creation and manipulation
-     Archiving
-     Compression
-     Database
-     Editors
-     Emacs
-     Email
-     Graphics
-     Localization
-     Network applications
-     Printing
-     Science
-     Software development
-     Software libraries
-     Version control
-
-   ‘@dircategory’ commands are usually followed by a ‘@direntry’ blocks,
+   ‘@dircategory’ commands are usually followed by ‘@direntry’ blocks,
 which are used by ‘install-info’.  *Note Installing Dir Entries::, for
-details.
+an example of how these commands are used.
 
    The first ‘@dircategory’ command in a manual is the category for the
 entire manual.  Subsequent uses of ‘@dircategory’ set the category for
 following ‘@direntry’ blocks only.
+
+   There is no consistency in the use of directory categories across
+manuals, and there is unlikely ever to be, as authors work on Texinfo
+documentation independently with no central co-ordination that would
+result in such consistency.
+
+   It is possible for users or operating system distributions to edit
+categories in Info or Texinfo files, if a logical organization within
+‘dir’ files is something that they value.
+
+   Authors of manuals may consider using some of the following
+categories for manuals.  For a package that installs many manuals (such
+as Emacs), it may be a good idea to use package-specific category, or
+categories, to group its manuals.
+
+     Archiving
+     Audio
+     Business and productivity
+     Compression
+     Database
+     Dictionaries
+     Documentation translation
+     Editors
+     Education
+     Email
+     Fonts
+     Games
+     Graphics
+     Health
+     Interface
+     Internet applications
+     Live communications
+     Localization
+     Mathematics
+     Music
+     Network applications
+     Printing
+     Security
+     Science
+     Software development
+     Software libraries
+     Spreadsheets
+     System administration
+     Telephony
+     Text creation and manipulation
+     Version control
+     Video
+     Web authoring
 
 
 File: texinfo.info,  Node: Document Permissions,  Next: Titlepage & Copyright Page,  Prev: Directory Category,  Up: Writing a Texinfo File
@@ -1668,7 +1687,7 @@ which it is distributed.
      @copying
      This is a short example of a complete Texinfo file, version 1.0.
 
-     Copyright @copyright{} 2016 Free Software Foundation, Inc.
+     Copyright @copyright{} 2026 Free Software Foundation, Inc.
      @end copying
 
    The copyright notice and copying permissions for a document need to
@@ -1676,6 +1695,18 @@ appear in several places in the various Texinfo output formats.
 Therefore, Texinfo provides a command (‘@copying’) to declare this text
 once, and another command (‘@insertcopying’) to insert the text at
 appropriate points.
+
+   For plain text output, you must insert the copyright information
+explicitly if you want it to appear, as it it not otherwise output.  For
+instance, you could have the following near the start of the Texinfo
+file:
+
+     @ifplaintext
+     @insertcopying
+     @end ifplaintext
+
+   You could include other title-like information for the plain text
+output in the same place.
 
    If the document is a software manual, the software is typically under
 a different license--for GNU and many other free software packages,
@@ -1796,105 +1827,184 @@ File: texinfo.info,  Node: Titlepage & Copyright Page,  Next: Contents,  Prev: D
 2.8 Title and Copyright Pages
 =============================
 
-In hard copy output, the manual's name and author are usually printed on
-a title page.  Copyright information is usually printed on the back
-(verso) of the title page.  This segment must be enclosed between
-‘@titlepage’ and ‘@end titlepage’ commands:
+The first page of a printed book is usually the “title page”, which
+contains the name of the book and the author.  Copyright and publication
+information is usually printed on the next page; we refer to this page
+as the “copyright page”.  As this is on the back (verso) of the title
+page, this page is also known as the “title verso”.
 
-     @titlepage
-     @title Sample Title
+   Texinfo provides commands for you to provide the document title, any
+subtitle, the name of the author (or names of several authors), and
+copying and publication information for the document.  This “metadata”
+is used for the contents of the title page and copyright page.
+Likewise, this information appears in the output in some form for other
+output formats, even if not displayed as a title page.
 
-     @c The following two commands start the copyright page.
-     @page
-     @vskip 0pt plus 1filll
-     @insertcopying
-     @end titlepage
+   Texinfo provides at least three different ways to provide this
+metadata and to generate the title and copyright pages, which are
+described in the following subsections.
 
-We use the ‘@insertcopying’ command to include the permission text from
-the previous section, instead of writing it out again.
+   In HTML, the best way to get a title page similar to printed manuals
+is to set the ‘NO_TOP_NODE_OUTPUT’ customization variable (*note
+NO_TOP_NODE_OUTPUT::).
 
-   The title and copyright pages appear in printed manuals, but not in
-most other output formats.  In HTML, the best way to get a title page
-similar to printed manuals is to set the ‘NO_TOP_NODE_OUTPUT’
-customization variable (*note NO_TOP_NODE_OUTPUT::).
+   For sufficiently simple documents, and for the bastard title page in
+traditional book front matter, Texinfo also provides a command
+‘@shorttitlepage’ which takes the rest of the line as the title.  The
+argument is typeset on a page by itself and followed by a blank page.
+In HTML, ‘@shorttitlepage’ can play the same role as ‘@settitle’, if
+‘@settitle’ is not set.  *Note @settitle::.
 
 * Menu:
 
+* Document Metadata::          The ‘@documentinfo’, ‘@copying’, ‘@publication’,
+                               and ‘@maketitle’ commands.
 * @titlepage::                 Create a title for the printed document.
-* @title @subtitle @author::   The ‘@title’, ‘@subtitle’, and ‘@author’
-                               commands.
-* @titlefont @center @sp::     The ‘@titlefont’, ‘@center’, and ‘@sp’ commands.
-* Copyright::                  How to write the copyright notice and include
-                               copying permissions.
+* Title Page Version::         Version of a program or edition of a manual.
 * Heading Generation::         Turn on page headings after the title and
                                copyright pages.
 
 
-File: texinfo.info,  Node: @titlepage,  Next: @title @subtitle @author,  Up: Titlepage & Copyright Page
+File: texinfo.info,  Node: Document Metadata,  Next: @titlepage,  Up: Titlepage & Copyright Page
 
-2.8.1 ‘@titlepage’
+2.8.1 Document Metadata and the ‘@maketitle’ Command
+----------------------------------------------------
+
+The simplest way to define document metadata used for the title page is
+using the ‘@documentinfo’ command.  Here is a template:
+
+     @documentinfo
+     @title NAME-OF-MANUAL-WHEN-PRINTED
+     @subtitle SUBTITLE-IF-ANY
+     @subtitle SECOND-SUBTITLE
+     @author AUTHOR
+     @end documentinfo
+
+   You should only use the ‘@title’ command once within the
+‘@documentinfo’ block.  You can use the ‘@subtitle’ command more than
+once, and the order that any ‘@subtitle’ commands appear in the block is
+kept when the Texinfo file is processed.  Likewise, you can use
+‘@author’ more than once.  (However, the order of ‘@title’, ‘@subtitle’,
+and ‘@author’ commands relative to each other is not significant.)
+
+   The information for the copyright page appears within the ‘@copying’
+and ‘@publication’ commands.  *Note Document Permissions:: for more
+discussion of ‘@copying’.
+
+   The ‘@publication’ command works very similarly to ‘@copying’.  The
+Texinfo processors save the contents of this block when they encounter
+it in the Texinfo source.  You use this command to provide information
+about the publication of the document, such as the address of the
+publisher, or ISBN.  You use this block for information that would go an
+"imprint" or "colophon" in a printed book.
+
+   Finally, to actually output the title and copyright pages, you use
+the ‘@maketitle’ command.  Write this command on a line by itself.  This
+draws together the available information to produce these two pages.
+
+   These commands would be used like this:
+
+     @copying
+     COPYING-INFO
+     @end copying
+     @publication
+     Published by PUBLISHER-NAME
+     PUBLISHER-ADDRESS
+     @end publication
+     @maketitle
+
+
+File: texinfo.info,  Node: @titlepage,  Next: Title Page Version,  Prev: Document Metadata,  Up: Titlepage & Copyright Page
+
+2.8.2 ‘@titlepage’
 ------------------
 
-Start the material for the title page and following copyright page with
-‘@titlepage’ on a line by itself and end it with ‘@end titlepage’ on a
-line by itself.
+An alternative to using ‘@maketitle’ to create title and copyright pages
+is to use the ‘@titlepage’ command.  Any material enclosed between
+‘@titlepage’ and ‘@end titlepage’ lines is directly output for a printed
+manual.  Here is a basic example:
 
-   The ‘@end titlepage’ command starts a new page and turns on page
-numbering (*note Heading Generation::).  All the material that you want
-to appear on unnumbered pages should be put between the ‘@titlepage’ and
-‘@end titlepage’ commands.
+     @titlepage
+     @title Sample Title
+     @c The following two commands start the copyright page.
+     @page
+     @vskip 0pt plus 1filll
+     @insertcopying
 
-   By using the ‘@page’ command, you can force a page break within the
+     Published by ...
+
+     Cover art by ...
+     @end titlepage
+
+   Start the material for the title page and following copyright page
+with ‘@titlepage’ on a line by itself and end it with ‘@end titlepage’
+on a line by itself.
+
+   The material before the ‘@page’ line is used for the title page.  The
+following subsubsections explain the two ways that the ‘@titlepage’
+command might be used within a Texinfo document to produce a title page,
+the first closer to the previous method with ‘@documentinfo’, the second
+with more explicit formatting.
+
+   However, the copyright page is always produced in the same way with
+‘@titlepage’.
+
+Copyright Page
+..............
+
+By using the ‘@page’ command, you can force a page break within the
 region delineated by the ‘@titlepage’ and ‘@end titlepage’ commands and
 thereby create more than one unnumbered page.  This is how the copyright
 page is produced.  (The ‘@titlepage’ command might perhaps have been
 better named the ‘@titleandadditionalpages’ command, but that would have
 been rather long!)
 
-   When you write a manual about a computer program, you should write
-the version of the program to which the manual applies on the title
-page.  If the manual changes more frequently than the program or is
-independent of it, you should also include an edition number(1) for the
-manual.  This helps readers keep track of which manual is for which
-version of the program.  (The 'Top' node should also contain this
-information; see *note The Top Node::.)
+   To push the copyright notice and the other text on the copyright page
+towards the bottom of the page, use the following incantation after
+‘@page’:
 
-   One method uses the ‘@title’, ‘@subtitle’, and ‘@author’ commands to
-create a title page.  With this method, you do not specify any of the
-actual formatting of the title page.  You specify the text you want, and
-Texinfo does the formatting.  The usual formatting consist of black
-rules under the title and author lines and the subtitle text set flush
-to the right-hand side of the page.
+     @vskip 0pt plus 1filll
 
-   Texinfo also provides a second method for creating a title page.
-using typesetting commands that are not to be used in the main text.
-This method uses uses the ‘@titlefont’, ‘@sp’, and ‘@center’ commands to
-generate a title page in which the words on the page are centered.
+The ‘@vskip’ command inserts whitespace in the TeX output; it is ignored
+in all other output formats.  The ‘0pt plus 1filll’ means to put in zero
+points of mandatory whitespace, and as much optional whitespace as
+needed to push the following text to the bottom of the page.  Note the
+use of three ‘l’s in the word ‘filll’; this is correct.
 
-   For sufficiently simple documents, and for the bastard title page in
-traditional book frontmatter, Texinfo also provides a command
-‘@shorttitlepage’ which takes the rest of the line as the title.  The
-argument is typeset on a page by itself and followed by a blank page.
-In HTML, ‘@shorttitlepage’ can play the same role as ‘@settitle’, if
-‘@settitle’ is not set.  *Note @settitle::.
+   To insert the copyright text itself, write ‘@insertcopying’ next
+(*note Document Permissions::):
 
-   ---------- Footnotes ----------
+     @insertcopying
 
-   (1) We have found that it is helpful to refer to versions of
-independent manuals as 'editions' and versions of programs as
-'versions'; otherwise, we find we are liable to confuse each other in
-conversation by referring to both the documentation and the software
-with the same words.
+(This is required for outputting the copying text when using
+‘@titlepage’, unlike with ‘@maketitle’ where this text is output
+automatically.)
+
+   Follow the copying text by the publisher, ISBN numbers, cover art
+credits, and other such information.
+
+* Menu:
+
+* @title @subtitle @author::   The ‘@title’, ‘@subtitle’, and ‘@author’
+                               commands.
+* @titlefont @center @sp::     The ‘@titlefont’, ‘@center’, and ‘@sp’ commands.
 
 
-File: texinfo.info,  Node: @title @subtitle @author,  Next: @titlefont @center @sp,  Prev: @titlepage,  Up: Titlepage & Copyright Page
+File: texinfo.info,  Node: @title @subtitle @author,  Next: @titlefont @center @sp,  Up: @titlepage
 
-2.8.2 ‘@title’, ‘@subtitle’, and ‘@author’
-------------------------------------------
+2.8.2.1 ‘@title’, ‘@subtitle’, and ‘@author’
+............................................
 
-You can use the ‘@title’, ‘@subtitle’, and ‘@author’ commands to create
-a title page in which the vertical and horizontal spacing is done for
-you automatically.
+One way to use ‘@titlepage’ is to use ‘@title’, ‘@subtitle’, and
+‘@author’ commands inside the ‘@titlepage’ block.  With this method, you
+do not specify any of the actual formatting of the title page.  You
+specify the text you want, and Texinfo does the formatting.  The usual
+formatting consist of black rules under the title and author lines and
+the subtitle text set flush to the right-hand side of the page.
+
+   You can use the ‘@title’, ‘@subtitle’, and ‘@author’ commands to
+create a title page in which the vertical and horizontal spacing is done
+for you automatically.
 
    Write the ‘@title’, ‘@subtitle’, or ‘@author’ commands at the
 beginning of a line followed by the title, subtitle, or author.  The
@@ -1949,13 +2059,15 @@ or you can write the names one above each other by using multiple
      @end titlepage
 
 
-File: texinfo.info,  Node: @titlefont @center @sp,  Next: Copyright,  Prev: @title @subtitle @author,  Up: Titlepage & Copyright Page
+File: texinfo.info,  Node: @titlefont @center @sp,  Prev: @title @subtitle @author,  Up: @titlepage
 
-2.8.3 ‘@titlefont’, ‘@center’, and ‘@sp’
-----------------------------------------
+2.8.2.2 ‘@titlefont’, ‘@center’, and ‘@sp’
+..........................................
 
-You can also use the ‘@titlefont’, ‘@sp’, and ‘@center’ commands to
-create a title page for a printed document.
+Texinfo also provides a second method for creating a title page, using
+typesetting commands that are not to be used in the main text.  This
+method uses the ‘@titlefont’, ‘@sp’, and ‘@center’ commands to generate
+a title page in which the words on the page are centered.
 
    Use the ‘@titlefont’ command to select a large font suitable for the
 title itself.  You can use ‘@titlefont’ more than once if you have an
@@ -2000,66 +2112,32 @@ more information about the ‘@sp’ command.)
    The spacing of the example fits an 8.5 by 11 inch manual.
 
 
-File: texinfo.info,  Node: Copyright,  Next: Heading Generation,  Prev: @titlefont @center @sp,  Up: Titlepage & Copyright Page
+File: texinfo.info,  Node: Title Page Version,  Next: Heading Generation,  Prev: @titlepage,  Up: Titlepage & Copyright Page
 
-2.8.4 Copyright Page
---------------------
+2.8.3 Displaying the Version or Edition on the Title Page
+---------------------------------------------------------
 
-By international treaty, the copyright notice for a book must be either
-on the title page or on the back of the title page.  When the copyright
-notice is on the back of the title page, that page is customarily not
-numbered.  Therefore, in Texinfo, the information on the copyright page
-should be within ‘@titlepage’ and ‘@end titlepage’ commands.
+When you write a manual about a computer program, you should write the
+version of the program to which the manual applies on the title page.
+You would typically include these in a subtitle.  If the manual changes
+more frequently than the program or is independent of it, you should
+also include an edition number(1) for the manual.  This helps readers
+keep track of which manual is for which version of the program.  (The
+'Top' node should also contain this information; see *note The Top
+Node::.)
 
-   Use the ‘@page’ command to cause a page break.  To push the copyright
-notice and the other text on the copyright page towards the bottom of
-the page, use the following incantation after ‘@page’:
+   ---------- Footnotes ----------
 
-     @vskip 0pt plus 1filll
-
-The ‘@vskip’ command inserts whitespace in the TeX output; it is ignored
-in all other output formats.  The ‘0pt plus 1filll’ means to put in zero
-points of mandatory whitespace, and as much optional whitespace as
-needed to push the following text to the bottom of the page.  Note the
-use of three ‘l’s in the word ‘filll’; this is correct.
-
-   To insert the copyright text itself, write ‘@insertcopying’ next
-(*note Document Permissions::):
-
-     @insertcopying
-
-   Follow the copying text by the publisher, ISBN numbers, cover art
-credits, and other such information.
-
-   Here is an example putting all this together:
-
-     @titlepage
-     ...
-     @page
-     @vskip 0pt plus 1filll
-     @insertcopying
-
-     Published by ...
-
-     Cover art by ...
-     @end titlepage
-
-   We have one more special case to consider: for plain text output, you
-must insert the copyright information explicitly if you want it to
-appear.  For instance, you could have the following after the copyright
-page:
-
-     @ifplaintext
-     @insertcopying
-     @end ifplaintext
-
-   You could include other title-like information for the plain text
-output in the same place.
+   (1) We have found that it is helpful to refer to versions of
+independent manuals as 'editions' and versions of programs as
+'versions'; otherwise, we find we are liable to confuse each other in
+conversation by referring to both the documentation and the software
+with the same words.
 
 
-File: texinfo.info,  Node: Heading Generation,  Prev: Copyright,  Up: Titlepage & Copyright Page
+File: texinfo.info,  Node: Heading Generation,  Prev: Title Page Version,  Up: Titlepage & Copyright Page
 
-2.8.5 Heading Generation
+2.8.4 Heading Generation
 ------------------------
 
 Texinfo has two standard page heading formats, one for documents printed
@@ -2136,8 +2214,8 @@ main text of the document.
 
 File: texinfo.info,  Node: The Top Node,  Next: The Body of the Document,  Prev: Contents,  Up: Writing a Texinfo File
 
-2.10 The 'Top' Node and Master Menu
-===================================
+2.10 The 'Top' Node
+===================
 
 The 'Top' node is the node in which a reader enters an Info manual.  As
 such, it should contain a very brief description of the manual
@@ -2152,8 +2230,13 @@ the title of the document immediately after the ‘@node Top’ line (*note
 text, but there's no need to repeat the copyright information, so we
 don't use ‘@insertcopying’ here.
 
-   The 'Top' node contains a top-level “menu” listing the chapters, and
-possibly a “detailed menu” listing all the nodes in the entire document.
+   In the Info output (and sometimes HTML output), the 'Top' node
+usually contains a top-level “menu” listing the chapters, and possibly a
+“detailed menu” listing all the nodes in the entire document.  It is not
+usually necessary to give such a menu in the Texinfo source, as
+‘texi2any’ generates these menus automatically.  However, the following
+example shows how you would use the ‘@menu’ command to give a menu in
+the 'Top' node:
 
      @node Top
      @top Short Sample
@@ -2203,7 +2286,7 @@ as a menu entry.  (*Note Writing a Menu::, for more information.)
      * Copying Conditions::  Your rights.
      * Overview::            Texinfo in brief.
      ...
-     * Command and Variable Index::
+     * Variables Index::
      * General Index::
 
      @detailmenu
@@ -2445,6 +2528,9 @@ names, *note Node Line Requirements::).
      manuals, just initial words and proper nouns are capitalized.
      Either way is fine; we recommend just being consistent.
 
+   • Node names should not contain user-defined macros.  *Note Macro
+     Details:: for other constraints on the use of macros.
+
    • In HTML output, any characters in the node name other than plain
      ASCII letters, numbers or spaces will be changed in the file name.
      (*Note HTML Xref Node Name Expansion::.)  This can make the URLs
@@ -2592,7 +2678,7 @@ node:
      That's fine for Info, but for HTML output, one might well want the
      Up link from the Top node to go to some specific place.  For
      example, for GNU the natural place would be
-     <http://www.gnu.org/manual/> (a web page collecting links to most
+     <https://www.gnu.org/manual/> (a web page collecting links to most
      GNU manuals), better specified as just ‘/manual/’ if the manual
      will be installed on ‘www.gnu.org’.  This can be specified with the
      ‘TOP_NODE_UP_URL’ customization variable (*note File Names and
@@ -2808,7 +2894,7 @@ name itself.
 node description.  This may be useful for longer descriptions.
 
    ‘texi2any’ uses the content you provide with these commands when
-outputing menus for Info output format (and, optionally, for HTML).
+outputting menus for Info output format (and, optionally, for HTML).
 ‘texi2any’ uses the description after a menu entry for the node if it is
 generating the menu automatically, or if no description for the menu
 entry was provided in an explicit ‘@menu’ block.  (*Note Menus::).
@@ -2900,13 +2986,13 @@ menu’ command on a line by itself.
      @end menu
 
    In a menu, every line that begins with an ‘* ’ is a “menu entry”.
-(Note the space after the asterisk.)
+(Note the space after the asterisk.)  In the example above, the two
+lines starting with ‘* ’ are menu entries.
 
    A line that does not start with an ‘* ’ may also appear in a menu.
-Such a line is not a menu entry but rather a “menu comment” line that
-appears in the Info file.  In the example above, the line ‘Larger Units
-of Text’ is such a menu comment line; the two lines starting with ‘* ’
-are menu entries.
+Such a line is not a menu entry but rather a “menu comment” line.  In
+the example above, the line ‘Larger Units of Text’ is a menu comment
+line.  Menu comment lines and any empty lines are kept in the output.
 
    Technically, menus can carry you to any node, regardless of the
 structure of the document; even to nodes in a different Info file.
@@ -3122,6 +3208,7 @@ structuring command.  *Note Nodes::.
 * @subsubsection::
 * @part::                      Collections of chapters.
 * Raise/lower sections::       How to change commands' hierarchical level.
+* Unstructured Nodes::         Nodes outside the main document structure.
 
 
 File: texinfo.info,  Node: Tree Structuring,  Next: Structuring Command Types,  Up: Chapter Structuring
@@ -3478,7 +3565,7 @@ chapters is also closed at an appendix.
 section).  That is, it is never lowered and nothing can be raised to it.
 
 
-File: texinfo.info,  Node: Raise/lower sections,  Prev: @part,  Up: Chapter Structuring
+File: texinfo.info,  Node: Raise/lower sections,  Next: Unstructured Nodes,  Prev: @part,  Up: Chapter Structuring
 
 4.12 Raise/lower Sections: ‘@raisesections’ and ‘@lowersections’
 ================================================================
@@ -3525,6 +3612,49 @@ structure cannot be represented correctly.
 
    Write each ‘@raisesections’ and ‘@lowersections’ command on a line of
 its own.
+
+
+File: texinfo.info,  Node: Unstructured Nodes,  Prev: Raise/lower sections,  Up: Chapter Structuring
+
+4.13 Unstructured Nodes
+=======================
+
+All the examples of nodes in this chapter so far have used a ‘@node’
+line followed by a structuring command (such as ‘@chapter’).
+
+   However, you can also create nodes without using a structuring
+command.  You may find this useful if you do not want your manual (or
+parts of a manual) to have a hierarchical structure, with chapters
+superior to sections, sections superior to sub-sections and so on.
+
+   To do this, follow the ‘@node’ line with one of the heading commands.
+For example:
+
+     @node Topic
+     @heading All about the Topic
+     ...
+
+   The argument to the heading command will be printed as usual.  When
+the ‘xrefautomaticsectiontitle’ flag is on (*note
+xrefautomaticsectiontitle::), this argument will also be used as the
+text for any cross-references to the node.
+
+   Such nodes are not part of a hierarchical document structure.  This
+means that they are not listed in any table of contents, and automatic
+node direction pointers (‘Next’, ‘Prev’ or ‘Up’; *note Writing a Node::)
+do not link to or from these nodes.
+
+   If you wish to create an unstructured node _without_ printing a
+heading at the start, you can use the ‘@xrefname’ command in place of
+the heading command.  For example:
+
+     @node Topic
+     @xrefname All about the Topic
+     ...
+
+   The ‘@xrefname’ command provides the text for cross-references to the
+node when the ‘xrefautomaticsectiontitle’ flag is on, so ‘@xref{Topic}’
+would produce output like "See 'All about the Topic'".
 
 
 File: texinfo.info,  Node: Cross References,  Next: Marking Text,  Prev: Chapter Structuring,  Up: Top
@@ -3795,13 +3925,17 @@ argument still takes precedence):
 
      @xrefautomaticsectiontitle on
 
+   This setting is also used for cross-references to anchors defined
+with ‘@namedanchor’ (*note @anchor::).
+
    Typically this line would be given near the beginning of the document
 and used for the whole manual.  But you can turn it off if you want
 (‘@xrefautomaticsectiontitle off’), for example, if you're including
 some other sub-document that doesn't have suitable section names.  This
-setting also applies to node headers in HTML, if
+setting also applies to node headers in HTML: if
 ‘@xrefautomaticsectiontitle’ is on, the sections names are used in node
-headers instead of the node names when possible.
+headers instead of the node names when possible.  This setting has no
+effect in Info or plain text output.
 
 
 File: texinfo.info,  Node: Four and Five Arguments,  Next: Referring to a Manual as a Whole,  Prev: Three Arguments,  Up: Cross References
@@ -4024,12 +4158,18 @@ in Info and
 
 in a printed manual.
 
+   The effect of ‘@pxref{NODE-NAME}’ is identical to that of
+‘@ref{NODE-NAME}’ in Info output.  Hence, it may be preferable, when not
+inside parentheses, to write ‘see @ref{NODE-NAME}’ rather than
+‘@pxref{NODE-NAME}’ when you want the word "see" to occur in the output,
+as Info readers cannot reliably insert this word based on the ‘*note’
+cross-reference marker (for example, using the
+‘Info-hide-note-references’ variable; see *note Help-Inv:
+(info)Help-Inv.).
+
    In past versions of Texinfo, it was not allowed to write punctuation
 after a ‘@pxref’, so it could be used _only_ before a right parenthesis.
-This is no longer the case.  The effect of ‘@pxref{NODE-NAME}’ is
-similar to that of ‘see @ref{NODE-NAME}’.  However, in many
-circumstances the latter is preferable, as this makes it clear in the
-Info output that the word "see" should be present.
+This is no longer the case.
 
 
 File: texinfo.info,  Node: @anchor,  Next: @link,  Prev: @pxref,  Up: Cross References
@@ -4037,47 +4177,65 @@ File: texinfo.info,  Node: @anchor,  Next: @link,  Prev: @pxref,  Up: Cross Refe
 5.11 ‘@anchor’: Defining Arbitrary Cross-reference Targets
 ==========================================================
 
-An “anchor” is a position in your document, labelled so that
-cross-references can refer to it, just as they can to nodes.  You create
-an anchor with the ‘@anchor’ command, and give the label as a normal
-brace-delimited argument.  For example:
+You may wish to create cross-references to arbitrary positions in a
+document, not just to the beginning of nodes.  The ‘@anchor’ command
+marks such a position in your document, called an “anchor”.  Put an
+‘@anchor’ command just before the position you wish to refer to.  For
+example:
 
      This marks the @anchor{x-spot}spot.
      ...
      @xref{x-spot,,the spot}.
 
-produces:
+This produces:
 
      This marks the spot.
      ...
      See [the spot], page 1.
 
-   As you can see, the ‘@anchor’ command itself produces no output.
-This example defines an anchor 'x-spot' just before the word 'spot'.
-You can refer to it later with an ‘@xref’ or other cross reference
-command, as shown (*note Cross References::).
-
-   It is best to put ‘@anchor’ commands just before the position you
-wish to refer to; that way, the reader's eye is led on to the correct
-text when they jump to the anchor.  You can put the ‘@anchor’ command on
-a line by itself if that helps readability of the source.  Whitespace
-(including newlines) is ignored after ‘@anchor’.
-
-   Anchor names, node names and float labels may not conflict.  Anchors,
-nodes and float labels are given similar treatment in some ways; for
-example, the ‘goto-node’ command takes either an anchor name or a node
-name as an argument.  (*Note (info)Go to node::.).  Anchors names and
-float labels could also appear in menus (*note Menus::) and node
-direction pointers (*note Writing a Node::), although this is not
-recommended.
+   The brace-delimited argument to ‘@anchor’, here ‘x-spot’, is the
+“anchor name”, which plays the same role as a node name.  The anchor
+name is used to create cross-references to the anchor, as with an
+‘@xref’ or other cross-reference command, as shown (*note Cross
+References::).  As you can see, the ‘@anchor’ command itself produces no
+output.
 
    Anchor names share the same constraints as nodes on the characters
-that can be included (*note Info Node Names Constraints::).
+that can be included (*note Info Node Names Constraints::).  Anchor
+names, node names and float labels may not conflict.
 
-   Because of this duality, when you delete or rename a node, it is
-usually a good idea to define an ‘@anchor’ with the old name.  That way,
-any links to the old node, whether from other Texinfo manuals or general
-web pages, keep working.
+   You can put the ‘@anchor’ command on a line by itself if that helps
+readability of the source.  Whitespace (including newlines) is ignored
+after ‘@anchor’.
+
+   When you delete or rename a node, it is usually a good idea to define
+an ‘@anchor’ with the old name.  That way, any links to the old node,
+whether from other Texinfo manuals or general web pages, keep working.
+
+   By default, links to anchors are unaffected by the
+‘xrefautomaticsectiontitle’ setting (see *note
+‘xrefautomaticsectiontitle’: Three Arguments.).  This means that the
+anchor name will be used as label text in the cross-reference.
+
+   However, you can define a “named anchor” using ‘@namedanchor’.  The
+template is:
+
+     @namedanchor{ANCHOR-NAME, XREF-NAME}
+
+   Use this exactly as you would ‘@anchor’, except the additional
+XREF-NAME parameter gives the text to use if ‘xrefautomaticsectiontitle’
+is on.  For example:
+
+     This marks the @namedanchor{x-spot, the spot}spot.
+     ...
+     @set xrefautomaticsectiontitle on
+     @xref{x-spot}.
+
+This produces:
+
+     This marks the spot.
+     ...
+     See [the spot], page 1.
 
 
 File: texinfo.info,  Node: @link,  Next: @inforef,  Prev: @anchor,  Up: Cross References
@@ -4176,28 +4334,28 @@ First, here is an example of the simplest form of ‘@url’, with just one
 argument.  The given URL is both the target and the visible text of the
 link:
 
-     The official GNU ftp site is @url{http://ftp.gnu.org/gnu}.
+     The official GNU ftp site is @url{https://ftp.gnu.org/gnu}.
 
 produces:
-     The official GNU ftp site is <http://ftp.gnu.org/gnu>.
+     The official GNU ftp site is <https://ftp.gnu.org/gnu>.
 
 Two-argument form of ‘@url’
 ...........................
 
 Here is an example of the two-argument form:
-     The official @url{http://ftp.gnu.org/gnu, GNU ftp site}
+     The official @url{https://ftp.gnu.org/gnu, GNU ftp site}
      holds programs and texts.
 
 which produces:
-     The official GNU ftp site (http://ftp.gnu.org/gnu)
+     The official GNU ftp site (https://ftp.gnu.org/gnu)
      holds programs and texts.
 
 The HTML output is this:
-     The official <a href="http://ftp.gnu.org/gnu">GNU ftp site</a>
+     The official <a href="https://ftp.gnu.org/gnu">GNU ftp site</a>
      holds programs and texts.
 
 In other formats, the output is like this:
-     The official GNU ftp site (http://ftp.gnu.org/gnu)
+     The official GNU ftp site (https://ftp.gnu.org/gnu)
      holds programs and texts.
 
 Three-argument form of ‘@url’
@@ -4270,10 +4428,10 @@ be used inside ‘@tex’:
      \global\urefurlonlylinktrue
      @end tex
 
-   The result is that ‘@url{http://www.gnu.org, GNU}’ has the visible
-output of just 'GNU', with a link target of <http://www.gnu.org>.
+   The result is that ‘@url{https://www.gnu.org, GNU}’ has the visible
+output of just 'GNU', with a link target of <https://www.gnu.org>.
 Ordinarily, the visible output would include both the label and the url:
-'GNU (<http://www.gnu.org>)'.
+'GNU (<https://www.gnu.org>)'.
 
    This option only has effect when the PDF output is produced with the
 pdfTeX program, not with other ways of getting from Texinfo to PDF
@@ -4758,12 +4916,12 @@ However, that is not the style that Texinfo uses.
 
    ---------- Footnotes ----------
 
-   (1) In TeX output, ‘@var’ currently uses a slanted typewriter font in
-code contexts such as ‘@code’ or ‘@example’.  We plan to change this in
-the next release to use a variable-width, slanted roman font in all
-contexts.  To avoid this change, set the ‘txicodevaristt’ flag using
-‘@set’; specify ‘@clear txicodevaristt’ to make this change now (*note
-@set @value::).  Note that this flag does nothing in LaTeX output.
+   (1) In TeX output, ‘@var’ uses a slanted typewriter font in code
+contexts such as ‘@code’ or ‘@example’.  To use a variable-width,
+slanted roman font in all contexts, specify ‘@clear txicodevaristt’
+(*note @set @value::).  This gives consistency for parameter names
+whether they are in ‘@def’, ‘@table @code’, or a regular paragraph.
+Note that this flag does nothing in LaTeX output.
 
 
 File: texinfo.info,  Node: @env,  Next: @file,  Prev: @var,  Up: Indicating
@@ -5487,13 +5645,16 @@ File: texinfo.info,  Node: @lisp,  Next: @display,  Prev: @verbatim,  Up: Quotat
 7.6 ‘@lisp’: Marking a Lisp Example
 ===================================
 
-The ‘@lisp’ command was used for Lisp code:
+The ‘@lisp’ command is very similar to ‘@example’, but marks the
+contents as Lisp code.  For example:
 
      @lisp
      Example lisp code
      @end lisp
 
-This is now synonymous with the following:
+The programming language can also be given as an argument to the
+‘@example’ command (*note @example::), so the example above could also
+be written as:
 
      @example lisp
      Example lisp code
@@ -5820,7 +5981,7 @@ as ‘@example’ instead of ‘@smallexample’), unless you have a good reason
 for it.  When processing with ‘texinfo.tex’ only, you can obtain a
 similar effect with ‘@set dispenvsize small’, which uses a smaller font
 for ‘@example’ and other environments.  In HTML output, you can use CSS
-to change the font size of enviroments if needed; *note HTML CSS::.
+to change the font size of environments if needed; *note HTML CSS::.
 
 
 File: texinfo.info,  Node: Lists and Tables,  Next: Special Displays,  Prev: Quotations and Examples,  Up: Top
@@ -6150,6 +6311,7 @@ This produces:
 
 ‘foo’
      This is the text for ‘foo’.
+
 ‘bar’
      Text for ‘bar’.
 
@@ -6576,10 +6738,10 @@ because the different processors support different formats:
    • TeX (DVI output) reads the file ‘FILENAME.eps’ (Encapsulated
      PostScript format).
 
-   • TeX (PDF output) reads ‘FILENAME.pdf’, ‘FILENAME.png’,
-     ‘FILENAME.jpg’, or ‘FILENAME.jpeg’ (in that order).  It also tries
-     uppercase versions of the extensions.  The PDF format does not
-     support EPS images, so such must be converted first.
+   • TeX (PDF output) tries (in order) ‘FILENAME.pdf’, ‘FILENAME.png’,
+     ‘FILENAME.jpg’, and ‘FILENAME.jpeg’.  It also tries uppercase
+     versions of the extensions.  The PDF format does not support EPS
+     images, so such must be converted first.
 
    • In Info, ‘FILENAME.txt’ is included verbatim (more or less as if it
      were in ‘@verbatim’).  The Info output may also include a reference
@@ -6590,11 +6752,12 @@ because the different processors support different formats:
      none of those exist, it gives an error, and outputs a reference to
      ‘FILENAME.jpg’ anyway.
 
-   • In DocBook, references to ‘FILENAME.eps’, ‘FILENAME.gif’,
-     ‘FILENAME.jpeg’, ‘FILENAME.jpg’, ‘FILENAME.pdf’, ‘FILENAME.png’ and
-     ‘FILENAME.svg’ are output, for every file found.  Also,
-     ‘FILENAME.txt’ is included verbatim, if present.  (The subsequent
-     DocBook processor is supposed to choose the appropriate one.)
+   • In DocBook, all of the following are checked: ‘FILENAME.eps’,
+     ‘FILENAME.gif’, ‘FILENAME.jpeg’, ‘FILENAME.jpg’, ‘FILENAME.pdf’,
+     ‘FILENAME.png’ and ‘FILENAME.svg’.  References are output to every
+     file found.  Also, ‘FILENAME.txt’ is included verbatim, if present.
+     (The subsequent DocBook processor is supposed to choose the
+     appropriate one.)
 
    • For LaTeX, ‘FILENAME’ without any extension is used; the subsequent
      LaTeX processor is supposed to choose the appropriate image type.
@@ -6925,7 +7088,7 @@ only one place to look.  Two or more source indices can be combined into
 one output index by using the ‘@synindex’ or ‘@syncodeindex’ commands
 (*note Combining Indices::).
 
-   Index entry commands based on the the two letter index names are also
+   Index entry commands based on the two letter index names are also
 valid, for example ‘@cpindex’ can be used instead of ‘@cindex’.
 
 
@@ -7328,139 +7491,4 @@ name of the index (*note Names of index files::).  Therefore you should
 avoid using index names that collide with extensions used for other
 purposes, such as ‘.aux’ or ‘.xml’.  ‘texi2any’ already reports an error
 if a new index conflicts well-known extension name.
-
-
-File: texinfo.info,  Node: Insertions,  Next: Breaks,  Prev: Indices,  Up: Top
-
-11 Special Insertions
-*********************
-
-Texinfo provides several commands for inserting characters that have
-special meaning in Texinfo, such as braces, and for other graphic
-elements that do not correspond to simple characters you can type.
-
-* Menu:
-
-* Special Characters::         Inserting @ {} , \ # &
-* Inserting Quote Characters:: Inserting left and right quotes, in code.
-* Inserting Space::            Inserting the right amount of whitespace.
-* Inserting Accents::          Inserting accents and special characters.
-* Inserting Quotation Marks::  Inserting quotation marks.
-* Inserting Subscripts and Superscripts::  Inserting sub/superscripts.
-* Inserting Math::             Formatting mathematical expressions.
-* Glyphs for Text::            Inserting dots, bullets, currencies, etc.
-* Glyphs for Programming::     Indicating results of evaluation, expansion of
-                               macros, errors, etc.
-* Inserting Unicode::          Inserting a Unicode character by code point.
-
-
-File: texinfo.info,  Node: Special Characters,  Next: Inserting Quote Characters,  Up: Insertions
-
-11.1 Special Characters: Inserting @ {} , \ # &
-===============================================
-
-‘@’ and curly braces are the basic special characters in Texinfo.  To
-insert these characters so they appear in text, you must put an ‘@’ in
-front of these characters to prevent Texinfo from misinterpreting them.
-Alphabetic commands are also provided.
-
-   The other characters (comma, backslash, hash, ampersand) are special
-only in restricted contexts, as explained in the respective sections.
-
-* Menu:
-
-* Inserting an Atsign::        ‘@@’, ‘@atchar{}’.
-* Inserting Braces::           ‘@{ @}’, ‘@l rbracechar{}’.
-* Inserting a Comma::          , and ‘@comma{}’.
-* Inserting a Backslash::      \ and ‘@backslashchar{}’.
-* Inserting a Hashsign::       # and ‘@hashchar{}’.
-* Inserting an Ampersand::     & and ‘@ampchar{}’.
-
-
-File: texinfo.info,  Node: Inserting an Atsign,  Next: Inserting Braces,  Up: Special Characters
-
-11.1.1 Inserting '@' with ‘@@’ and ‘@atchar{}’
-----------------------------------------------
-
-‘@@’ produces a single ‘@’ character in the output.  Do not put braces
-after an ‘@@’ command.
-
-   ‘@atchar{}’ also produces a single ‘@’ character in the output.  It
-does need following braces, as usual for alphabetic commands.  In inline
-conditionals (*note Inline Conditionals::), it can be necessary to avoid
-using the literal ‘@’ character in the source (and may be clearer in
-other contexts).
-
-
-File: texinfo.info,  Node: Inserting Braces,  Next: Inserting a Comma,  Prev: Inserting an Atsign,  Up: Special Characters
-
-11.1.2 Inserting '{ '}' with ‘@{ @}’ and ‘@l rbracechar{}’
-----------------------------------------------------------
-
-‘@{’ produces a single ‘{’ in the output, and ‘@}’ produces a single
-‘}’.  Do not put braces after either an ‘@{’ or an ‘@}’ command.
-
-   ‘@lbracechar{}’ and ‘@rbracechar{}’ also produce single ‘{’ and ‘}’
-characters in the output.  They do need following braces, as usual for
-alphabetic commands.  In inline conditionals (*note Inline
-Conditionals::), it can be necessary to avoid using literal brace
-characters in the source (and may be clearer in other contexts).
-
-
-File: texinfo.info,  Node: Inserting a Comma,  Next: Inserting a Backslash,  Prev: Inserting Braces,  Up: Special Characters
-
-11.1.3 Inserting ',' with ‘@comma{}’
-------------------------------------
-
-Ordinarily, a comma ',' is a normal character that can be simply typed
-in your input where you need it.
-
-   However, Texinfo uses the comma as a special character only in one
-context: to separate arguments to those Texinfo commands, such as
-‘@node’ (*note Node Line Requirements::), ‘@acronym’ (*note @acronym::)
-and ‘@xref’ (*note Cross References::), as well as user-defined macros
-(*note Defining Macros::), which take more than one argument.
-
-   Since a comma character would confuse Texinfo's parsing for these
-commands, you must use the command ‘@comma{}’ instead if you want to
-pass an actual comma.  Here are some examples:
-
-     @acronym{ABC, A Bizarre @comma{}}
-     @xref{Comma,, The @comma{} symbol}
-     @mymac{One argument@comma{} containing a comma}
-
-   Although ‘@comma{}’ can be used nearly anywhere, there is no need for
-it anywhere except in this unusual case.
-
-   (Incidentally, the name ‘@comma’ lacks the ‘char’ suffix used in its
-companion commands only for historical reasons.  It didn't seem
-important enough to define a synonym.)
-
-
-File: texinfo.info,  Node: Inserting a Backslash,  Next: Inserting a Hashsign,  Prev: Inserting a Comma,  Up: Special Characters
-
-11.1.4 Inserting '\' with ‘@backslashchar{}’
---------------------------------------------
-
-Ordinarily, a backslash '\' is a normal character in Texinfo that can be
-simply typed in your input where you need it.  The result is to typeset
-the backslash from the typewriter font.
-
-   However, Texinfo uses the backslash as a special character in one
-restricted context: to delimit formal arguments in the bodies of
-user-defined macros (*note Defining Macros::).
-
-   Due to the vagaries of macro argument parsing, it is more reliable to
-pass an alphabetic command that produces a backslash instead of using a
-literal \.  Hence ‘@backslashchar{}’.  Here is an example macro call:
-
-     @mymac{One argument@backslashchar{} with a backslash}
-
-   Texinfo documents may also use \ as a command character inside
-‘@math’ (*note Inserting Math::).  In this case, ‘@\’ or ‘\backslash’
-produce a "math" backslash (from the math symbol font), while
-‘@backslashchar{}’ produces a typewriter backslash as usual.
-
-   Although ‘@backslashchar{}’ can be used nearly anywhere, there is no
-need for it except in these unusual cases.
 

@@ -1,4 +1,4 @@
-# Copyright 2014-2024 Free Software Foundation, Inc.
+# Copyright 2014-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -11,7 +11,9 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# ALTIMP ParserNonXS.pm
 
 package Texinfo::Parser;
 
@@ -19,7 +21,7 @@ use 5.006;
 use strict;
 use warnings;
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
 use Texinfo::XSLoader;
 
@@ -29,13 +31,20 @@ BEGIN {
     undef $shared_library_name;
   }
 
-  my $package = Texinfo::XSLoader::init (
+  my $nonXS_package = "Texinfo::ParserNonXS";
+  my $loaded_package = Texinfo::XSLoader::init (
       "Texinfo::Parser",
-      "Texinfo::ParserNonXS",
+      $nonXS_package,
       $shared_library_name,
-      "Texinfo::XS::parsetexi::Parsetexi",
+      "XSTexinfo::Parsetexi",
       ['texinfo', 'texinfoxs'],
   );
+  if (!defined($shared_library_name)
+      or $loaded_package eq $nonXS_package) {
+    Texinfo::XSLoader::set_XS_parser_loaded(0);
+  } else {
+    Texinfo::XSLoader::set_XS_parser_loaded(1);
+  }
 }
 
 

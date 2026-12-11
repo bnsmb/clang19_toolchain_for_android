@@ -1,6 +1,6 @@
 # highlight_syntax.pm: interface to source-highlight for syntax highlighting
 #
-#    Copyright (C) 2021-2024 Free Software Foundation, Inc.
+#    Copyright (C) 2021-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,7 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use 5.006;
 use strict;
@@ -21,7 +21,6 @@ use strict;
 # To check if there is no erroneous autovivification
 #no autovivification qw(fetch delete exists store strict);
 
-use File::Spec;
 use IPC::Open3;
 use Symbol;
 
@@ -31,27 +30,43 @@ use Texinfo::Common;
 use Texinfo::Convert::Text;
 use Texinfo::Convert::NodeNameNormalization;
 
-my %highlight_type_languages_name_mappings = (
-  'source-highlight' => {
-    'C++' => 'C',
-    'Perl' => 'perl',
-  },
-  'highlight' => {
-    'C++' => 'c++',
-  },
-  'pygments' => {
-    'C++' => 'c++',
-  }
-);
-
-my %languages_name_mapping;
-
 my %languages_extensions = (
   'texinfo' => 'texi',
   'perl' => 'pl',
 );
 
-my %highlighted_languages_list;
+# No list of languages and no check on language if undef.
+# Otherwise a hash reference with possible languages as keys.
+my $highlighted_languages_list;
+
+# the list of @-commands that can be highlighted.
+# Each of these commands should have a command formatting function
+# registered.
+my @highlighted_commands_names = ('example');
+
+# The @-commands highlighting is done in two steps
+# 1) in highlight_process, before the start of the HTML conversion,
+#    * the highlighted commands are collected by going through the
+#      Texinfo tree
+#    * each collected Texinfo tree element programming language is
+#      determined and the tree elements are converted to text if a
+#      programming language is found.
+#      The text goes through a program that returns highlighted HTML
+#      code.
+#        - with 'source-highlight' a file is setup by language, the
+#          program is called once per language with line counts
+#          and separators used to separate the fragments.
+#        - otherwise the program is called for each of the Texinfo tree
+#          element with the language in the command-line, text is
+#          passed on the standard input and the highlighted code fragment
+#          is read from the standard output.
+#      The Texinfo tree element is associated to the highlighted
+#      HTML code fragment in this step.
+# 2) During the conversion, the command formatting function associated
+#    to each of the Texinfo tree command elements that could be highlighted
+#    is called.  In these functions (currently only one,
+#    highlight_preformatted_command), the highlighted HTML code fragment
+#    associated to the tree element is found and output.
 
 texinfo_register_handler('setup', \&highlight_setup);
 texinfo_register_handler('structure', \&highlight_process);
@@ -63,38 +78,37 @@ texinfo_register_command_formatting('example', \&highlight_preformatted_command)
 texinfo_register_command_opening('example',
                                  \&highlight_open_inline_container_type);
 
-sub highlight_setup($$)
-{
-  my $self = shift;
-  my $document = shift;
+# Run highlighting command to set $highlighted_languages_list to list
+# of recognized languages.  This is used to avoid calling the highlighter
+# with an unrecognized language.
+sub highlight_setup($$) {
+  my ($self, $document) = @_;
 
   my $document_root = $document->tree();
 
-  %highlighted_languages_list = ();
+  $highlighted_languages_list = undef;
 
-  my $highlight_type = $self->get_conf('HIGHLIGHT_SYNTAX');
+  my $highlight_syntax = $self->get_conf('HIGHLIGHT_SYNTAX');
 
-  return 1 if !defined($highlight_type);
+  return 1 if (!defined($highlight_syntax) or $highlight_syntax !~ /\S/);
 
   my $cmd;
-  if ($highlight_type eq 'highlight') {
+  my $highlight_type;
+  if ($highlight_syntax eq 'highlight') {
+    $highlight_type = 'highlight';
     $cmd = 'highlight --list-scripts=lang';
-  } elsif ($highlight_type eq 'pygments') {
+  } elsif ($highlight_syntax eq 'pygments') {
+    $highlight_type = 'pygments';
     $cmd = 'pygmentize -L lexers';
-  } elsif ($highlight_type eq 'source-highlight') {
+  } elsif ($highlight_syntax eq 'source-highlight') {
+    $highlight_type = 'source-highlight';
     $cmd = 'source-highlight --lang-list';
   } else {
-    $self->converter_document_warn(sprintf(__(
-      "`%s' is not valid for HIGHLIGHT_SYNTAX"), $highlight_type));
-    return 1;
+    # $highlight_syntax will be used as command, with language substituted
+    return 0;
   }
 
-  if ($highlight_type_languages_name_mappings{$highlight_type}) {
-    %languages_name_mapping
-      = %{$highlight_type_languages_name_mappings{$highlight_type}};
-  } else {
-    %languages_name_mapping = ();
-  }
+  %$highlighted_languages_list = ();
 
   # NOTE open failure triggers a warning message if run with -w if the
   # file is not found.  This message can be catched with $SIG{__WARN__}.
@@ -144,20 +158,13 @@ sub highlight_setup($$)
       if ($line =~ /^.+: ([a-z0-9+_\/-]+)( \( (([a-z0-9+_\/-]+ )+)\))?$/) {
         my $main_language = $1;
         my $other_languages = $3;
-        $highlighted_languages_list{$main_language} = 1;
-        if (defined($other_languages)) {
-          foreach my $other_language (split(/ /, $other_languages)) {
-            $languages_name_mapping{$other_language} = $main_language
-              unless ($other_language eq $main_language);
-          }
-        }
+        $highlighted_languages_list->{$main_language} = 1;
       } else {
         last;
       }
     }
     #use Data::Dumper;
-    #print STDERR Data::Dumper->Dump([\%languages_name_mapping]);
-    #print STDERR Data::Dumper->Dump([\%highlighted_languages_list]);
+    #print STDERR Data::Dumper->Dump([$highlighted_languages_list]);
     #exit 1;
   } elsif ($highlight_type eq 'pygments') {
     while (defined($line = <HIGHLIGHT_LANG_LIST>)) {
@@ -169,23 +176,19 @@ sub highlight_setup($$)
                         '%s: %s: cannot parse language line'), $cmd, $line))
         } else {
           my $main_language = shift @languages;
-          $highlighted_languages_list{$main_language} = 1;
-          foreach my $other_language (@languages) {
-            $languages_name_mapping{$other_language} = $main_language;
-          }
+          $highlighted_languages_list->{$main_language} = 1;
         }
       }
     }
     #use Data::Dumper;
-    #print STDERR Data::Dumper->Dump([\%languages_name_mapping]);
-    #print STDERR Data::Dumper->Dump([\%highlighted_languages_list]);
+    #print STDERR Data::Dumper->Dump([$highlighted_languages_list]);
     #exit 1;
-  } else {
+  } else { # $highlight_type eq 'source-highlight'
     while (defined($line = <HIGHLIGHT_LANG_LIST>)) {
       chomp($line);
       if ($line =~ /^([A-Za-z0-9_\-]+) =/) {
         my $language = $1;
-        $highlighted_languages_list{$language} = 1;
+        $highlighted_languages_list->{$language} = 1;
       } else {
         $self->converter_document_warn(sprintf(__(
                         '%s: %s: cannot parse language line'), $cmd, $line))
@@ -195,7 +198,7 @@ sub highlight_setup($$)
   # FIXME check error status
   close(HIGHLIGHT_LANG_LIST);
 
-  if (scalar(keys(%highlighted_languages_list)) == 0) {
+  if (scalar(keys(%$highlighted_languages_list)) == 0) {
     # important if $cmd returns no output to have a message.  If there
     # is some output, there will already be some line parse error messages.
     $self->converter_document_warn(sprintf(__(
@@ -205,20 +208,25 @@ sub highlight_setup($$)
   return 0;
 }
 
-sub _get_language($$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
+# Determine the Texinfo tree element $COMMAND converted language command
+# argument, or set it with HIGHLIGHT_SYNTAX_DEFAULT_LANGUAGE (if set).
+# Determine the normalized language name.  If there is a list of known
+# languages, check if the language is known.
+# Returns the (normalized language, converted language) pair.  Both
+# could be undef.
+sub _get_language($$) {
+  my ($self, $command) = @_;
 
   my $language;
   my $converted_language;
 
+  my $cmdname = $command->{'cmdname'};
   if ($cmdname eq 'example') {
-    if ($command->{'args'} and scalar(@{$command->{'args'}}) > 0) {
+    my $arguments_line = $command->{'contents'}->[0];
+    if (exists($arguments_line->{'contents'})) {
       $converted_language
         = Texinfo::Convert::NodeNameNormalization::convert_to_normalized(
-                                                     $command->{'args'}->[0]);
+                                          $arguments_line->{'contents'}->[0]);
       if ($converted_language eq '') {
         $converted_language = undef;
       }
@@ -234,106 +242,248 @@ sub _get_language($$$)
   }
 
   if (defined($converted_language)
-      and defined($languages_name_mapping{$converted_language})) {
-    $language = $languages_name_mapping{$converted_language};
-    while (defined($languages_name_mapping{$language})) {
-      $language = $languages_name_mapping{$language};
-    }
-  } else {
-    $language = $converted_language;
-  }
-
-  if (defined($language) and $highlighted_languages_list{$language}) {
-    return ($language, $converted_language);
+      and (!defined($highlighted_languages_list)
+           or exists($highlighted_languages_list->{$converted_language}))) {
+    return ($converted_language, $converted_language);
   } else {
     return (undef, $converted_language);
   }
 }
 
-sub _convert_element($$)
-{
-  my $self = shift;
-  my $element = shift;
+# Convert element argument to simple text.
+sub _convert_element($$) {
+  my ($self, $element) = @_;
 
-  my $tree = {'contents' => [@{$element->{'contents'}}]};
-  if ($tree->{'contents'}->[0]
-      and $tree->{'contents'}->[0]->{'type'}
-      and $tree->{'contents'}->[0]->{'type'} eq 'empty_line_after_command') {
-    shift @{$tree->{'contents'}};
+  my @contents = @{$element->{'contents'}};
+  while (scalar(@contents) > 0
+         and exists($contents[0]->{'type'})
+         # ignorable_spaces_after_command cannot actually happen with
+         # @example
+         and ($contents[0]->{'type'} eq 'ignorable_spaces_after_command'
+              or $contents[0]->{'type'} eq 'arguments_line')) {
+    shift @contents;
   }
-  if ($tree->{'contents'}->[-1]->{'cmdname'}
-      and $tree->{'contents'}->[-1]->{'cmdname'} eq 'end') {
-    pop @{$tree->{'contents'}};
+  if (scalar(@contents) > 0 and exists($contents[-1]->{'cmdname'})
+      and $contents[-1]->{'cmdname'} eq 'end') {
+    pop @contents;
   }
+
+  return "\n" if (!scalar(@contents));
+
   Texinfo::Convert::Text::set_options_code(
                            $self->{'convert_text_options'});
-  my $text = Texinfo::Convert::Text::convert_to_text($tree,
+  my $text = Texinfo::Convert::Text::convert_to_text(
+                                {'contents' => \@contents},
                                 $self->{'convert_text_options'});
   Texinfo::Convert::Text::reset_options_code(
                                  $self->{'convert_text_options'});
   # make sure that the text ends with a newline
   chomp ($text);
   $text .= "\n";
+
+  return $text;
 }
 
-# the end of the string was randomly generated once for all.
+# The end of the string was randomly generated once for all.
+# Used for 'source-highlight' only.
 my $range_separator
   = '_______________________________________ highlight texinfo _GT Haib0aik zei4YieH';
 
-my %commands;
+# Keys are commands names (currently only 'example').
+# Associates a command name and element to the resulting highlighted text
+# in 'result'.
+# Also holds per language counters:
+#   input_languages_counters:     number of collected Texinfo tree elements
+#                                 for a command name and language
+#   retrieved_languages_counters: number of highlighted HTML fragments
+#                                 retrieved for a command name and language.
+#   output_languages_counters:    number of highlighted HTML fragments
+#                                 output in the converted output.
+my %highlighted_cmds;
 
-sub highlight_process($$)
-{
-  my $self = shift;
-  my $document = shift;
+# Initialize %highlighted_cmds for $CMDNAME command name and $LANGUAGE
+# language and increase the input counter.
+sub _add_collected_command_language($$) {
+  my ($cmdname, $language) = @_;
+
+  $highlighted_cmds{$cmdname} = {'input_languages_counters' => {},
+                                 'results' => {},
+                                 'retrieved_languages_counters'  => {},
+                                 'output_languages_counters' => {}}
+    if (not exists($highlighted_cmds{$cmdname}));
+
+  # initialize per language counters
+  if (not exists($highlighted_cmds{$cmdname}
+                      ->{'input_languages_counters'}->{$language})) {
+    $highlighted_cmds{$cmdname}->{'input_languages_counters'}->{$language} = 0;
+    $highlighted_cmds{$cmdname}
+         ->{'retrieved_languages_counters'}->{$language} = 0;
+    $highlighted_cmds{$cmdname}->{'output_languages_counters'}->{$language} = 0;
+  }
+
+  $highlighted_cmds{$cmdname}->{'input_languages_counters'}->{$language} += 1;
+}
+
+# Replace any instances of %l in $HIGHLIGHT_CMD with $LANGUAGE, and any
+# instances of %% with %.
+sub _substitute_language {
+  my ($highlight_cmd, $language) = @_;
+
+  my $result;
+  while ($highlight_cmd =~ s/^([^%]*)%(.)//) {
+    $result .= $1;
+    if ($2 eq '%') {
+      $result .= '%';
+    } elsif ($2 eq 'l') {
+      $result .= $language;
+    } else {
+      # unrecognized placeholder
+      $result .= '%';
+      $result .= $2;
+    }
+  }
+  $result .= $highlight_cmd;
+  return $result;
+}
+
+# collect all the highlighted commands Texinfo tree elements with an
+# associated language, convert to text, call the highliting command.
+# Store the highlighted HTML code in %highlighted_cmds 'results', associated
+# to the Texinfo tree element.
+sub highlight_process($$) {
+  my ($self, $document) = @_;
 
   my $document_root = $document->tree();
 
-  # initialization, important in case multiple manuals are processed
-  %commands = ();              # associates a command name and element to the resulting
-                               # highlighted text.
-                               # Also holds per language counters.
+  # Reset in case multiple manuals are processed.
+  %highlighted_cmds = ();
 
   return 0 if (defined($self->get_conf('OUTFILE'))
         and $Texinfo::Common::null_device_file{$self->get_conf('OUTFILE')});
 
-  return 0 if (!scalar(keys(%highlighted_languages_list)));
+  return 0 if (defined($highlighted_languages_list)
+               and !scalar(keys(%$highlighted_languages_list)));
 
-  my $highlight_type = $self->get_conf('HIGHLIGHT_SYNTAX');
+  my $highlight_syntax = $self->get_conf('HIGHLIGHT_SYNTAX');
+
+  return 1 if (!defined($highlight_syntax) or $highlight_syntax !~ /\S/);
 
   my $verbose = $self->get_conf('VERBOSE');
 
-  my @highlighted_commands = ('example');
-
   my $collected_commands
     = Texinfo::Common::collect_commands_in_tree($document_root,
-                                             \@highlighted_commands);
+                                         \@highlighted_commands_names);
 
+  if ($highlight_syntax ne 'source-highlight') {
+    # Pass each fragment to a command.
+    foreach my $cmdname (@highlighted_commands_names) {
+      if (scalar(@{$collected_commands->{$cmdname}}) > 0) {
+        foreach my $element (@{$collected_commands->{$cmdname}}) {
+          my ($language, $converted_language)
+                = _get_language($self, $element);
+          if (!defined($language)) {
+            if (defined($converted_language) and $verbose) {
+              warn "# highlight_syntax: language not found:"
+                                   ." $converted_language\n";
+            }
+            next;
+          }
+
+          _add_collected_command_language($cmdname, $language);
+
+          my $text = _convert_element($self, $element);
+
+          my $cmd;
+          if ($highlight_syntax eq 'highlight') {
+            # With %l placeholder:
+            #$highlight_cmd = 'highlight -f --style-outfile=html --inline-css '
+            #                   .'--syntax=%l';
+            $cmd = 'highlight -f --style-outfile=html --inline-css '
+                                .'--syntax='.$language;
+          } elsif ($highlight_syntax eq 'pygments') {
+            # With %l placeholder:
+            #$highlight_cmd = 'pygmentize -f html -O noclasses=True -l %l';
+            $cmd = 'pygmentize -f html -O noclasses=True -l '.$language;
+          } else {
+            $cmd = _substitute_language($highlight_syntax, $language);
+          }
+
+          my ($wtr, $rdr, $err);
+          $err = gensym();
+          my $pid = IPC::Open3::open3($wtr, $rdr, $err, $cmd);
+          if (! $pid) {
+            $self->converter_document_error(sprintf(__('%s: %s'), $cmd, $!));
+            return 1;
+          }
+          binmode($wtr, ':utf8');
+          binmode($rdr, ':utf8');
+          # not so sure here.  Use locale?
+          binmode($err, ':utf8');
+          print $wtr $text;
+          if (!close($wtr)) {
+            $self->converter_document_error(
+              sprintf(__('%s: error closing input: %s'), $cmd, $!));
+            close($rdr);
+            close($err);
+            return 1;
+          }
+
+          my @outlines = <$rdr>;
+          my @errlines = <$err>;
+          my $status = 0;
+          if (!close($rdr)) {
+            $self->converter_document_error(
+              sprintf(__('%s: error closing output: %s'), $cmd, $!));
+            $status = 1;
+          }
+          if (!close($err)) {
+            $self->converter_document_error(
+              sprintf(__('%s: error closing errors: %s'), $cmd, $!));
+            $status = 1;
+          }
+          waitpid($pid, 0);
+          if (@errlines) {
+            $status = 1;
+            my $errline = shift @errlines;
+            chomp($errline);
+            $self->converter_document_error(sprintf(__('%s: errors: %s'),
+                                                    $cmd, $errline));
+            foreach my $error_line (@errlines) {
+              chomp($error_line);
+              $self->converter_document_error(sprintf(__('  %s'),
+                                                      $error_line), 1);
+            }
+          }
+          return 1 if ($status);
+          my $cmdname = $element->{'cmdname'};
+          $highlighted_cmds{$cmdname}->{'results'}->{$element}
+             = join('', @outlines);
+          $highlighted_cmds{$cmdname}->{'retrieved_languages_counters'}
+                                                           ->{$language}++;
+        }
+      }
+    }
+    return 0;
+  }
+
+  # case of 'source-highlight'.
+  # Collect per language elements and output all the texts to be highlighted
+  # in a file per language.
   my %languages = ();
-  foreach my $cmdname (@highlighted_commands) {
+  foreach my $cmdname (@highlighted_commands_names) {
     if (scalar(@{$collected_commands->{$cmdname}}) > 0) {
       foreach my $element (@{$collected_commands->{$cmdname}}) {
         my ($language, $converted_language)
-              = _get_language($self, $cmdname, $element);
+              = _get_language($self, $element);
         if (defined($language)) {
+          _add_collected_command_language($cmdname, $language);
+
           $languages{$language} = {'counter' => 0, 'commands' => [],
                                    'line_ranges' => []}
             if (not exists($languages{$language}));
           $languages{$language}->{'counter'}++;
           my $counter = $languages{$language}->{'counter'};
-          $languages{$language}->{'commands'}->[$counter-1]
-                                                 = [$element, $cmdname];
-          $commands{$cmdname} = {'input_languages_counters' => {},
-                                 'results' => {},
-                                 'retrieved_languages_counters'  => {},
-                                 'output_languages_counters' => {}}
-            if (not exists($commands{$cmdname}));
-          if (not exists($commands{$cmdname}
-                              ->{'input_languages_counters'}->{$language})) {
-            $commands{$cmdname}->{'input_languages_counters'}->{$language} = 0;
-            $commands{$cmdname}->{'retrieved_languages_counters'}->{$language} = 0;
-            $commands{$cmdname}->{'output_languages_counters'}->{$language} = 0;
-          }
+          $languages{$language}->{'commands'}->[$counter-1] = $element;
         } elsif (defined($converted_language) and $verbose) {
           warn "# highlight_syntax: language not found: $converted_language\n";
         }
@@ -341,78 +491,17 @@ sub highlight_process($$)
     }
   }
 
-  # When there is no possibility to specify all the fragments to highlight
-  # in an input file, pass each fragment to a command.
-  if (defined($highlight_type)
-      and ($highlight_type eq 'highlight' or $highlight_type eq 'pygments')) {
-    foreach my $language (keys(%languages)) {
-      foreach my $element_command (@{$languages{$language}->{'commands'}}) {
-        my ($element, $cmdname) = @{$element_command};
-
-        my $text = _convert_element($self, $element);
-
-        my ($wtr, $rdr, $err);
-        $err = gensym();
-        my $cmd;
-        if ($highlight_type eq 'highlight') {
-          $cmd = 'highlight -f --syntax='.$language
-                         .' --style-outfile=html --inline-css';
-        } else {
-          $cmd = 'pygmentize -f html -l '.$language
-                 . ' -O noclasses=True';
-        }
-        my $pid = IPC::Open3::open3($wtr, $rdr, $err, $cmd);
-        if (! $pid) {
-          $self->converter_document_error(sprintf(__('%s: %s'), $cmd, $!));
-          return 1;
-        }
-        binmode($wtr, ':utf8');
-        binmode($rdr, ':utf8');
-        # not so sure here.  Use locale?
-        binmode($err, ':utf8');
-        print $wtr $text;
-        if (!close($wtr)) {
-          $self->converter_document_error(
-            sprintf(__('%s: error closing input: %s'), $cmd, $!));
-          close ($rdr);
-          close ($err);
-          return 1;
-        }
-
-        my @outlines = <$rdr>;
-        my @errlines = <$err>;
-        my $status = 0;
-        if (!close($rdr)) {
-          $self->converter_document_error(
-            sprintf(__('%s: error closing output: %s'), $cmd, $!));
-          $status = 1;
-        }
-        if (!close($err)) {
-          $self->converter_document_error(
-            sprintf(__('%s: error closing errors: %s'), $cmd, $!));
-          $status = 1;
-        }
-        waitpid($pid, 0);
-        if (@errlines) {
-          $status = 1;
-          $self->converter_document_error(sprintf(__('%s: errors: %s'),
-                                               $cmd, shift @errlines));
-          foreach my $error_line (@errlines) {
-            $self->converter_document_error(sprintf(__('  %s'), $error_line), 1);
-          }
-        }
-        return 1 if ($status);
-        $commands{$cmdname}->{'results'}->{$element} = join('', @outlines);
-        $commands{$cmdname}->{'retrieved_languages_counters'}->{$language}++;
-      }
-    }
-    return 0;
-  }
-
   my $document_name = $self->get_info('document_name');
   my $highlight_basename = "${document_name}_highlight";
 
   my $highlight_out_dir = $self->get_info('destination_directory');
+  if (! -d $highlight_out_dir) {
+    if (!mkdir $highlight_out_dir) {
+      $self->converter_document_warn(
+         sprintf(__("highlight_syntax.pm: could not make directory %s: %s"),
+                                      $highlight_out_dir, $!));
+    }
+  }
   foreach my $language (keys(%languages)) {
     my $suffix;
     if (defined($languages_extensions{$language})) {
@@ -423,24 +512,26 @@ sub highlight_process($$)
     my $language_base = ${highlight_basename} . "_${language}";
     $languages{$language}->{'basefile'} = $language_base . "_input.$suffix";
     $languages{$language}->{'html_file'} = $language_base . '_output.html';
-    my $input_language_path_name = File::Spec->catfile($highlight_out_dir,
-                                $languages{$language}->{'basefile'});
-    my $html_result_path_name = File::Spec->catfile($highlight_out_dir,
-                                $languages{$language}->{'html_file'});
+    my $input_language_path_name
+      = join('/', ($highlight_out_dir, $languages{$language}->{'basefile'}));
+    my $html_result_path_name
+      = join('/', ($highlight_out_dir, $languages{$language}->{'html_file'}));
 
     # expand @example texts in an input file for highlight source
     # program
     my ($encoded_input_language_path_name, $input_language_path_encoding)
       = $self->encoded_output_file_name($input_language_path_name);
-    unless (open (HIGHLIGHT_LANG_IN, ">$encoded_input_language_path_name")) {
+    unless (open(HIGHLIGHT_LANG_IN, ">$encoded_input_language_path_name")) {
       $self->converter_document_warn(
              sprintf(__("highlight_syntax.pm: could not open %s: %s"),
                                       $input_language_path_name, $!));
       return 1;
     }
     my $output_encoding;
-    if (defined($self->get_conf('OUTPUT_PERL_ENCODING'))) {
-      $output_encoding = $self->get_conf('OUTPUT_PERL_ENCODING');
+    if (defined($self->get_conf('OUTPUT_ENCODING_NAME'))) {
+      my $encoding_name = $self->get_conf('OUTPUT_ENCODING_NAME');
+      $output_encoding
+        = Texinfo::Common::processing_output_encoding($encoding_name);
       binmode(HIGHLIGHT_LANG_IN, ":encoding($output_encoding)");
     }
 
@@ -448,8 +539,8 @@ sub highlight_process($$)
     my $highlight_lang_in_line_nr = 2;
 
     my $counter = 0;
-    foreach my $element_command (@{$languages{$language}->{'commands'}}) {
-      my $text = _convert_element($self, $element_command->[0]);
+    foreach my $element (@{$languages{$language}->{'commands'}}) {
+      my $text = _convert_element($self, $element);
       # count the number of record separator $/
       my $buffer = $text;
       my $text_lines_nr = ( $buffer =~ s|$/||g );
@@ -460,7 +551,7 @@ sub highlight_process($$)
                     = [$highlight_lang_in_line_nr+1 +1,
                        $highlight_lang_in_line_nr + $text_lines_nr+1];
       $highlight_lang_in_line_nr += 2 + $text_lines_nr;
-      $counter ++;
+      $counter++;
     }
     if (! close(HIGHLIGHT_LANG_IN)) {
       $self->converter_document_warn(
@@ -484,7 +575,7 @@ sub highlight_process($$)
 
     warn "# highlight_syntax: exec ($language): $cmd\n" if ($verbose);
 
-    my $encoding = $self->get_conf('MESSAGE_ENCODING');
+    my $encoding = $self->get_conf('COMMAND_LINE_ENCODING');
     my $encoded_cmd;
     if (defined($encoding)) {
       $encoded_cmd = encode($encoding, $cmd);
@@ -514,18 +605,17 @@ sub highlight_process($$)
     my $line;
     my $text;
     my $separators_count = 0;
-    while ($line = <HIGHLIGHT_LANG_OUT>) {
+    while (defined($line = <HIGHLIGHT_LANG_OUT>)) {
       #print STDERR "$encoded_html_result_path_name: while $line";
       if ($line =~ /$range_separator/) {
         $separators_count++;
         if (defined($text)) {
           $got_count++;
-          my $element_command
-              = $languages{$language}->{'commands'}->[$got_count-1];
-          my $element = $element_command->[0];
-          my $cmdname = $element_command->[1];
-          $commands{$cmdname}->{'results'}->{$element} = $text;
-          $commands{$cmdname}->{'retrieved_languages_counters'}->{$language}++;
+          my $element = $languages{$language}->{'commands'}->[$got_count-1];
+          my $cmdname = $element->{'cmdname'};
+          $highlighted_cmds{$cmdname}->{'results'}->{$element} = $text;
+          $highlighted_cmds{$cmdname}->{'retrieved_languages_counters'}
+                                                            ->{$language}++;
           $text = undef;
         }
         #print STDERR "$language $got_count $language_fragments_nr \n";
@@ -544,9 +634,8 @@ sub highlight_process($$)
                       $language, $separators_count, $language_fragments_nr+1));
     }
     if (defined($text) and $text ne '') {
-      my $element_command = $languages{$language}->{'commands'}->[$got_count-1];
-      my $element = $element_command->[0];
-      my $cmdname = $element_command->[1];
+      my $element = $languages{$language}->{'commands'}->[$got_count-1];
+      my $cmdname = $element->{'cmdname'};
       $self->converter_document_warn(sprintf(__(
                  "highlight_syntax.pm: %s: end of \@%s item %d not found"),
                                   $language, $cmdname, $got_count));
@@ -560,7 +649,7 @@ sub highlight_process($$)
          "highlight_syntax.pm: %s: retrieved %d items in HTML; expected %d"),
                             $language, $got_count, $language_fragments_nr));
     }
-    if (!close (HIGHLIGHT_LANG_OUT)) {
+    if (!close(HIGHLIGHT_LANG_OUT)) {
       $self->converter_document_warn(
              sprintf(__("highlight_syntax.pm: error on closing %s: %s"),
                                       $html_result_path_name, $!));
@@ -569,13 +658,11 @@ sub highlight_process($$)
   return 0;
 }
 
-sub highlight_open_inline_container_type($$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
+sub highlight_open_inline_container_type($$$) {
+  my ($self, $cmdname, $command) = @_;
 
-  if (!scalar(keys(%highlighted_languages_list))) {
+  if (defined($highlighted_languages_list)
+      and !scalar(keys(%$highlighted_languages_list))) {
     my $default_open = $self->default_command_open($cmdname);
     if (defined($default_open)) {
       return &{$default_open}($self, $cmdname, $command);
@@ -583,12 +670,12 @@ sub highlight_open_inline_container_type($$$)
       return '';
     }
   }
-  if (exists ($commands{$cmdname})
-      and exists ($commands{$cmdname}->{'results'})) {
+  if (exists($highlighted_cmds{$cmdname})
+      and exists($highlighted_cmds{$cmdname}->{'results'})) {
     my ($language, $converted_language)
-                = _get_language($self, $cmdname, $command);
-    if (exists ($commands{$cmdname}->{'results'}->{$command})
-        and defined($commands{$cmdname}->{'results'}->{$command})) {
+                = _get_language($self, $command);
+    if (exists($highlighted_cmds{$cmdname}->{'results'}->{$command})
+        and defined($highlighted_cmds{$cmdname}->{'results'}->{$command})) {
 
       # only replace the example and inside preformatted if the code leading
       # to get_associated_formatted_inline_content being called in
@@ -606,30 +693,26 @@ sub highlight_open_inline_container_type($$$)
   return '';
 }
 
-sub highlight_preformatted_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub highlight_preformatted_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   # if no commands were registered nor converted, do not
   # warn if the language is known.  It means that there was
   # no highlighting or some error.
-  if (exists ($commands{$cmdname})
-      and exists ($commands{$cmdname}->{'results'})) {
+  if (exists($highlighted_cmds{$cmdname})
+      and exists($highlighted_cmds{$cmdname}->{'results'})) {
     my ($language, $converted_language)
-                = _get_language($self, $cmdname, $command);
-    if (exists ($commands{$cmdname}->{'results'}->{$command})
-        and defined($commands{$cmdname}->{'results'}->{$command})) {
+                = _get_language($self, $command);
+    if (exists($highlighted_cmds{$cmdname}->{'results'}->{$command})
+        and defined($highlighted_cmds{$cmdname}->{'results'}->{$command})) {
 
       if (not defined($language)) {
         $self->converter_document_warn(sprintf(__(
        "highlight_syntax.pm: output has HTML item for \@%s but no language %s"),
                                     $cmdname, $command));
       } else {
-        $commands{$cmdname}->{'output_languages_counters'}->{$language}++;
+        $highlighted_cmds{$cmdname}->{'output_languages_counters'}
+                                                         ->{$language}++;
 
         if ($self->in_string()) {
           $content = '' if (!defined($content));
@@ -649,7 +732,7 @@ sub highlight_preformatted_command($$$$$)
         # as it is private.
         my $pre_class_format = $cmdname;
         my $main_cmdname = $cmdname;
-        if (defined($Texinfo::Common::small_block_associated_command{$cmdname})) {
+        if (exists($Texinfo::Common::small_block_associated_command{$cmdname})) {
           $pre_class_format
             = $Texinfo::Common::small_block_associated_command{$cmdname};
           $main_cmdname
@@ -661,9 +744,9 @@ sub highlight_preformatted_command($$$$$)
           # FIXME maybe add   or $pre_class eq 'menu'  to override
           # 'menu' with 'menu-comment'?
           $pre_class = $class unless ($pre_class
-                 and $Texinfo::Commands::preformatted_code_commands{$pre_class}
-                 and !($Texinfo::Commands::preformatted_code_commands{$class}
-                                   or $class eq 'menu'));
+       and exists($Texinfo::Commands::preformatted_code_commands{$pre_class})
+       and !(exists($Texinfo::Commands::preformatted_code_commands{$class})
+             or $class eq 'menu'));
         }
         $pre_class = $pre_class.'-preformatted';
 
@@ -671,8 +754,9 @@ sub highlight_preformatted_command($$$$$)
         # TODO is it correct?  What should be done with @example arguments?
         my @classes;
         if ($cmdname eq 'example') {
-          if ($command->{'args'}) {
-            for my $example_arg (@{$command->{'args'}}) {
+          my $arguments_line = $command->{'contents'}->[0];
+          if (exists($arguments_line->{'contents'})) {
+            for my $example_arg (@{$arguments_line->{'contents'}}) {
               # convert or remove all @-commands, using simple ascii and unicode
               # characters
               my $converted_arg
@@ -689,26 +773,32 @@ sub highlight_preformatted_command($$$$$)
         }
         unshift @classes, $main_cmdname;
 
-        my $result_content = $commands{$cmdname}->{'results'}->{$command};
+        my $result_content
+          = $highlighted_cmds{$cmdname}->{'results'}->{$command};
         # do it here, what was done in preformatted is discarded.
         # It should have been correctly registered
         # through highlight_open_inline_container_type.
-        $result_content = $self->get_associated_formatted_inline_content($command)
+        $result_content
+            = $self->get_associated_formatted_inline_content($command)
                               . $result_content;
-        $result_content =~ s/^\n/\n\n/; # a newline immediately after a <pre> is ignored.
+        # a newline immediately after a <pre> is ignored.
+        $result_content =~ s/^\n/\n\n/;
         my $preformatted_result_content = $self->html_attribute_class('pre',
-                                          [$pre_class]).">".$result_content."</pre>";
+                                   [$pre_class]).">".$result_content."</pre>";
         return $self->html_attribute_class('div', \@classes).">\n"
                .$preformatted_result_content.'</div>'."\n";
       }
     # no error nor verbose message if there was no retrieved information
     # for that language
     } elsif (defined($language)
-             and $commands{$cmdname}->{'retrieved_languages_counters'}->{$language}) {
+       and $highlighted_cmds{$cmdname}->{'retrieved_languages_counters'}
+                                                            ->{$language}) {
       my $cmd_language_input_count
-         = $commands{$cmdname}->{'input_languages_counters'}->{$language};
+        = $highlighted_cmds{$cmdname}->{'input_languages_counters'}
+                                                             ->{$language};
       my $cmd_language_retrieved_count
-         = $commands{$cmdname}->{'retrieved_languages_counters'}->{$language};
+        = $highlighted_cmds{$cmdname}->{'retrieved_languages_counters'}
+                                                              ->{$language};
       # Output an message only if the counters are equal, meaning language
       # was processed without failure.
       # If they are not equal there should have been a message already.
@@ -721,6 +811,8 @@ sub highlight_preformatted_command($$$$$)
       }
     }
   }
+
+  # fall back on default conversion
   return &{$self->default_command_conversion($cmdname)}($self, $cmdname,
                                                $command, $args, $content);
 }

@@ -1,11 +1,11 @@
-This is texinfo.info, produced by texi2any version 7.2 from
+This is texinfo.info, produced by texi2any version 7.3 from
 texinfo.texi.
 
-This manual is for GNU Texinfo (version 7.2, 20 December 2024), a
+This manual is for GNU Texinfo (version 7.3, 1 March 2026), a
 documentation system that can produce both online information and a
 printed manual from a single source using semantic markup.
 
-   Copyright © 1988-2024 Free Software Foundation, Inc.
+   Copyright © 1988-2026 Free Software Foundation, Inc.
 
      Permission is granted to copy, distribute and/or modify this
      document under the terms of the GNU Free Documentation License,
@@ -19,7 +19,7 @@ START-INFO-DIR-ENTRY
 * install-info: (texinfo)Invoking install-info. Update info/dir entries.
 * texi2any: (texinfo)Invoking texi2any.         Translate Texinfo source.
 * makeinfo: (texinfo)Invoking texi2any.         Translate Texinfo source.
-* pod2texi: (pod2texi)Invoking pod2texi.        Translate Perl Pod to Texinfo.
+* pod2texi: (texinfo)Invoking pod2texi.         Translate Perl Pod to Texinfo.
 * texi2dvi: (texinfo)Format with texi2dvi.      Print Texinfo documents.
 * texi2pdf: (texinfo)PDF Output.                PDF output for Texinfo.
 * pdftexi2dvi: (texinfo)PDF Output.             PDF output for Texinfo.
@@ -27,10 +27,292 @@ START-INFO-DIR-ENTRY
 END-INFO-DIR-ENTRY
 
 
+File: texinfo.info,  Node: HTML Xref Link Basics,  Next: HTML Xref Node Name Expansion,  Up: HTML Xref
+
+22.7.1 HTML Cross-reference Link Basics
+---------------------------------------
+
+For our purposes, an HTML link consists of four components: a host name,
+a directory part, a file part, and a target part.  We always assume the
+‘http’ protocol.  For example:
+
+     http://HOST/DIR/FILE.html#TARGET
+
+   The information to construct a link comes from the node name and
+manual name in the cross-reference command in the Texinfo source (*note
+Cross References::), and from “external information” (*note HTML Xref
+Configuration::).
+
+   In the usual case of HTML manuals published on the World Wide Web, in
+order to have working cross-references, external information is required
+to define the values of HOST and DIR.  This is detailed later on (*note
+HTML Xref Configuration::).
+
+   If no external information is available for a manual, then defaults
+are used for HOST and DIR which correspond to cross-reference links
+among a collection of manuals located side-by-side on a single host.  In
+this case, HOST is hardwired to be the local host.  This could either be
+the literal string ‘localhost’, or be omitted entirely along with
+‘http://’, according to the rules for HTML links.
+
+   The DIR and FILE parts depend both on the relative split/mono nature
+of the manual being processed, and on the manual to which the
+cross-reference refers:
+
+   • If the present manual is split, and the referent manual is also
+     split, the directory is ‘../REFERENT_html/’ and the file is the
+     expanded node name (described later).
+
+   • If the present manual is split, and the referent manual is mono,
+     the directory is ‘../’ and the file is ‘REFERENT.html’.
+
+   • If the present manual is mono, and the referent manual is split,
+     the directory is ‘REFERENT_html/’ and the file is the expanded node
+     name.
+
+   • If the present manual is mono, and the referent manual is also
+     mono, the directory is ‘./’ (or just the empty string), and the
+     file is ‘REFERENT.html’.
+
+   The underlying idea is that there is one directory for Texinfo
+manuals in HTML, and a given MANUAL is either available as a monolithic
+file ‘MANUAL.html’, or as a split subdirectory ‘MANUAL_html/*.html’.
+
+   Another rule, which only holds for file names, is that base file
+names are truncated to 245 characters to allow for an extension to be
+appended and still comply with the 255-character limit which is common
+to many filesystems.
+
+   Any directory part in the file name argument of the source cross
+reference command is ignored.  Thus, ‘@xref{,,,../foo}’ and
+‘@xref{,,,foo}’ both use ‘foo’ as the manual name.  This is because any
+such attempted hardwiring of the directory is very unlikely to be useful
+for all the output formats that use the manual name.
+
+   Finally, the TARGET part is always the expanded node name.
+
+   Whether the present manual is output as split or mono is determined
+by how you run ‘texi2any’; the default is to split, with the
+‘--no-split’ option overriding this.
+
+   By default, ‘texi2any’ generates links to a referent manual using the
+same form as the present manual: if the present manual is generated as
+split, then links to other manuals are to their split forms by default;
+likewise for mono output.
+
+   However, the form of the referent manual (mono or split) should
+usually be specified in a configuration file (*note HTML Xref
+Configuration::).  This ensures that there is no mismatch between the
+format of the referent manual that the generating software assumes, and
+the format it's actually present in.
+
+
+File: texinfo.info,  Node: HTML Xref Node Name Expansion,  Next: HTML Xref Command Expansion,  Prev: HTML Xref Link Basics,  Up: HTML Xref
+
+22.7.2 HTML Cross-reference Node Name Expansion
+-----------------------------------------------
+
+As mentioned in the previous section, the key part of the HTML cross
+reference algorithm is the conversion of node names in the Texinfo
+source into strings suitable for XHTML identifiers and file names.  The
+restrictions are similar for each: plain ASCII letters, numbers, and the
+‘-’ and ‘_’ characters are all that can be used.  (Although HTML anchors
+can contain most characters, XHTML is more restrictive.)
+
+   Cross-references in Texinfo can refer either to nodes, anchors (*note
+@anchor::) or float labels (*note @float::).  However, anchors and float
+labels are treated identically to nodes in this context, so we'll
+continue to say "node" names for simplicity.
+
+   A special exception: the Top node (*note The Top Node::) is always
+mapped to the file ‘index.html’, to match web server software.  However,
+the HTML _target_ is ‘Top’.  Thus (in the split case):
+
+     @xref{Top,,, emacs, The GNU Emacs Manual}.
+     ⇒ <a href="../emacs_html/index.html#Top">
+
+  1. The standard ASCII letters (a-z and A-Z) are not modified.  All
+     other characters may be changed as specified below.
+
+  2. The standard ASCII numbers (0-9) are not modified except when a
+     number is the first character of the node name.  In that case, see
+     below.
+
+  3. Multiple consecutive space, tab and newline characters are
+     transformed into just one space.
+
+  4. Leading and trailing spaces are removed.
+
+  5. After the above has been applied, each remaining space character is
+     converted into a ‘-’ character.
+
+  6. Other ASCII 7-bit characters are transformed into ‘_00XX’, where XX
+     is the ASCII character code in (lowercase) hexadecimal.  This
+     includes ‘_’, which is mapped to ‘_005f’.
+
+  7. If the node name does not begin with a letter, the literal string
+     ‘g_t’ is prefixed to the result.  (Due to the rules above, that
+     string can never occur otherwise; it is an arbitrary choice,
+     standing for "GNU Texinfo".)  This is necessary because XHTML
+     requires that identifiers begin with a letter.
+
+   For example:
+
+     @node A  node --- with _'%
+     ⇒ A-node-_002d_002d_002d-with-_005f_0027_0025
+
+   Example translations of common characters:
+
+   • ‘_’ ⇒ ‘_005f’
+   • ‘-’ ⇒ ‘_002d’
+   • ‘A node’ ⇒ ‘A-node’
+
+   On case-folding computer systems, nodes differing only by case will
+be mapped to the same file.  In particular, as mentioned above, Top
+always maps to the file ‘index.html’.  Thus, on a case-folding system,
+Top and a node named 'Index' will both be written to ‘index.html’.
+Fortunately, the targets serve to distinguish these cases, since HTML
+target names are always case-sensitive, independent of operating system.
+
+
+File: texinfo.info,  Node: HTML Xref Command Expansion,  Next: HTML Xref 8-bit Character Expansion,  Prev: HTML Xref Node Name Expansion,  Up: HTML Xref
+
+22.7.3 HTML Cross-reference Command Expansion
+---------------------------------------------
+
+Node names may contain @-commands (*note Node Line Requirements::).
+This section describes how they are handled.
+
+   First, comments are removed.
+
+   Next, any ‘@value’ commands (*note @set @value::) and macro
+invocations (*note Invoking Macros::) are fully expanded.
+
+   Then, for the following commands, the command name and braces are
+removed, and the text of the argument is recursively transformed:
+
+     @asis @b @cite @code @command @dfn @dmn @dotless
+     @emph @env @file @i @indicateurl @kbd @key
+     @samp @sansserif @sc @slanted @strong @sub @sup
+     @t @U @var @verb @w
+
+   In addition, the following commands are replaced by constant text, as
+shown below.  If any of these commands have non-empty arguments, as in
+‘@TeX{bad}’, it is an error, and the result is unspecified.  In this
+table, '(space)' means a space character and '(nothing)' means the empty
+string.  The notation 'U+HHHH' means Unicode code point HHHH (in hex, as
+usual).
+
+   There are further transformations of many of these expansions to
+yield the final file or other target name, such as space characters to
+‘-’, etc., according to the other rules.
+
+‘@(newline)’           (space)
+‘@(space)’             (space)
+‘@(tab)’               (space)
+‘@!’                   ‘!’
+‘@*’                   (space)
+‘@-’                   (nothing)
+‘@.’                   ‘.’
+‘@:’                   (nothing)
+‘@?’                   ‘?’
+‘@@’                   ‘@’
+‘@{’                   ‘{’
+‘@}’                   ‘}’
+‘@LaTeX’               ‘LaTeX’
+‘@TeX’                 ‘TeX’
+‘@arrow’               U+2192
+‘@bullet’              U+2022
+‘@comma’               ‘,’
+‘@copyright’           U+00A9
+‘@dots’                U+2026
+‘@enddots’             ‘...’
+‘@equiv’               U+2261
+‘@error’               ‘error-->’
+‘@euro’                U+20AC
+‘@exclamdown’          U+00A1
+‘@expansion’           U+21A6
+‘@geq’                 U+2265
+‘@leq’                 U+2264
+‘@minus’               U+2212
+‘@ordf’                U+00AA
+‘@ordm’                U+00BA
+‘@point’               U+22C6
+‘@pounds’              U+00A3
+‘@print’               U+22A3
+‘@questiondown’        U+00BF
+‘@registeredsymbol’    U+00AE
+‘@result’              U+21D2
+‘@textdegree’          U+00B0
+‘@tie’                 (space)
+
+   Quotation mark @-commands (‘@quotedblright{}’ and the like), are
+likewise replaced by their Unicode values.  Normal quotation
+_characters_ (e.g., ASCII ' and ') are not altered.  *Note Inserting
+Quotation Marks::.
+
+   Any ‘@acronym’, ‘@abbr’, ‘@email’, and ‘@image’ commands are replaced
+by their first argument.  (For these commands, all subsequent arguments
+are optional, and ignored here.)  *Note @acronym::, and *note @email::,
+and *note Images::.
+
+   Accents are handled according to the next section.
+
+   Any other command is an error, and the result is unspecified.
+
+
+File: texinfo.info,  Node: HTML Xref 8-bit Character Expansion,  Next: HTML Xref Configuration,  Prev: HTML Xref Command Expansion,  Up: HTML Xref
+
+22.7.4 HTML Cross-reference 8-bit Character Expansion
+-----------------------------------------------------
+
+Usually, characters other than plain 7-bit ASCII are transformed into
+the corresponding Unicode code point(s) in Normalization Form C, which
+uses precomposed characters where available.  (This is the normalization
+form recommended by the W3C and other bodies.)  This holds when that
+code point is ‘0xffff’ or less, as it almost always is.
+
+   These will then be further transformed by the rules above into the
+string ‘_HHHH’, where HHHH is the code point in hex.
+
+   For example, combining this rule and the previous section:
+
+     @node @b{A} @TeX{} @u{B} @point{}@enddots{}
+     ⇒ A-TeX-B_0306-_22C6_002e_002e_002e
+
+   Notice: 1) ‘@enddots’ expands to three periods which in turn expands
+to three ‘_002e’'s; 2) ‘@u{B}’ is a 'B' with a breve accent, which does
+not exist as a pre-accented Unicode character, therefore expands to
+‘B_0306’ (B with combining breve).
+
+   When the Unicode code point is above ‘0xffff’, the transformation is
+‘__XXXXXX’, that is, two leading underscores followed by six hex digits.
+Since Unicode has declared that their highest code point is ‘0x10ffff’,
+this is sufficient.  (We felt it was better to define this extra escape
+than to always use six hex digits, since the first two would nearly
+always be zeros.)
+
+   This method works fine if the node name consists mostly of ASCII
+characters and contains only few 8-bit ones.  But if the document is
+written in a language whose script is not based on the Latin alphabet
+(for example, Ukrainian), it will create file names consisting almost
+entirely of ‘_XXXX’ notations, which is inconvenient and all but
+unreadable.  To handle such cases, ‘texi2any’ offers the
+‘--transliterate-file-names’ command line option.  This option enables
+“transliteration” of node names into ASCII characters for the purposes
+of file name creation.  The transliteration is based on phonetic
+principles, which makes the generated file names more easily
+understandable.
+
+   For the definition of Unicode Normalization Form C, see Unicode
+report UAX#15, <http://www.unicode.org/reports/tr15/>.  Many related
+documents and implementations are available elsewhere on the web.
+
+
 File: texinfo.info,  Node: HTML Xref Configuration,  Prev: HTML Xref 8-bit Character Expansion,  Up: HTML Xref
 
-21.7.5 HTML Cross-reference Configuration: ‘htmlxref.cnf’
----------------------------------------------------------
+22.7.5 HTML Cross-reference Configuration
+-----------------------------------------
 
 For other manuals published on the World Wide Web to be able to have
 correct cross-references to your manual, the HOST and DIR parts of the
@@ -39,10 +321,11 @@ HTML for those other manuals.  Similarly, for your manual in HTML format
 to have correct cross-references to other manuals, ‘texi2any’ needs to
 know how to construct the URLs for other manuals.
 
-   ‘texi2any’ reads a file named ‘htmlxref.cnf’ to gather information
-for cross-references to other manuals in HTML output.  It is looked for
-in the following directories, based on the XDG Base Directory
-Specification
+   ‘texi2any’ reads a file named ‘htmlxref.cnf’ and all the files ending
+with the ‘.cnf’ extension in the ‘htmlxref.d’ directory to gather
+information for cross-references to other manuals in HTML output.
+‘htmlxref.cnf’ and ‘htmlxref.d’ are looked for in the following
+directories, based on the XDG Base Directory Specification
 (https://specifications.freedesktop.org/basedir-spec/latest/) with
 defaults based on installation directories:
 
@@ -53,7 +336,8 @@ defaults based on installation directories:
      If there is a leading directory and it is not the current
      directory.  For example, if the input file is
      ‘some/dir/mymanual.texi’, ‘htmlxref.cnf’ is searched for in
-     ‘some/dir’.
+     ‘some/dir’ and files matching ‘some/dir/htmlxref.d/*.cnf’ are read
+     too.
 
 ‘./.texinfo/’
      (under the current directory)
@@ -77,14 +361,21 @@ defaults based on installation directories:
      (specified at compile time, e.g., ‘/usr/local/share’)
 
    All files found are used, with earlier entries overriding later ones.
-The Texinfo distribution includes a default file which handles many GNU
-manuals; it is installed in ‘DATADIR/texinfo/htmlxref.cnf’, one of the
-last of the above directories.
+The Texinfo distribution includes files that are installed in
+‘DATADIR/texinfo/htmlxref.d’, in one of the last of the above
+directories:
+
+‘Texinfo_GNU.cnf’
+     Handles many GNU manuals.
+‘Texinfo_nonGNU.cnf’
+     Free manuals of non GNU projects.
 
    You can use a local ‘htmlxref.cnf’ to complete or correct the default
-file from the Texinfo distribution.  This could be useful to correct
+files from the Texinfo distribution.  This could be useful to correct
 outdated data, or even to generate cross-references to local files for
-some manuals.
+some manuals.  Other software packages managing lists of manuals
+following the HTML cross-references specification could install ‘.cnf’
+files in ‘DATADIR/texinfo/htmlxref.d’.
 
    The ‘HTMLXREF_MODE’ customization variable can be set to modify how
 the files are found.  For instance, if set to ‘none’, no external
@@ -117,9 +408,9 @@ VARVALUE.
 with MANUAL the short identifier for a manual, KEYWORD being one of:
 ‘mono’, ‘node’, ‘section’, ‘chapter’, and URLPREFIX described below.
 Variable references can occur only in the URLPREFIX.  For example (used
-in the canonical ‘htmlxref.cnf’):
+in the canonical file):
 
-     G = http://www.gnu.org
+     G = https://www.gnu.org
      GS = ${G}/software
      hello mono    ${GS}/hello/manual/hello.html
      hello chapter ${GS}/hello/manual/html_chapter/
@@ -132,6 +423,13 @@ file name for MANUAL as one monolithic file.
    If the keyword is ‘node’, ‘section’, or ‘chapter’, URLPREFIX gives
 the host and directory for MANUAL split into nodes, sections, or
 chapters, respectively.
+
+   If URLPREFIX is omitted, the elements of the cross-references
+correspond to cross-reference links among a collection of manuals
+located side-by-side on a single host (*note HTML Xref Link Basics::).
+This could be useful if you generate and publish a collection of manuals
+and prefer linking to the generated manuals rather than to the versions
+found in cross-references configurations shipped with Texinfo.
 
    When ‘texi2any’ is generating a link to another Texinfo manual, it
 will prefer to use a line for the manual with the same splitting option
@@ -152,24 +450,27 @@ present.  Here is the full search order for each splitting option:
 only when the target manual was created using ‘--node-files’; this is
 the default for split output.
 
-   At present, the ‘htmlxref.cnf’ file distributed with GNU Texinfo
-serves as the main resource to locate Texinfo HTML manuals in the World
-Wide Web.  Since it is installed in a location used by ‘texi2any’,
-information on HTML manuals found in this file will be used for
-cross-references by default.
+   At present, the ‘Texinfo_GNU.cnf’ and ‘Texinfo_nonGNU.cnf’ files
+distributed with GNU Texinfo serve as the main resource to locate
+Texinfo HTML manuals in the World Wide Web.  Since they are installed in
+a location used by ‘texi2any’, information on HTML manuals found in
+these files will be used for cross-references by default.
 
-   If you have additions or corrections to the ‘htmlxref.cnf’
-distributed with Texinfo, please email <bug-texinfo@gnu.org> as usual.
-If you publish a Texinfo HTML manual on the World Wide Web, having an
-up-to-date location listed in ‘htmlxref.cnf’ should ensure that all HTML
-manuals generated by ‘texi2any’ use this location for cross-references
-automatically.  You can get the latest version from
-<http://ftpmirror.gnu.org/texinfo/htmlxref.cnf>.
+   If you have additions or corrections to the files distributed with
+Texinfo, please email <bug-texinfo@gnu.org> as usual.  If you publish a
+Texinfo HTML manual on the World Wide Web, having an up-to-date location
+listed in ‘Texinfo_GNU.cnf’ or ‘Texinfo_nonGNU.cnf’ should ensure that
+all HTML manuals generated by ‘texi2any’ use this location for
+cross-references automatically.  You can get the latest versions from
+<https://ftpmirror.gnu.org/texinfo/htmlxref.d/Texinfo_GNU.cnf> and
+<https://ftpmirror.gnu.org/texinfo/htmlxref.d/Texinfo_nonGNU.cnf>.  If
+you want to maintain a separate file distributed with Texinfo, please
+email <bug-texinfo@gnu.org> as well.
 
 
 File: texinfo.info,  Node: HTML Output Customization,  Prev: HTML Xref,  Up: Generating HTML
 
-21.8 HTML Output Customization
+22.8 HTML Output Customization
 ==============================
 
 You can use many user-definable customization variables to influence the
@@ -206,7 +507,7 @@ default case.
 
 File: texinfo.info,  Node: HTML Output Structure Customization,  Next: File Names and Links Customization for HTML,  Up: HTML Output Customization
 
-21.8.1 HTML Output Structure Customization
+22.8.1 HTML Output Structure Customization
 ------------------------------------------
 
 You can use customization variables to control the output of document
@@ -215,9 +516,9 @@ Other variables have an effect on how ‘texi2any’ views the structure of
 a document and how output is split into output files.
 
    If ‘SHOW_TITLE’ is ‘undef’, the default, no title is output at the
-start of the output.  If you set this variable, by default the full
-‘@titlepage’ is used for the title; unset ‘USE_TITLEPAGE_FOR_TITLE’ to
-get a simple title string.
+start of the output.  If you set this variable, by default the contents
+of ‘@titlepage’ (or output from ‘@maketitle’) is used for the title;
+unset ‘USE_TITLEPAGE_FOR_TITLE’ to get a simple title string.
 
    By default, the HTML output is tailored for online viewing, with the
 Top node being output as a top-level starting point for the reader.  You
@@ -230,9 +531,11 @@ beginning of the document, although you can override this by setting
    In each node, by default a list is output of subordinate sections for
 navigation.  This corresponds to the ‘FORMAT_MENU’ variable being set to
 ‘sectiontoc’.  To use menus instead to navigate in the document (as in
-Info format; *note Menus::), set ‘FORMAT_MENU’ to ‘menu’.  If you do not
-want either menus or subordinate sections list for navigation to be
-output, set ‘FORMAT_MENU’ to ‘nomenu’.
+Info format; *note Menus::), set ‘FORMAT_MENU’ to ‘menu’.  Set
+‘FORMAT_MENU’ to ‘menu_no_detailmenu’ if you want menus but no
+automatically generated ‘@detailmenu’ for the Top master menu.  If you
+do not want either menus or subordinate sections list for navigation to
+be output, set ‘FORMAT_MENU’ to ‘nomenu’.
 
    By default, the table of contents for the entire document is output
 at the end of the ‘@top’ section, to have the main location for
@@ -244,7 +547,7 @@ navigation in the whole document early on.  This corresponds to the
 ‘after_title’.  To output the table of contents at the end of the
 document or to a separate file, if output is split, set
 ‘CONTENTS_OUTPUT_LOCATION’ to ‘separate_element’.  You can also set
-‘CONTENTS_OUTPUT_LOCATION’ to ‘inline’: in this case, the the tables of
+‘CONTENTS_OUTPUT_LOCATION’ to ‘inline’: in this case, the tables of
 contents are output where the corresponding @-command, for example
 ‘@contents’, is used.
 
@@ -301,18 +604,10 @@ contents elements (with ‘CONTENTS_OUTPUT_LOCATION’ set to
 separate, set ‘MONOLITHIC’ to 0 to output special elements to separate
 files.
 
-   In Texinfo code, a ‘@node’ command is usually followed by a
-sectioning command, providing a heading for the node.  By default, a
-node with no following sectioning command, but followed by a command
-like ‘@heading’, has its heading provided by the heading command.  This
-avoids having both the node name and the heading command as headings.
-To have the node name used as heading in that case, set
-‘USE_NEXT_HEADING_FOR_LONE_NODE’ to 0.
-
 
 File: texinfo.info,  Node: File Names and Links Customization for HTML,  Next: Customization of Navigation and Headers,  Prev: HTML Output Structure Customization,  Up: HTML Output Customization
 
-21.8.2 File Names and Links Customization for HTML
+22.8.2 File Names and Links Customization for HTML
 --------------------------------------------------
 
 There are customization variables to control output file names, and to
@@ -334,15 +629,13 @@ for all files differing only by case.
 output file name for the top element.  This is, in general, only taken
 into account when output is split.
 
-   If ‘USE_ACCESSKEY’ is set, the default, the ‘accesskey’ attribute is
-used to provide keyboard shortcuts on some navigation hyperlinks.  ‘n’
-is used for links to the next node or section, ‘p’ for links to the
-previous node or section, and ‘u’ for up direction links.  Similarly, if
-the ‘USE_REL_REV’ customization variable is set, the default, the ‘rel’
-attribute is used in navigation to define the relationship between the
-current page and the linked resource.  For example, the ‘contents’ ‘rel’
-attribute is set for a link to the table of contents, the ‘next’ ‘rel’
-attribute is set for a link to the next node or section.
+   If ‘USE_ACCESSKEY’ is set, the ‘accesskey’ attribute is used to
+provide keyboard shortcuts on some navigation hyperlinks.  ‘n’ is used
+for links to the next node or section, ‘p’ for links to the previous
+node or section, and ‘u’ for up direction links.  In the default case,
+this customization variable value is ‘undef’, and set automatically
+based on output document split, to avoid setting ‘accesskey’ to multiple
+values in the same HTML page (*note HTML Splitting::).
 
    There are customization variables that are specific to particular
 types of link:
@@ -401,7 +694,7 @@ _Top node Up direction link_
      the hyperlink text, with ‘(dir)’ as default.  ‘TOP_NODE_UP’ can be
      used in attribute, so should not contain any element.
 
-     For example, in the GNU project <http://www.gnu.org/manual/>
+     For example, in the GNU project <https://www.gnu.org/manual/>
      collects links to most GNU manuals; therefore ‘TOP_NODE_UP_URL’ is
      best specified as ‘/manual/’ if the manual will be installed on
      ‘www.gnu.org’.
@@ -415,7 +708,8 @@ _images links_
 
    Cross-references between HTML manuals are specified precisely (*note
 HTML Xref::).  Customization of manual locations is provided through the
-‘htmlxref.cnf’ file (*note HTML Xref Configuration::).
+‘htmlxref.cnf’ and and ‘htmlxref.d/*.cnf’ files (*note HTML Xref
+Configuration::).
 
    Default directories and file names are used for cross-reference
 target manuals not found through HTML Xref Configuration (*note HTML
@@ -427,20 +721,21 @@ installed locally.
 
    You can use customization variables to specify the HTML Xref
 Configuration more precisely.  By default, the file name used for HTML
-Xref configuration is searched for in directories, and all the files
-found are used.  You can set the ‘HTMLXREF_MODE’ customization variable
-to modify how cross-references to other manuals information is
-determined.  If ‘HTMLXREF_MODE’ is set to ‘file’, the file name is
-directly used as the source of information.  If ‘HTMLXREF_MODE’ is set
-to ‘none’ no information is used.  The default case is obtained with
-‘HTMLXREF_MODE’ not defined or set to any other value.  The
-‘HTMLXREF_FILE’ customization variable sets the file used for HTML Xref
-configuration to another value than the default, ‘htmlxref.cnf’.  If
-‘HTMLXREF_FILE’ contains directories, it is loaded if found, but is not
-searched for in directories.  By default, the distant manual is
-considered to be split or monolithic based on the splitting of the
-manual being output.  You can set it explicitly, instead, by setting
-‘EXTERNAL_CROSSREF_SPLIT’.
+Xref configuration and the ‘htmlxref.d’ directory are searched for in
+directories, files in ‘htmlxref.d’ with the ‘.cnf’ extension and all the
+files used for HTML Xref configuration found are used.  You can set the
+‘HTMLXREF_MODE’ customization variable to modify how cross-references to
+other manuals information is determined.  If ‘HTMLXREF_MODE’ is set to
+‘file’, the file name is directly used as the source of information.  If
+‘HTMLXREF_MODE’ is set to ‘none’ no information is used.  The default
+case is obtained with ‘HTMLXREF_MODE’ not defined or set to any other
+value.  The ‘HTMLXREF_FILE’ customization variable sets the file used
+for HTML Xref configuration to another value than the default,
+‘htmlxref.cnf’.  If ‘HTMLXREF_FILE’ contains directories, it is loaded
+if found, but is not searched for in directories.  By default, the
+distant manual is considered to be split or monolithic based on the
+splitting of the manual being output.  You can set it explicitly,
+instead, by setting ‘EXTERNAL_CROSSREF_SPLIT’.
 
    There are also customization variables that modify various other
 aspects of cross-references:
@@ -453,11 +748,7 @@ aspects of cross-references:
      ‘EXTERNAL_DIR’; in the default case, there is none.
 
    • Similarly, you set the file extension for cross-references to other
-     manuals with ‘EXTERNAL_CROSSREF_EXTENSION’, which, if unset, is
-     based on ‘EXTENSION’.  You can change the maximum length of a base
-     file name by setting ‘BASEFILENAME_LENGTH’; by default, the base
-     file names are truncated to 245 characters (*note HTML Xref Link
-     Basics::).
+     manuals with ‘EXTERNAL_CROSSREF_EXTENSION’.
 
 However, in general use of these will make cross-manual references
 "invalid" in the sense that the generated URL will not link to the
@@ -465,10 +756,14 @@ external manual, unless this manual was itself also produced using the
 corresponding customization.  It is therefore, in general, better to use
 HTML Xref Configuration only.
 
+   You can change the maximum length of a base file name for internal
+cross-references by setting ‘BASEFILENAME_LENGTH’; by default, the base
+file names are truncated to 245 characters.
+
 
 File: texinfo.info,  Node: Customization of Navigation and Headers,  Next: HTML Features Customization,  Prev: File Names and Links Customization for HTML,  Up: HTML Output Customization
 
-21.8.3 Customization of Navigation and Headers
+22.8.3 Customization of Navigation and Headers
 ----------------------------------------------
 
 Headers and footers with a navigation panel are output in the default
@@ -499,7 +794,12 @@ typically one of the preferred IANA encoding names.
    When output is split at nodes (*note HTML Splitting::), the
 ‘WORDS_IN_PAGE’ customization variable value specifies the approximate
 minimum page length at which a navigation panel is placed at the bottom
-of a page.
+of a page.  It is not possible for you to calibrate this value very
+precisely for exact results: this is because the count of words used for
+the check is based on the HTML output for the node so far (including any
+navigation bar at the top of the page), which yields a value somewhat
+greater than the number of words that would be visible to the user in
+their web browser.
 
    The appearance of the navigation panel is affected by the following
 customization variables, all false in the default case:
@@ -530,7 +830,7 @@ initialization file (*note Invoking texi2any::).  *Note
 
 File: texinfo.info,  Node: HTML Features Customization,  Next: Customization of Inserted HTML Code,  Prev: Customization of Navigation and Headers,  Up: HTML Output Customization
 
-21.8.4 HTML Features Customization
+22.8.4 HTML Features Customization
 ----------------------------------
 
 By default HTML is generated, but you can set ‘USE_XML_SYNTAX’ in order
@@ -573,7 +873,7 @@ heading text.  Unset ‘COPIABLE_LINKS’ to prevent copiable links output.
 
 File: texinfo.info,  Node: Customization of Inserted HTML Code,  Next: HTML Customization of Specific Output,  Prev: HTML Features Customization,  Up: HTML Output Customization
 
-21.8.5 Customization of Inserted HTML Code
+22.8.5 Customization of Inserted HTML Code
 ------------------------------------------
 
 There are variables to set the HTML code inserted at various points in
@@ -637,7 +937,7 @@ of contents.
 
 File: texinfo.info,  Node: HTML Customization of Specific Output,  Next: HTML Customization for Math,  Prev: Customization of Inserted HTML Code,  Up: HTML Output Customization
 
-21.8.6 HTML Customization of Specific Output
+22.8.6 HTML Customization of Specific Output
 --------------------------------------------
 
 The output of specific constructs is customizable.
@@ -692,7 +992,7 @@ heading level.  The following header levels are customizable:
 
 File: texinfo.info,  Node: HTML Customization for Math,  Next: JavaScript Interface and Licenses,  Prev: HTML Customization of Specific Output,  Up: HTML Output Customization
 
-21.8.7 HTML Customization for Math
+22.8.7 HTML Customization for Math
 ----------------------------------
 
 You can select various methods to render math in HTML (*note Inserting
@@ -715,7 +1015,7 @@ properly formatted mathematics.  For some of these options, if you set
 
      Processing with ‘latex2html’ should leave files in the output
      directory, with ‘-l2h’ in their name, in particular a cache file to
-     avoid redoing translation HTML if already done.
+     avoid redoing translation to HTML if already done.
 
      *Note latex2html Customization Variables::.
 
@@ -763,7 +1063,7 @@ before converting the ‘@math’ or ‘@displaymath’ to HTML.
 
 File: texinfo.info,  Node: MathJax Customization Variables,  Next: latex2html Customization Variables,  Up: HTML Customization for Math
 
-21.8.7.1 MathJax Customization Variables
+22.8.7.1 MathJax Customization Variables
 ........................................
 
 This table lists the customization variables which can be used when
@@ -818,7 +1118,7 @@ MathJax is being used, which will be the case when ‘HTML_MATH’ is set to
 
 File: texinfo.info,  Node: latex2html Customization Variables,  Next: tex4ht Customization Variables,  Prev: MathJax Customization Variables,  Up: HTML Customization for Math
 
-21.8.7.2 ‘latex2html’ Customization Variables
+22.8.7.2 ‘latex2html’ Customization Variables
 .............................................
 
 This table lists the customization variables which can be used when
@@ -859,7 +1159,7 @@ actually convert ‘@latex’ sections, ‘--iflatex’ should be used.
 
 File: texinfo.info,  Node: tex4ht Customization Variables,  Prev: latex2html Customization Variables,  Up: HTML Customization for Math
 
-21.8.7.3 ‘tex4ht’ Customization Variables
+22.8.7.3 ‘tex4ht’ Customization Variables
 .........................................
 
 This table lists the customization variables which can be used when
@@ -888,7 +1188,7 @@ actually convert ‘@latex’ sections, ‘--iflatex’ should be used.
 
 File: texinfo.info,  Node: JavaScript Interface and Licenses,  Next: HTML Customization Variables List,  Prev: HTML Customization for Math,  Up: HTML Output Customization
 
-21.8.8 JavaScript Interface and Licenses
+22.8.8 JavaScript Interface and Licenses
 ----------------------------------------
 
 You can add an experimental JavaScript browsing interface to the HTML
@@ -918,7 +1218,7 @@ manual.
 
 File: texinfo.info,  Node: HTML Customization Variables List,  Prev: JavaScript Interface and Licenses,  Up: HTML Output Customization
 
-21.8.9 HTML Customization Variables List
+22.8.9 HTML Customization Variables List
 ----------------------------------------
 
 This table lists the customization variables which apply to HTML output.
@@ -938,9 +1238,8 @@ This table lists the customization variables which apply to HTML output.
      ‘BEFORE_TOC_LINES’ if ‘AFTER_TOC_LINES’ is set.
 
 ‘BASEFILENAME_LENGTH’
-     The maximum length of a base file name; default 245.  Changing this
-     would make cross-manual references to such long node names invalid
-     (*note HTML Xref Link Basics::).
+     The maximum length of a base file name for internal
+     cross-references; default 245.
 
 ‘BEFORE_SHORT_TOC_LINES’
 ‘BEFORE_TOC_LINES’
@@ -972,7 +1271,8 @@ This table lists the customization variables which apply to HTML output.
 ‘CHECK_HTMLXREF’
      Check that manuals which are the target of external
      cross-references (*note Four and Five Arguments::) are present in
-     ‘htmlxref.cnf’ (*note HTML Xref Configuration::); default true.
+     ‘htmlxref.cnf’ or ‘htmlxref.d/*.cnf’ (*note HTML Xref
+     Configuration::); default true.
 
 ‘CONTENTS_OUTPUT_LOCATION’
      If set to ‘after_top’, output the contents at the end of the ‘@top’
@@ -1035,8 +1335,7 @@ This table lists the customization variables which apply to HTML output.
      Configuration::) than this variable.
 
 ‘EXTERNAL_CROSSREF_EXTENSION’
-     File extension for cross-references to other manuals.  If unset,
-     based on ‘EXTENSION’.
+     File extension for cross-references to other manuals.
 
 ‘EXTRA_HEAD’
      Additional text appearing within ‘<head>’; default unset.
@@ -1060,8 +1359,10 @@ This table lists the customization variables which apply to HTML output.
      ‘HIGHLIGHT_SYNTAX_DEFAULT_LANGUAGE’.  Syntax highlighting requires
      an external program to generate the highlighted HTML. The
      ‘HIGHLIGHT_SYNTAX’ value allows to select a specific program.  The
-     possibilities are ‘highlight’, ‘pygments’, any other value standing
-     for ‘source-highlight’ (*note Syntax Highlighting::).
+     possibilities are ‘source-highlight’, ‘highlight’, ‘pygments’, with
+     any other value being concatenated to the language to generate the
+     command-line for the external program (*note Syntax
+     Highlighting::).
 
 ‘HIGHLIGHT_SYNTAX_DEFAULT_LANGUAGE’
      The default language used for syntax highlighting when there is no
@@ -1088,17 +1389,20 @@ This table lists the customization variables which apply to HTML output.
      not used.
 
      If ‘HTMLXREF_MODE’ is set to ‘file’ the file name is directly used
-     as the source of information, otherwise the file name is searched
+     as the source of information.  Otherwise the file name is searched
      for in directories, and all the files found are used (*note HTML
-     Xref Configuration::).
+     Xref Configuration::).  ‘htmlxref.d/*.cnf’ files are also used in
+     that case.
 
 ‘HTMLXREF_MODE’
      How cross-references to other manuals information is determined.
      If set to ‘none’, no information is used.  If set to ‘file’, the
      information is determined from a file path, ‘htmlxref.cnf’ in the
      default case, or the value of ‘HTMLXREF_FILE’.  If not defined (the
-     default) or set to any other value, search in directories and use
-     all the files (*note HTML Xref Configuration::).
+     default) or set to any other value, search for the ‘HTMLXREF_FILE’
+     file name and the ‘htmlxref.d’ directory in directories and use all
+     the ‘HTMLXREF_FILE’ files and files in the ‘htmlxref.d’ directory
+     with the ‘.cnf’ extension (*note HTML Xref Configuration::).
 
 ‘ICONS’
      Use icons for the navigation panel; default false.
@@ -1255,7 +1559,8 @@ This table lists the customization variables which apply to HTML output.
      HTML::.  For more about the Top node pointers, *note First Node::.
 
 ‘USE_ACCESSKEY’
-     Use ‘accesskey’ in cross-references; default true.
+     Use ‘accesskey’ in cross-references; default ‘undef’.  If ‘undef’,
+     set if the output is split.
 
 ‘USE_ISO’
      Use entities for doubled single-quote characters (*note Inserting
@@ -1266,13 +1571,6 @@ This table lists the customization variables which apply to HTML output.
      Generate ‘<link>’ elements in the HTML ‘<head>’ output; default
      true.
 
-‘USE_NEXT_HEADING_FOR_LONE_NODE’
-     If set, a node not associated with a sectioning command but
-     followed by a leading command not usually associated with a node,
-     such as ‘@heading’, before other formatted contents does not have
-     its name output as a heading, under the assumption that the command
-     found provides the heading.  Default true.
-
 ‘USE_NODE_DIRECTIONS’
      If true, use nodes to determine where next, up and prev link to in
      node headers.  If false, use sections.  If undefined, use
@@ -1282,12 +1580,10 @@ This table lists the customization variables which apply to HTML output.
      string customization.  If nodes and sections are systematically
      associated, this customization has no practical effect.
 
-‘USE_REL_REV’
-     Use ‘rel’ in cross-references; default true.
-
 ‘USE_TITLEPAGE_FOR_TITLE’
-     Use the full ‘@titlepage’ as the title, not a simple title string;
-     default true.  Only relevant if ‘SHOW_TITLE’ is set.
+     Use the full ‘@titlepage’ (or output from ‘@maketitle’) as the
+     title, not a simple title string; default true.  Only relevant if
+     ‘SHOW_TITLE’ is set.
 
 ‘USE_XML_SYNTAX’
      Use XML/XHTML compatible syntax.
@@ -1300,7 +1596,7 @@ This table lists the customization variables which apply to HTML output.
      page length at which a navigation panel is placed at the bottom of
      a page.  To avoid ever having the navigation buttons at the bottom
      of a page, set this to a sufficiently large number.  The default is
-     300.
+     200.
 
 ‘XREF_USE_FLOAT_LABEL’
      If set, for the float name in cross-references, use the float label
@@ -1619,9 +1915,9 @@ indicates repeated text.
      Represent a sequence of clicks in a GUI.  *Note Click Sequences::.
 
 ‘@clickstyle @CMD’
-     Execute @CMD for each ‘@click’; the default is ‘@arrow’.  The usual
-     following empty braces on @CMD are omitted.  *Note Click
-     Sequences::.
+     This command is deprecated, do not use it.  Execute @CMD for each
+     ‘@click’; the default is ‘@arrow’.  The usual following empty
+     braces on @CMD are omitted.  *Note Click Sequences::.
 
 ‘@code{SAMPLE-CODE}’
      Indicate an expression, a syntactically complete token of a
@@ -1852,6 +2148,10 @@ indicates repeated text.
 
 ‘@documentencoding ENC’
      Declare the input encoding to be ENC.  *Note @documentencoding::.
+
+‘@documentinfo’
+     Start the document metadata block.  Pair with ‘@end documentinfo’.
+     *Note Document Metadata::.
 
 ‘@documentlanguage CC’
      Declare the document language as the two-character ISO-639
@@ -2215,6 +2515,10 @@ indicates repeated text.
      Define a new Texinfo command ‘@MACRONAME{PARAMS}’.  Pair with ‘@end
      macro’.  *Note Defining Macros::.
 
+‘@maketitle’
+     Generate a title page and possibly also the following page.  *Note
+     Document Metadata::.
+
 ‘@majorheading TITLE’
      Print an unnumbered chapter-like heading, but omit from the table
      of contents.  This generates more vertical whitespace before the
@@ -2239,6 +2543,9 @@ indicates repeated text.
      ‘@headitem’, and separate columns with ‘@tab’.  Pair with ‘@end
      multitable’.  *Note Multitable Column Widths::.
 
+‘@namedanchor{ANCHOR-NAME, XREF-NAME}’
+     Define a target for a cross-reference.  *Note @anchor::.
+
 ‘@need N’
      Start a new page in a printed manual if fewer than N mils
      (thousandths of an inch) remain on the current page.  *Note
@@ -2253,8 +2560,8 @@ indicates repeated text.
      Descriptions::.
 
 ‘@nodedescriptionblock’
-     Used to start a longer node description.  Pair with ‘@end
-     nodedescriptionblock’.  *Note Node Descriptions::.
+     Pair with ‘@end nodedescriptionblock’.  Used to start a longer node
+     description.  *Note Node Descriptions::.
 
 ‘@noindent’
      Prevent text from being indented as if it were a new paragraph.
@@ -2311,6 +2618,10 @@ indicates repeated text.
 ‘@pindex ENTRY’
      Add ENTRY to the index of programs.  *Note Defining the Entries of
      an Index: Index Entries.
+
+‘@publication’
+     Start information about the publication of the document.  Pair with
+     ‘@end publication’.  *Note Document Metadata::.
 
 ‘@point{}’
      Indicate the position of point in a buffer to the reader with a
@@ -2433,7 +2744,7 @@ indicates repeated text.
      Generating a Table of Contents: Contents.
 
 ‘@shorttitlepage TITLE’
-     Generate a minimal title page.  *Note @titlepage::.
+     Generate a minimal title page.  *Note Titlepage & Copyright Page::.
 
 ‘@slanted{TEXT}’
      Set TEXT in a slanted font if possible.  *Note Fonts::.
@@ -2563,6 +2874,7 @@ indicates repeated text.
 ‘@thissection’
 ‘@thissectionname’
 ‘@thissectionnum’
+‘@thispart’
 ‘@thisfile’
 ‘@thispage’
 ‘@thistitle’
@@ -2571,8 +2883,9 @@ indicates repeated text.
      1: Title'), the current chapter name only, the current chapter
      number only, the number and name of the current section, the
      current section name only, the current section number only, the
-     file name, the current page number, and the title of the document.
-     *Note How to Make Your Own Headings: Custom Headings.
+     current part name, the file name, the current page number, and the
+     title of the document.  *Note How to Make Your Own Headings: Custom
+     Headings.
 
 ‘@TH{}’
 ‘@th{}’
@@ -2716,6 +3029,11 @@ indicates repeated text.
      references, including in node headers in HTML. *Note Three
      Arguments::.
 
+‘@xrefname XREF-NAME’
+     Use immediately after a ‘@node’ line to provide text for linking to
+     that node when ‘xrefautomaticsectiontitle’ is on, without printing
+     a heading.  *Note Unstructured Nodes::.
+
 
 File: texinfo.info,  Node: Command Contexts,  Next: Obsolete @-Commands,  Prev: Command List,  Up: @-Command Details
 
@@ -2790,57 +3108,39 @@ File: texinfo.info,  Node: Tips,  Next: Sample Texinfo Files,  Prev: @-Command D
 Appendix B Tips and Hints
 *************************
 
-Here are some tips for writing Texinfo documentation:
+Writers of GNU manuals should consult *note (standards)GNU Manuals::.
+Here are some other tips for writing Texinfo documentation:
 
    • Write in the present tense, not in the past or the future.
 
    • Write actively!  For example, write "We recommend that ..." rather
      than "It is recommended that ...".
 
-   • Use 70 or 72 as your fill column.  Longer lines are hard to read.
-
-   • Include a copyright notice and copying permissions.
-
    • Design your manual so that it can be read sequentially, as far as
      possible.  People tire of flipping back and forth to find
      information that should be presented to them as they need it.
 
+   • Use 70 or 72 as your fill column.  Longer lines are hard to read.
+
+   • Include a copyright notice and copying permissions.
+
 Index, Index, Index!
 ....................
 
-Write many index entries, in different ways.  Readers like indices; they
-are helpful and convenient.
-
-   Although it is easiest to write index entries as you write the body
-of the text, some people prefer to write entries afterwards.  In either
-case, write an entry before the paragraph to which it applies.  This
-way, an index entry points to the first page of a paragraph that is
-split across pages.
-
-   Here are more index-related hints we have found valuable:
-
-   • Write each index entry differently, so each entry refers to a
-     different place in the document.
+   • Write many index entries, in different ways.  You can write index
+     entries as you write the body of the text, or write them
+     afterwards.
 
    • Write index entries only where a topic is discussed significantly.
      For example, it is not useful to index "debugging information" in a
      chapter on reporting bugs.  Someone who wants to know about
      debugging information will certainly not find it in that chapter.
 
-   • Consistently capitalize the first word of every concept index
-     entry, or else consistently use lowercase.  Terse entries often
-     call for lowercase; longer entries for capitalization.  Whichever
-     case convention you use, please use one or the other consistently!
-     Mixing the two styles looks bad.
-
-   • Always capitalize or use uppercase for those words in an index for
-     which this is proper, such as names of countries or acronyms.
-     Always use the appropriate case for case-sensitive names, such as
-     those in C or Lisp.
-
    • Write the indexing commands that refer to a whole section
-     immediately after the section command, and write the indexing
-     commands that refer to a paragraph before that paragraph.
+     immediately after the section command.  Write the indexing commands
+     that refer to a paragraph before that paragraph; this way, an index
+     entry points to the first page of a paragraph that is split across
+     pages.
 
      In the example that follows, a blank line comes after the index
      entry for "Leaping":
@@ -2858,6 +3158,84 @@ split across pages.
      (Note that the example shows entries for the same concept that are
      written in different ways--‘Lazy dog’, and ‘Dog, lazy’--so readers
      can look up the concept in different ways.)
+
+   • Consistently capitalize the first word of every concept index
+     entry, or else consistently use lowercase.  Terse entries often
+     call for lowercase; longer entries for capitalization.  Whichever
+     case convention you use, please use one or the other consistently!
+     Mixing the two styles looks bad.
+
+   • Always capitalize or use uppercase for those words in an index for
+     which this is proper, such as names of countries or acronyms.
+     Always use the appropriate case for case-sensitive names, such as
+     those in C or Lisp.
+
+Complete Phrases
+................
+
+Complete phrases are easier to read than ...
+
+   • Write entries in an itemized list as complete sentences; or at
+     least, as complete phrases.  Incomplete expressions ... awkward ...
+     like this.
+
+   • Write the prefatory sentence or phrase for a multi-item list or
+     table as a complete expression.  Do not write "You can set:";
+     instead, write "You can set these variables:".  The former
+     expression sounds cut off.
+
+Introducing New Terms
+.....................
+
+   • Introduce new terms so that a reader who does not know them can
+     understand them from context; or write a definition for the term.
+
+     For example, in the following, the terms "check in", "register" and
+     "delta" are all appearing for the first time; the example sentence
+     should be rewritten so they are understandable.
+
+          The major function assists you in checking in a file to your
+          version control system and registering successive sets of
+          changes to it as deltas.
+
+   • Use the ‘@dfn’ command around a word being introduced, to indicate
+     that the reader should not expect to know the meaning already, and
+     should expect to learn the meaning from this passage.
+
+Bad Examples
+............
+
+Here are a few examples of bad writing to avoid:
+
+     When you are done editing the file, you must perform a @dfn{check
+     in}.
+
+In this example, say, " ... you must @dfn{check in} the new version."
+That flows better.
+
+     SCCS, RCS and other version-control systems all perform similar
+     functions in broadly similar ways (it is this resemblance which
+     makes a unified control mode like this possible).
+
+In this example, say, "... makes a unified interface such as VC mode
+possible."
+
+Periods Outside of Quotes
+.........................
+
+Place periods and other punctuation marks _outside_ of quotations,
+unless the punctuation is part of the quotation.  This practice goes
+against some publishing conventions in the United States, but enables
+the reader to distinguish between the contents of the quotation and the
+whole passage.
+
+   For example, you should write the following sentence with the period
+outside the end quotation marks:
+
+     Evidently, ‘au’ is an abbreviation for ``author''.
+
+since ‘au’ does _not_ serve as an abbreviation for ‘author.’ (with a
+period following the word).
 
 Blank Lines
 ...........
@@ -2890,57 +3268,6 @@ Blank Lines
      Insert blank lines before and after ‘@itemize’ ... ‘@end itemize’
      and ‘@enumerate’ ... ‘@end enumerate’ in the same way.
 
-Complete Phrases
-................
-
-Complete phrases are easier to read than ...
-
-   • Write entries in an itemized list as complete sentences; or at
-     least, as complete phrases.  Incomplete expressions ... awkward ...
-     like this.
-
-   • Write the prefatory sentence or phrase for a multi-item list or
-     table as a complete expression.  Do not write "You can set:";
-     instead, write "You can set these variables:".  The former
-     expression sounds cut off.
-
-Editions, Dates and Versions
-............................
-
-Include edition numbers, version numbers, and dates in the ‘@copying’
-text (for people reading the Texinfo file, and for the legal copyright
-in the output files).  Then use ‘@insertcopying’ in the ‘@titlepage’
-section for people reading the printed output (*note Short Sample::).
-
-   It is easiest to handle such version information using ‘@set’ and
-‘@value’.  *Note @value Example::, and *note GNU Sample Texts::.
-
-Definition Commands
-...................
-
-Definition commands are ‘@deffn’, ‘@defun’, ‘@defmac’, and the like, and
-enable you to write descriptions in a uniform format.
-
-   • Write just one definition command for each entity you define with a
-     definition command.  The automatic indexing feature creates an
-     index entry that leads the reader to the definition.
-
-   • Use ‘@table’ ... ‘@end table’ in an appendix that contains a
-     summary of functions, not ‘@deffn’ or other definition commands.
-
-Capitalization
-..............
-
-   • Capitalize "Texinfo"; it is a name.  Do not write the ‘x’ or ‘i’ in
-     uppercase.
-
-   • Capitalize "Info"; it is a name.
-
-   • Write TeX using the ‘@TeX{}’ command.  Note the uppercase ‘T’ and
-     ‘X’.  This command causes the formatters to typeset the name
-     according to the wishes of Donald Knuth, who wrote TeX.  (Likewise
-     ‘@LaTeX{}’ for LaTeX.)
-
 Spaces
 ......
 
@@ -2971,8 +3298,8 @@ In this case, the text should be formatted with ‘@table’, ‘@item’, and
 
           The main function is @code{vc-next-action}, ...
 
-   • Avoid putting letters such as ‘s’ immediately after an ‘@code’.
-     Such letters look bad.
+   • Avoid putting letters such as ‘s’ immediately after a ‘@code’
+     command.  Such letters look bad.
 
    • Use ‘@var’ around meta-variables.  Do not write angle brackets
      around them.
@@ -2980,41 +3307,6 @@ In this case, the text should be formatted with ‘@table’, ‘@item’, and
    • Use three hyphens in a row, ‘---’, to indicate a long dash.  The
      Info formatter reduces three hyphens to two; a long dash is typeset
      in other output formats.
-
-Periods Outside of Quotes
-.........................
-
-Place periods and other punctuation marks _outside_ of quotations,
-unless the punctuation is part of the quotation.  This practice goes
-against some publishing conventions in the United States, but enables
-the reader to distinguish between the contents of the quotation and the
-whole passage.
-
-   For example, you should write the following sentence with the period
-outside the end quotation marks:
-
-     Evidently, ‘au’ is an abbreviation for ``author''.
-
-since ‘au’ does _not_ serve as an abbreviation for ‘author.’ (with a
-period following the word).
-
-Introducing New Terms
-.....................
-
-   • Introduce new terms so that a reader who does not know them can
-     understand them from context; or write a definition for the term.
-
-     For example, in the following, the terms "check in", "register" and
-     "delta" are all appearing for the first time; the example sentence
-     should be rewritten so they are understandable.
-
-          The major function assists you in checking in a file to your
-          version control system and registering successive sets of
-          changes to it as deltas.
-
-   • Use the ‘@dfn’ command around a word being introduced, to indicate
-     that the reader should not expect to know the meaning already, and
-     should expect to learn the meaning from this passage.
 
 Program Invocation Nodes
 ........................
@@ -3028,8 +3320,8 @@ sections are all different, they are difficult for users to find.
 beginning with the word 'Invoking', as in 'Invoking Emacs'; this way,
 users can find the section easily.
 
-ANSI C Syntax
-.............
+C functions
+...........
 
 When you use ‘@example’ to describe a C function's calling conventions,
 use the ANSI C syntax, like this:
@@ -3038,13 +3330,6 @@ use the ANSI C syntax, like this:
 
 And in the subsequent discussion, refer to the argument values by
 writing the same argument names, again highlighted with ‘@var’.
-
-   Avoid the obsolete style that looks like this:
-
-     #include <dld.h>
-
-     dld_init (path)
-       char *path;
 
    Also, it is best to avoid writing ‘#include’ above the declaration
 just to indicate that the function is declared in a header file.  The
@@ -3069,35 +3354,21 @@ nodes (or sections) in the document, sorted by size (either lines or
 words), to find candidates for splitting.  It's in the ‘util/’
 subdirectory of the Texinfo sources.
 
-Bad Examples
-............
+Capitalization
+..............
 
-Here are several examples of bad writing to avoid:
+   • Capitalize "Texinfo"; it is a name.  Do not write the ‘x’ or ‘i’ in
+     uppercase.
 
-   In this example, say, " ... you must ‘@dfn’{check in} the new
-version."  That flows better.
+   • Capitalize "Info"; it is a name.
 
-     When you are done editing the file, you must perform a ‘@dfn’{check
-     in}.
-
-   In the following example, say, "... makes a unified interface such as
-VC mode possible."
-
-     SCCS, RCS and other version-control systems all perform similar
-     functions in broadly similar ways (it is this resemblance which
-     makes a unified control mode like this possible).
-
-   And in this example, you should specify what 'it' refers to:
-
-     If you are working with other people, it assists in coordinating
-     everyone's changes so they do not step on each other.
+   • Write TeX using the ‘@TeX{}’ command.  Note the uppercase ‘T’ and
+     ‘X’.  This command causes the formatters to typeset the name
+     according to the wishes of Donald Knuth, who wrote TeX.  (Likewise
+     ‘@LaTeX{}’ for LaTeX.)
 
 And Finally ...
 ...............
-
-   • Pronounce TeX as if the ‘X’ were a Greek 'chi', as the last sound
-     in the name 'Bach'.  But pronounce Texinfo as in 'speck':
-     "teckinfo".
 
    • Write notes for yourself at the very end of a Texinfo file after
      the ‘@bye’.  None of the processors process text after the ‘@bye’;
@@ -3183,7 +3454,7 @@ benefit from them.
 This manual is for GNU Sample (version @value{VERSION}, @value{UPDATED}),
 which is an example in the Texinfo documentation.
 
-Copyright @copyright{} 2016 Free Software Foundation, Inc.
+Copyright @copyright{} 2026 Free Software Foundation, Inc.
 
 @quotation
 Permission is granted to copy, distribute and/or modify this document
@@ -3200,14 +3471,12 @@ Texts.  A copy of the license is included in the section entitled
 * sample: (sample)Invoking sample.
 @end direntry
 
-@titlepage
+@documentinfo
 @title GNU Sample
 @subtitle for version @value{VERSION}, @value{UPDATED}
 @author A.U. Thor (@email{bug-sample@@gnu.org})
-@page
-@vskip 0pt plus 1filll
-@insertcopying
-@end titlepage
+@end documentinfo
+@maketitle
 
 @contents
 
@@ -3215,12 +3484,6 @@ Texts.  A copy of the license is included in the section entitled
 @top GNU Sample
 
 This manual is for GNU Sample (version @value{VERSION}, @value{UPDATED}).
-
-@menu
-* Invoking sample::
-* GNU Free Documentation License::
-* Index::
-@end menu
 
 @node Invoking sample
 @chapter Invoking sample
@@ -3265,7 +3528,7 @@ document, see the previous sections.
 @copying
 This document is a sample for allowing verbatim copying only.
 
-Copyright @copyright{} 2016 Free Software Foundation, Inc.
+Copyright @copyright{} 2026 Free Software Foundation, Inc.
 
 @quotation
 Permission is granted to make and distribute verbatim copies
@@ -3293,7 +3556,7 @@ all-permissive license.
 just the license text itself.  For a complete sample document, see the
 previous sections.
 
-     Copyright @copyright{} 2016 Free Software Foundation, Inc.
+     Copyright @copyright{} 2026 Free Software Foundation, Inc.
 
      Copying and distribution of this file, with or without modification,
      are permitted in any medium without royalty provided the copyright
@@ -5016,7 +5279,7 @@ you can explicit control them with the ‘@headings’ command.  *Note
 
    At the beginning of a manual or book, pages are not numbered--for
 example, the title and copyright pages of a book are not numbered.  By
-convention, table of contents and frontmatter pages are numbered with
+convention, table of contents and front matter pages are numbered with
 roman numerals and not in sequence with the rest of the document.
 
    The ‘@setchapternewpage’ has no effect in output formats that do not
@@ -5052,7 +5315,7 @@ bottoms of pages; you cannot create multiline headings or footings.
 Each header or footer line is divided into three parts: a left part, a
 middle part, and a right part.  Any part, or a whole line, may be left
 blank.  Text for the left part of a header or footer line is set
-flushleft; text for the middle part is centered; and, text for the right
+flushleft; text for the middle part is centered; and text for the right
 part is set flushright.
 
 * Menu:
@@ -5218,15 +5481,19 @@ commands in the left, center, or right portions of headers and footers.
 ‘@thispage’
      Expands to the current page number.
 
+‘@thissection’
+     Expands to the number and name of the current section, in the
+     format 'Section 1.1: Title'.
+
 ‘@thissectionname’
      Expands to the name of the current section.
 
 ‘@thissectionnum’
-     Expands to the number of the current section.
+     Expands to the number of the current section, in the format '1.1'.
 
-‘@thissection’
-     Expands to the number and name of the current section, in the
-     format 'Section 1: Title'.
+‘@thischapter’
+     Expands to the number and name of the current chapter, in the
+     format 'Chapter 1: Title'.
 
 ‘@thischaptername’
      Expands to the name of the current chapter.
@@ -5235,9 +5502,9 @@ commands in the left, center, or right portions of headers and footers.
      Expands to the number of the current chapter, or letter of the
      current appendix.
 
-‘@thischapter’
-     Expands to the number and name of the current chapter, in the
-     format 'Chapter 1: Title'.
+‘@thispart’
+     Expands to the name of the current part, as specified by the last
+     ‘@part’ command.
 
 ‘@thistitle’
      Expands to the name of the document, as specified by the
@@ -5839,6 +6106,8 @@ the Info file (*note Images::):
 
          <image> =
      ^@^H[image src="<image file>"
+                 (dpi=<dpi>)?
+                 (depth=<depth>)?
                  (text="<txt file contents>")?
                  (alt="<alt text>")?
      ^@^H]
@@ -5861,6 +6130,32 @@ representation of the image, for possible use on a text-only display.
 
    The format does not prescribe the choice between displaying the
 <image file>, the <alt text> or the <txt file contents>.
+
+   The dpi and depth options are only output for the experimental
+‘INFO_MATH_IMAGES’ variable of ‘texi2any’ (*note Info and Plaintext
+Customization Variables::).
+
+   dpi gives the dots-per-inch (“DPI”) of the image.  Info-viewing
+programs could use this to scale the image so it is an appropriate size
+for surrounding text.  Here is a possible formula for the height of an
+image in pixels:
+
+h_{display} = (h_{file} / dpi) * (72.27/10) * f
+
+Here, h_{display} is the height in pixels to display the image at,
+h_{file} is the height in pixels of the unscaled image, dpi is the DPI
+from the Info file, and f is the font size in pizels of the currently
+used font.
+
+   The 72.27 in this formula is the number of points in an inch (as used
+by TeX).  The 10 is the default 10 point font size of TeX, in other
+words, the size of 1 em.  The quotient (72.27/10) gives the number of
+ems per inch and converts from the height of the image in inches to the
+height of the image in ems.
+
+   depth gives the below-baseline depth of the image, in image pixels
+(before scaling).  Viewing programs should use it for shifting the image
+downwards to align it properly with surrounding text.
 
 
 File: texinfo.info,  Node: Info Format Printindex,  Next: Info Format Cross Reference,  Prev: Info Format Image,  Up: Info Format Specification
@@ -6580,9 +6875,9 @@ without their preceding ‘@’.
 * command:                               @command.            (line   6)
 * comment:                               Comments.            (line   6)
 * complete_tree_nodes_menus:             Global Customization Variables.
-                                                              (line 243)
+                                                              (line 260)
 * complete_tree_nodes_missing_menu:      Global Customization Variables.
-                                                              (line 247)
+                                                              (line 264)
 * contents:                              Contents.            (line   6)
 * copying:                               @copying.            (line   6)
 * copyright:                             @copyright.          (line   6)
@@ -6602,7 +6897,7 @@ without their preceding ‘@’.
 * defivarx:                              @deffnx.             (line  22)
 * defline:                               Generic Definition Commands.
                                                               (line   9)
-* defmac:                                Functions Commands.  (line  47)
+* defmac:                                Functions Commands.  (line  43)
 * defmacx:                               @deffnx.             (line  22)
 * defmethod:                             Object-Oriented Methods.
                                                               (line  54)
@@ -6612,7 +6907,7 @@ without their preceding ‘@’.
 * defopt:                                Variables Commands.  (line  43)
 * defoptx:                               @deffnx.             (line  22)
 * defopx:                                @deffnx.             (line  22)
-* defspec:                               Functions Commands.  (line  52)
+* defspec:                               Functions Commands.  (line  48)
 * defspecx:                              @deffnx.             (line  22)
 * deftp:                                 Data Types.          (line   8)
 * deftpx:                                @deffnx.             (line  22)
@@ -6620,9 +6915,9 @@ without their preceding ‘@’.
                                                               (line  26)
 * deftypecvx:                            @deffnx.             (line  22)
 * deftypefn:                             Typed Functions.     (line  11)
-* deftypefnnewline:                      Typed Functions.     (line  93)
+* deftypefnnewline:                      Typed Functions.     (line  91)
 * deftypefnx:                            @deffnx.             (line  22)
-* deftypefun:                            Typed Functions.     (line  87)
+* deftypefun:                            Typed Functions.     (line  85)
 * deftypefunx:                           @deffnx.             (line  22)
 * deftypeivar:                           Object-Oriented Variables.
                                                               (line  59)
@@ -6639,7 +6934,7 @@ without their preceding ‘@’.
 * deftypevarx:                           @deffnx.             (line  22)
 * deftypevr:                             Typed Variables.     (line  12)
 * deftypevrx:                            @deffnx.             (line  22)
-* defun:                                 Functions Commands.  (line  42)
+* defun:                                 Functions Commands.  (line  38)
 * defunx:                                @deffnx.             (line  22)
 * defvar:                                Variables Commands.  (line  31)
 * defvarx:                               @deffnx.             (line  22)
@@ -6654,13 +6949,14 @@ without their preceding ‘@’.
 * direntry:                              Installing Dir Entries.
                                                               (line  11)
 * display:                               @display.            (line   6)
-* displaymath:                           Inserting Math.      (line  33)
+* displaymath:                           Inserting Math.      (line  36)
 * dmn:                                   @dmn.                (line   6)
 * docbook:                               Raw Formatter Commands.
                                                               (line  41)
 * documentdescription:                   @documentdescription.
                                                               (line   6)
 * documentencoding:                      @documentencoding.   (line   6)
+* documentinfo:                          Document Metadata.   (line   6)
 * documentlanguage:                      @documentlanguage.   (line   6)
 * dotaccent:                             Inserting Accents.   (line  28)
 * dotless:                               Inserting Accents.   (line  50)
@@ -6679,13 +6975,13 @@ without their preceding ‘@’.
 * errormsg, and line numbers in TeX:     #line and TeX.       (line  23)
 * euro:                                  @euro.               (line   6)
 * evenfooting:                           Custom Headings.     (line  47)
-* evenfootingmarks:                      Custom Headings.     (line 124)
+* evenfootingmarks:                      Custom Headings.     (line 128)
 * evenheading:                           Custom Headings.     (line  47)
-* evenheadingmarks:                      Custom Headings.     (line 124)
+* evenheadingmarks:                      Custom Headings.     (line 128)
 * everyfooting:                          Custom Headings.     (line  40)
-* everyfootingmarks:                     Custom Headings.     (line 116)
+* everyfootingmarks:                     Custom Headings.     (line 120)
 * everyheading:                          Custom Headings.     (line  40)
-* everyheadingmarks:                     Custom Headings.     (line 116)
+* everyheadingmarks:                     Custom Headings.     (line 120)
 * example:                               @example.            (line   6)
 * exampleindent:                         @exampleindent.      (line   6)
 * exclamdown:                            Inserting Accents.   (line  50)
@@ -6693,7 +6989,7 @@ without their preceding ‘@’.
 * expansion:                             @expansion.          (line   6)
 * file:                                  @file.               (line   6)
 * fill_gaps_in_sectioning:               Global Customization Variables.
-                                                              (line 251)
+                                                              (line 268)
 * finalout:                              Overfull hboxes.     (line  46)
 * findex:                                Predefined Indices.  (line  12)
 * firstparagraphindent:                  @firstparagraphindent.
@@ -6789,8 +7085,6 @@ without their preceding ‘@’.
 * include:                               Using Include Files. (line   6)
 * indent:                                @indent.             (line   6)
 * indentedblock:                         @indentedblock.      (line   6)
-* index:                                 No Space After Definition Name.
-                                                              (line  18)
 * indicateurl:                           @indicateurl.        (line   6)
 * inforef:                               @inforef.            (line   6)
 * Info-validate:                         Running Info-validate.
@@ -6804,7 +7098,7 @@ without their preceding ‘@’.
 * inlineraw:                             Inline Conditionals. (line   6)
 * \input (raw TeX startup):              Minimum.             (line  29)
 * insert_nodes_for_sectioning_commands:  Global Customization Variables.
-                                                              (line 256)
+                                                              (line 273)
 * insertcopying:                         @insertcopying.      (line   6)
 * isearch-backward:                      @deffnx.             (line  19)
 * isearch-forward:                       @deffnx.             (line  18)
@@ -6832,6 +7126,8 @@ without their preceding ‘@’.
 * listoffloats:                          @listoffloats.       (line   6)
 * lowersections:                         Raise/lower sections.
                                                               (line   6)
+* m4_index:                              No Space After Definition Name.
+                                                              (line  18)
 * macro:                                 Defining Macros.     (line   6)
 * \mag (raw TeX magnification):          Magnification.       (line   6)
 * majorheading:                          @majorheading @chapheading.
@@ -6840,14 +7136,16 @@ without their preceding ‘@’.
 * makeinfo-kill-job:                     texi2any in Emacs.   (line  40)
 * makeinfo-recenter-output-buffer:       texi2any in Emacs.   (line  45)
 * makeinfo-region:                       texi2any in Emacs.   (line  17)
+* maketitle:                             Document Metadata.   (line  34)
 * math:                                  Inserting Math.      (line   6)
-* \mathopsup:                            Inserting Math.      (line  61)
+* \mathopsup:                            Inserting Math.      (line  64)
 * menu:                                  Menus.               (line   6)
 * microtype:                             Microtypography.     (line  13)
 * minus:                                 @minus.              (line   6)
 * move_index_entries_after_items:        Global Customization Variables.
-                                                              (line 260)
+                                                              (line 277)
 * multitable:                            Multi-column Tables. (line   6)
+* namedanchor:                           @anchor.             (line  46)
 * need:                                  @need.               (line   6)
 * <newline>:                             Multiple Spaces.     (line   6)
 * next-error:                            texi2any in Emacs.   (line  31)
@@ -6863,9 +7161,9 @@ without their preceding ‘@’.
 * occur-mode-goto-occurrence:            Showing the Structure.
                                                               (line  19)
 * oddfooting:                            Custom Headings.     (line  47)
-* oddfootingmarks:                       Custom Headings.     (line 124)
+* oddfootingmarks:                       Custom Headings.     (line 128)
 * oddheading:                            Custom Headings.     (line  47)
-* oddheadingmarks:                       Custom Headings.     (line 124)
+* oddheadingmarks:                       Custom Headings.     (line 128)
 * oe:                                    Inserting Accents.   (line  50)
 * OE:                                    Inserting Accents.   (line  50)
 * ogonek:                                Inserting Accents.   (line  28)
@@ -6873,7 +7171,7 @@ without their preceding ‘@’.
 * ordf:                                  Inserting Accents.   (line  50)
 * ordm:                                  Inserting Accents.   (line  50)
 * page:                                  @page.               (line   6)
-* page, within @titlepage:               @titlepage.          (line  15)
+* page, within @titlepage:               @titlepage.          (line  39)
 * pagesizes:                             @pagesizes.          (line   6)
 * paragraphindent:                       @paragraphindent.    (line   6)
 * part:                                  @part.               (line   6)
@@ -6885,8 +7183,9 @@ without their preceding ‘@’.
 * print:                                 @print.              (line   6)
 * printindex:                            Printing Indices & Menus.
                                                               (line   6)
-* process:                               Typed Functions.     (line  82)
-* push:                                  Typed Functions.     (line  63)
+* process:                               Typed Functions.     (line  80)
+* publication:                           Document Metadata.   (line  27)
+* push:                                  Typed Functions.     (line  61)
 * pxref:                                 @pxref.              (line   6)
 * questiondown:                          Inserting Accents.   (line  50)
 * quotation:                             @quotation.          (line   6)
@@ -6911,10 +7210,10 @@ without their preceding ‘@’.
 * ref:                                   @ref.                (line   6)
 * @refill:                               Obsolete @-Commands. (line   9)
 * regenerate_master_menu:                Global Customization Variables.
-                                                              (line 266)
+                                                              (line 283)
 * registeredsymbol:                      @registeredsymbol.   (line   6)
 * relate_index_entries_to_table_entries: Global Customization Variables.
-                                                              (line 271)
+                                                              (line 288)
 * result:                                @result.             (line   6)
 * ringaccent:                            Inserting Accents.   (line  28)
 * rmacro:                                Defining Macros.     (line  44)
@@ -6933,7 +7232,8 @@ without their preceding ‘@’.
 * shortcaption:                          @caption @shortcaption.
                                                               (line   6)
 * shortcontents:                         Contents.            (line   6)
-* shorttitlepage:                        @titlepage.          (line  42)
+* shorttitlepage:                        Titlepage & Copyright Page.
+                                                              (line  27)
 * slanted:                               Fonts.               (line  41)
 * smallbook:                             @smallbook.          (line   6)
 * smalldisplay:                          small.               (line   6)
@@ -7010,15 +7310,16 @@ without their preceding ‘@’.
 * textdegree:                            @textdegree.         (line   6)
 * th:                                    Inserting Accents.   (line  50)
 * TH:                                    Inserting Accents.   (line  50)
-* thischapter:                           Custom Headings.     (line  81)
-* thischaptername:                       Custom Headings.     (line  74)
-* thischapternum:                        Custom Headings.     (line  77)
-* thisfile:                              Custom Headings.     (line  89)
+* thischapter:                           Custom Headings.     (line  74)
+* thischaptername:                       Custom Headings.     (line  78)
+* thischapternum:                        Custom Headings.     (line  81)
+* thisfile:                              Custom Headings.     (line  93)
 * thispage:                              Custom Headings.     (line  61)
-* thissection:                           Custom Headings.     (line  70)
-* thissectionname:                       Custom Headings.     (line  64)
-* thissectionnum:                        Custom Headings.     (line  67)
-* thistitle:                             Custom Headings.     (line  85)
+* thispart:                              Custom Headings.     (line  85)
+* thissection:                           Custom Headings.     (line  64)
+* thissectionname:                       Custom Headings.     (line  68)
+* thissectionnum:                        Custom Headings.     (line  71)
+* thistitle:                             Custom Headings.     (line  89)
 * tie:                                   @tie.                (line   6)
 * tieaccent:                             Inserting Accents.   (line  28)
 * tindex:                                Predefined Indices.  (line  19)
@@ -7027,7 +7328,7 @@ without their preceding ‘@’.
 * titlefont:                             @titlefont @center @sp.
                                                               (line   6)
 * titlepage:                             @titlepage.          (line   6)
-* today:                                 Custom Headings.     (line  98)
+* today:                                 Custom Headings.     (line 102)
 * top:                                   @top Command.        (line   6)
 * tpindex:                               Predefined Indices.  (line  19)
 * u:                                     Inserting Accents.   (line  28)
@@ -7059,11 +7360,12 @@ without their preceding ‘@’.
 * verbatiminclude:                       @verbatiminclude.    (line   6)
 * vindex:                                Predefined Indices.  (line  22)
 * vrindex:                               Predefined Indices.  (line  22)
-* vskip TeX vertical skip:               Copyright.           (line  12)
+* vskip TeX vertical skip:               @titlepage.          (line  46)
 * vtable:                                @ftable @vtable.     (line   6)
 * w:                                     @w.                  (line   6)
 * xml:                                   Raw Formatter Commands.
                                                               (line  41)
 * xref:                                  @xref.               (line   6)
 * xrefautomaticsectiontitle:             Three Arguments.     (line  55)
+* xrefname:                              Unstructured Nodes.  (line  31)
 

@@ -10,6 +10,12 @@ use utf8;
 # To check if there is no erroneous autovivification
 #no autovivification qw(fetch delete exists store strict);
 
+use Texinfo::TreeElement;
+
+use Texinfo::Common;
+use Texinfo::Convert::Texinfo;
+use Texinfo::Convert::HTML;
+
 texinfo_set_from_init_file('MATHJAX_CONFIGURATION',
 "options: { enableMenu: false },
 loader: {
@@ -59,14 +65,15 @@ texinfo_register_no_arg_command_formatting('-', undef, '&shy;');
 texinfo_register_no_arg_command_formatting('error', undef, undef, undef,
                                            'error--&gt;');
 
-texinfo_register_no_arg_command_formatting('equiv', undef, undef, undef,
-                                         undef, 'is the @strong{same} as');
+texinfo_register_no_arg_command_texinfo('equiv', 'is the @strong{same} as');
 
 $translations{'fr'}->{'is the @strong{same} as'}
     = {'' => 'est la @strong{m@^eme} que',};
 
-texinfo_register_style_command_formatting('sansserif', 'code', 0, 'normal');
-texinfo_register_style_command_formatting('sansserif', 'code', 1, 'preformatted');
+texinfo_register_style_command_formatting('sansserif', 'code', 'normal');
+texinfo_register_style_command_formatting('sansserif', 'code', 'preformatted');
+texinfo_style_command_set_quoting('sansserif', 0, 'normal');
+texinfo_style_command_set_quoting('sansserif', 1, 'preformatted');
 texinfo_register_upper_case_command('sc', 0);
 texinfo_register_upper_case_command('var', 1);
 
@@ -78,10 +85,23 @@ texinfo_register_direction_string_info('Forward', 'text', undef,
 texinfo_register_special_unit_info('heading', 'contents',
                                    'The @emph{Table of Contents}');
 
+texinfo_register_command_formatting('setchapternewpage',
+     Texinfo::Convert::HTML::default_command_conversion(undef,
+                                                 'documentlanguage'));
+
+texinfo_register_global_direction ('Appendix');
+texinfo_register_direction_string_info ('Appendix', 'text', undef, 'Appendix');
+
+my $counter = 0;
+
 my $shown_styles;
 my $footnotestyle;
+my $footnotestyle_before_setting;
 sub my_function_set_some_css {
   my $converter = shift;
+
+  $counter = 0;
+
   my $all_included_rules = $converter->css_get_info('rules');
   my $all_default_selectors = $converter->css_get_info('styles');
   my $titlefont_style = $converter->css_get_selector_style('h1.titlefont');
@@ -90,9 +110,12 @@ sub my_function_set_some_css {
             $converter->css_get_selector_style('h1.shorttitlepage');
   $converter->css_set_selector_style('h1.titlefont', 'text-align:center');
 
-  my $footnotestyle_before_setting = $converter->get_conf('footnotestyle');
-  $footnotestyle_before_setting = 'UNDEF'
-     if (not defined($footnotestyle_before_setting));
+  # Need to set it only once, since it will be changed
+  if (!defined($footnotestyle_before_setting)) {
+    $footnotestyle_before_setting = $converter->get_conf('footnotestyle');
+    $footnotestyle_before_setting = 'UNDEF'
+      if (not defined($footnotestyle_before_setting));
+  }
   $converter->set_conf('footnotestyle', 'separate');
   $footnotestyle = $main_program_footnotestyle
                     .'|'.$footnotestyle_before_setting
@@ -103,8 +126,8 @@ sub my_function_set_some_css {
   # is called.
   #print STDERR "all_included_rules: ".join('|', @$all_included_rules)."\n";
 
-  $converter->define_shared_conversion_state ('quotation', 'color',
-                                              ['string', 'integer']);
+  $converter->define_shared_conversion_state('quotation', 'color',
+                                             ['string', 'integer']);
   $converter->set_shared_conversion_state('quotation', 'color',
                                           'special_black', 42);
 
@@ -112,6 +135,50 @@ sub my_function_set_some_css {
 }
 
 texinfo_register_handler('setup', \&my_function_set_some_css);
+
+my $buttons_done;
+sub _set_appendix_direction_node_name {
+  my ($self, $document, $stage) = @_;
+
+  my $sections_list = $document->sections_list();
+
+  if (!defined($sections_list) or !scalar(@{$sections_list})) {
+    return 0;
+  }
+
+  foreach my $section_relations (@{$sections_list}) {
+    my $section = $section_relations->{'element'};
+    if ($section->{'cmdname'} eq 'appendix') {
+      if (exists($section_relations->{'associated_node'})) {
+        my $node_relations = $section_relations->{'associated_node'};
+        my $node = $node_relations->{'element'};
+        my $label_element = Texinfo::Common::get_label_element($node);
+        if (defined($label_element)) {
+          my $node_name = Texinfo::Convert::Texinfo::convert_to_texinfo(
+                            Texinfo::TreeElement::new(
+                              {'contents' => $label_element->{'contents'}}));
+          $self->set_global_direction('Appendix', $node_name);
+        }
+      }
+      last;
+    }
+  }
+
+  if (!$buttons_done) {
+    my $section_header_buttons_list
+      = $self->get_conf('SECTION_BUTTONS');
+    my @modified_buttons = @$section_header_buttons_list;
+    push @modified_buttons, 'Appendix';
+    $self->set_conf('SECTION_BUTTONS', \@modified_buttons);
+
+    $buttons_done = 1;
+  }
+
+  return 0;
+}
+
+texinfo_register_handler('setup',
+                       \&_set_appendix_direction_node_name);
 
 sub my_format_separate_anchor($$;$)
 {
@@ -124,6 +191,46 @@ sub my_format_separate_anchor($$;$)
 
 texinfo_register_formatting_function('format_separate_anchor',
                                      \&my_format_separate_anchor);
+
+sub my_slanted_formatting_function {
+  my $converter = shift;
+  my $cmdname = shift;
+  my $command = shift;
+  my $args = shift;
+
+  my $text;
+  if (defined($args) and defined($args->[0])) {
+    $text = $args->[0]->{'normal'};
+  } else {
+    # happens with bogus @-commands without argument, like @strong something
+    return '';
+  }
+
+  # @-command argument
+  my $element = $command->{'contents'}->[0];
+
+  # conversion in string context
+  my $result_string = $converter->convert_tree_new_formatting_context(
+                                      $element, 'in string',
+                                    $Texinfo::Convert::HTML::CTXF_string);
+  my $multi_flag = 0;
+  $multi_flag |= $Texinfo::Convert::HTML::CTXF_string;
+  $multi_flag |= $Texinfo::Convert::HTML::CTXF_code;
+  # conversion in code and string context
+  my $result_code_string
+   = $converter->convert_tree_new_formatting_context(
+                   $element, 'in code string', $multi_flag);
+
+  if ($converter->in_string()) {
+    return $result_string;
+  }
+  return "<i title=\"$result_string\">$text</i>\n"
+          . "<i title=\"$result_code_string\">again $text</i>\n";
+
+  # note that the result is already in code style because of the paragraph
+  # formatting customization
+}
+texinfo_register_command_formatting('slanted', \&my_slanted_formatting_function);
 
 sub my_email_formatting_function {
   my $converter = shift;
@@ -154,8 +261,10 @@ sub my_email_formatting_function {
 
   my $tree = $converter->cdt('Generated @emph{@today{}} using '
                    .'@uref{{homepage}, @emph{{program}}}.',
-           { 'homepage' => { 'text' => $converter->get_conf('PACKAGE_URL') },
-             'program' => { 'text' => $converter->get_conf('PROGRAM') }});
+           { 'homepage' => Texinfo::TreeElement::new(
+               { 'text' => $converter->get_conf('PACKAGE_URL') }),
+             'program' => Texinfo::TreeElement::new(
+               { 'text' => $converter->get_conf('PROGRAM') }) });
   my $translated1 = $converter->convert_tree($tree);
 
   my $explanation_result;
@@ -167,10 +276,10 @@ sub my_email_formatting_function {
   }
   my $translated2 = $converter->convert_tree($converter->cdt(
                                       '{explained_string} ({explanation})',
-                                {'explained_string' => {'type' => '_converted',
-                                                        'text' => $translated1},
-                                 'explanation' => {'type' => '_converted',
-                                               'text' => $explanation_result}}),
+     {'explained_string' => Texinfo::TreeElement::new({'type' => '_converted',
+                                                       'text' => $translated1}),
+      'explanation' => Texinfo::TreeElement::new({'type' => '_converted',
+                                            'text' => $explanation_result}) }),
                                   "convert explained $cmdname");
 
   $text .= " $translated2;";
@@ -238,10 +347,9 @@ sub my_tree_element_convert_paragraph_type($$$$)
   }
 
   my @contents = @{$element->{'contents'}};
-  push @contents, {'text' => ' <code>HTML</code> text ',
-                   'type' => '_converted'};
-  my $result = $converter->convert_tree({'type' => '_code',
-                                   'contents' => \@contents});
+  push @contents, Texinfo::TreeElement::new({'text' => ' HTML text '});
+  my $new_element = Texinfo::TreeElement::new({'contents' => \@contents});
+  my $result = $converter->convert_tree_in_code_context($new_element);
   return "<p>".$result."</p>";
 }
 
@@ -262,10 +370,9 @@ sub my_final_convert_paragraph_type($$$$)
   }
 
   my @contents = @{$element->{'contents'}};
-  push @contents, {'text' => ' <code>HTML</code> text ',
-                   'type' => '_converted'};
-  my $result = $converter->convert_tree({'type' => '_code',
-                                   'contents' => \@contents});
+  push @contents, Texinfo::TreeElement::new({'text' => ' HTML text '});
+  my $new_element = Texinfo::TreeElement::new({'contents' => \@contents});
+  my $result = $converter->convert_tree_in_code_context($new_element);
   return "<p>".$prepended.$result."</p>";
 }
 
@@ -298,7 +405,6 @@ sub my_test_documentation_convert_indented_command($$$$$)
 texinfo_register_command_formatting('indentedblock',
                 \&my_test_documentation_convert_indented_command);
 
-my $counter = 0;
 sub my_test_documentation_convert_index_entry_command_type($$$$)
 {
   my $converter = shift;
@@ -306,12 +412,12 @@ sub my_test_documentation_convert_index_entry_command_type($$$$)
   my $element = shift;
   my $content = shift;
 
-  if ($converter->in_multi_expanded()
+  if ($converter->multi_expanded_region()
       or $converter->in_string()) {
     return '';
   }
 
-  my $cmdname = $element->{'info'}->{'command_name'};
+  my $cmdname = $element->{'cmdname'};
 
   my $color_number = $converter->get_shared_conversion_state('quotation',
                                                        'color', 'purple1');
@@ -332,12 +438,6 @@ sub my_test_documentation_convert_index_entry_command_type($$$$)
     $result .= $anchor_with_counter;
     $result .= "\n" unless ($converter->in_preformatted_context());
 
-    #my $indices_information
-    #  = $converter->get_info('document')->indices_information();
-    #my ($index_entry, $index_info)
-    # = Texinfo::Common::lookup_index_entry($element->{'extra'}->{'index_entry'},
-    #                                       $indices_information);
-    #my $target_element = $index_entry->{'entry_element'};
     my $target_element = $element;
     my $target_text = $converter->command_text($target_element)
         . "<code>purple: $color_number, black: $color2_number</code>";
@@ -365,7 +465,7 @@ sub my_test_documentation_convert_index_entry_command_type($$$$)
     my $formatted_entry = "<td><tr>$hyperlink</tr>"
          ."<tr>$entry_root_link</tr></td>\n";
 
-    my $label_element = $target_element->{'args'}->[0];
+    my $label_element = $target_element->{'contents'}->[0];
     Texinfo::Convert::Text::set_options_code(
                               $converter->{'convert_text_options'});
     Texinfo::Convert::Text::set_options_encoding_if_not_ascii($converter,
@@ -404,7 +504,7 @@ sub my_test_documentation_convert_xref_commands($$$$)
   my $xref_tree_element = $command;
   my $prepended = '';
 
-  my $arg_node = $xref_tree_element->{'args'}->[0];
+  my $arg_node = $xref_tree_element->{'contents'}->[0];
   if ($arg_node and $arg_node->{'extra'}
       and defined($arg_node->{'extra'}->{'normalized'})) {
     my $target_node
@@ -472,6 +572,7 @@ texinfo_register_file_id_setting_function('label_target_name',
 sub my_format_translate_message($$$;$)
 {
   my ($converter, $string, $lang, $translation_context) = @_;
+  return $string if (!defined($lang) or $lang eq '');
   $translation_context = '' if (!defined($translation_context));
   if (exists($translations{$lang})
       and exists($translations{$lang}->{$string})

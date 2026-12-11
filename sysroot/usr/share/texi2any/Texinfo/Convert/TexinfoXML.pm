@@ -1,6 +1,6 @@
 # TexinfoXML.pm: output tree as Texinfo XML.
 #
-# Copyright 2011-2024 Free Software Foundation, Inc.
+# Copyright 2011-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,7 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
 #
@@ -25,6 +25,9 @@ package Texinfo::Convert::TexinfoXML;
 use 5.006;
 use strict;
 
+# check that autovivification do not happen incorrectly.
+#no autovivification qw(fetch delete exists store strict);
+
 use Carp qw(cluck);
 
 use Texinfo::Convert::TexinfoMarkup;
@@ -34,7 +37,7 @@ use Texinfo::Convert::Converter;
 
 our @ISA = qw(Texinfo::Convert::TexinfoMarkup Texinfo::Convert::Converter);
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
 
 # TexinfoXML specific
@@ -42,12 +45,10 @@ my %defaults = (
   # Customization option variables
   'FORMAT_MENU'          => 'menu',
   'EXTENSION'            => 'xml',
-  'OUTPUT_ENCODING_NAME' => 'utf-8',
   'SPLIT'                => '',
-  'documentlanguage'     => 'en',
 );
 
-sub converter_defaults($$)
+sub converter_defaults($;$)
 {
   return \%defaults;
 }
@@ -248,7 +249,7 @@ sub txi_markup_header($)
 1;
 
 __END__
-# Automatically generated from maintain/template.pod
+# Automatically generated from Convert_format_template.pod
 
 =head1 NAME
 
@@ -259,9 +260,11 @@ Texinfo::Convert::TexinfoXML - Convert Texinfo tree to TexinfoXML
   my $converter
     = Texinfo::Convert::TexinfoXML->converter({'NUMBER_SECTIONS' => 0});
 
+  # output to files
   $converter->output($document);
-  $converter->convert($document);
-  $converter->convert_tree($tree);
+  # no header nor footer output
+  my $converted = $converter->convert($document);
+
 
 =head1 NOTES
 
@@ -301,16 +304,15 @@ Convert a Texinfo parsed document I<$document> and return the resulting output.
 
 Convert a Texinfo tree portion I<$tree> and return the resulting
 output.  This function does not try to output a full document but only
-portions.  For a full document use C<convert>.
-
-In general, this function should be called after the converter has been
-associated to a document by a call to C<output> or C<convert>.
+portions.  In general it is better to call this function when conversion
+is already ongoing, as it requires an association to a document and a suitably
+initialized converter formatting state.
 
 =back
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 COPYRIGHT AND LICENSE
 

@@ -1,5 +1,5 @@
 # StructTransf.pm: load structuring and tree transformation XS
-# Copyright 2023-2024 Free Software Foundation, Inc.
+# Copyright 2023-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -12,22 +12,22 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# ALTIMP ManipulateTree.pm
 
 package Texinfo::StructTransfXS;
 
 use strict;
 use warnings;
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
 use Texinfo::XSLoader;
 
-our $XS_package;
-
 BEGIN {
   if (Texinfo::XSLoader::XS_structuring_enabled()) {
-    $XS_package = Texinfo::XSLoader::init (
+    Texinfo::XSLoader::init (
       "Texinfo::StructTransfXS",
       undef,
       "StructuringTransfoXS",

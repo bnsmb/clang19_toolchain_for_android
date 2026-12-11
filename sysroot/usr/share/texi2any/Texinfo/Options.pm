@@ -15,7 +15,7 @@ our %converter_cmdline_options = (
   'FILLCOLUMN'                       => 72,
   'NUMBER_SECTIONS'                  => 1,
   'NUMBER_FOOTNOTES'                 => 1,
-  'TRANSLITERATE_FILE_NAMES'         => 1,
+  'TRANSLITERATE_FILE_NAMES'         => 0,
   'SPLIT'                            => undef,
   'HEADERS'                          => 1,
   'NODE_FILES'                       => undef,
@@ -65,6 +65,7 @@ our %converter_customization_options = (
   'DEFAULT_RULE'                     => undef,
   'DEF_TABLE'                        => undef,
   'DO_ABOUT'                         => undef,
+  '_DOCBOOK_PIECE'                   => undef,
   'DOCTYPE'                          => undef,
   'DOCUMENTLANGUAGE_COLLATION'       => undef,
   'END_USEPACKAGE'                   => undef,
@@ -90,6 +91,7 @@ our %converter_customization_options = (
   'INFO_JS_DIR'                      => undef,
   'INFO_SPECIAL_CHARS_QUOTE'         => undef,
   'INFO_SPECIAL_CHARS_WARNING'       => undef,
+  'INFO_MATH_IMAGES'                 => undef,
   'IGNORE_REF_TO_TOP_NODE_UP'        => undef,
   'INLINE_CSS_STYLE'                 => undef,
   'INPUT_FILE_NAME_ENCODING'         => undef,
@@ -122,7 +124,6 @@ our %converter_customization_options = (
   'OUTPUT_CHARACTERS'                => undef,
   'OUTPUT_ENCODING_NAME'             => undef,
   'OUTPUT_FILE_NAME_ENCODING'        => undef,
-  'OUTPUT_PERL_ENCODING'             => undef,
   'PACKAGE'                          => undef,
   'PACKAGE_AND_VERSION'              => undef,
   'PACKAGE_NAME'                     => undef,
@@ -149,11 +150,9 @@ our %converter_customization_options = (
   'USE_ACCESSKEY'                    => undef,
   'USE_ISO'                          => undef,
   'USE_LINKS'                        => undef,
-  'USE_NEXT_HEADING_FOR_LONE_NODE'   => undef,
   'USE_NODES'                        => undef,
   'USE_NODE_DIRECTIONS'              => undef,
   'USE_NUMERIC_ENTITY'               => undef,
-  'USE_REL_REV'                      => undef,
   'USE_SETFILENAME_EXTENSION'        => undef,
   'USE_TITLEPAGE_FOR_TITLE'          => undef,
   'USE_UNIDECODE'                    => undef,
@@ -169,7 +168,7 @@ our %converter_customization_options = (
 );
 
 our %converter_other_options = (
-  'LINKS_BUTTONS'                    => undef,
+  'LINKS_DIRECTIONS'                 => undef,
   'TOP_BUTTONS'                      => undef,
   'TOP_FOOTER_BUTTONS'               => undef,
   'SECTION_BUTTONS'                  => undef,
@@ -184,7 +183,6 @@ our %converter_other_options = (
 
 our %multiple_at_command_options = (
   'allowcodebreaks'                  => 'true',
-  'clickstyle'                       => '@arrow',
   'codequotebacktick'                => 'off',
   'codequoteundirected'              => 'off',
   'contents'                         => 0,
@@ -210,6 +208,14 @@ our %multiple_at_command_options = (
   'xrefautomaticsectiontitle'        => 'off',
 );
 
+our %parser_options = (
+  'IGNORE_SPACE_AFTER_BRACED_COMMAND_NAME' => 1,
+  'CPP_LINE_DIRECTIVES'              => 1,
+  'MAX_MACRO_CALL_NESTING'           => 100000,
+  'NO_INDEX'                         => 0,
+  'NO_USER_COMMANDS'                 => 0,
+);
+
 our %program_cmdline_options = (
   'MACRO_EXPAND'                     => undef,
   'INTERNAL_LINKS'                   => undef,
@@ -223,6 +229,7 @@ our %program_cmdline_options = (
 our %program_customization_options = (
   'CHECK_NORMAL_MENU_STRUCTURE'      => 1,
   'CHECK_MISSING_MENU_ENTRY'         => 1,
+  'DUMP_STRUCTURE'                   => undef,
   'DUMP_TREE'                        => undef,
   'DUMP_TEXI'                        => undef,
   'SHOW_BUILTIN_CSS_RULES'           => 0,
@@ -260,6 +267,20 @@ our %unique_at_command_options = (
 
 my %regular_options_types;
 
+my %common_parser_regular_options_defaults = (
+  'documentlanguage'                 => undef,
+  'DEBUG'                            => 0,
+  'EXPANDED_FORMATS'                 => [],
+  'FORMAT_MENU'                      => 'menu',
+  'DOC_ENCODING_FOR_INPUT_FILE_NAME' => 1,
+  'COMMAND_LINE_ENCODING'            => undef,
+  'INCLUDE_DIRECTORIES'              => [ '.' ],
+  'INPUT_FILE_NAME_ENCODING'         => undef,
+  'LOCALE_ENCODING'                  => undef,
+);
+
+$regular_options_types{'common_parser'} = \%common_parser_regular_options_defaults;
+
 my %converter_common_regular_options_defaults = (
   'PACKAGE'                          => 'texinfo',
   'PACKAGE_NAME'                     => 'GNU Texinfo',
@@ -269,15 +290,14 @@ my %converter_common_regular_options_defaults = (
   'PROGRAM'                          => '',
 );
 
-$regular_options_types{'common'} = \%converter_common_regular_options_defaults;
+$regular_options_types{'converter_common'} = \%converter_common_regular_options_defaults;
 
-my %converter_converter_regular_options_defaults = (
-  'documentlanguage'                 => undef,
+my %converter_defaults_regular_options_defaults = (
 );
 
-$regular_options_types{'converter'} = \%converter_converter_regular_options_defaults;
+$regular_options_types{'converter_defaults'} = \%converter_defaults_regular_options_defaults;
 
-my %converter_html_regular_options_defaults = (
+my %html_converter_regular_options_defaults = (
   'BIG_RULE'                         => '<hr>',
   'BODY_ELEMENT_ATTRIBUTES'          => undef,
   'CHAPTER_HEADER_LEVEL'             => 2,
@@ -289,7 +309,6 @@ my %converter_html_regular_options_defaults = (
   'COPIABLE_LINKS'                   => 1,
   'DATE_IN_HEADER'                   => 0,
   'DEFAULT_RULE'                     => '<hr>',
-  'documentlanguage'                 => 'en',
   'DOCTYPE'                          => '<!DOCTYPE html>',
   'DO_ABOUT'                         => 0,
   'OUTPUT_CHARACTERS'                => 0,
@@ -312,30 +331,34 @@ my %converter_html_regular_options_defaults = (
   'NO_NUMBER_FOOTNOTE_SYMBOL'        => '*',
   'NODE_NAME_IN_MENU'                => 1,
   'OPEN_QUOTE_SYMBOL'                => undef,
-  'OUTPUT_ENCODING_NAME'             => 'utf-8',
   'SECTION_NAME_IN_TITLE'            => 0,
   'SHORT_TOC_LINK_TO_TOC'            => 1,
   'SHOW_TITLE'                       => undef,
   'SPLIT'                            => 'node',
   'TOP_FILE'                         => 'index.html',
   'TOP_NODE_FILE_TARGET'             => 'index.html',
-  'USE_ACCESSKEY'                    => 1,
-  'USE_NEXT_HEADING_FOR_LONE_NODE'   => 1,
+  'USE_ACCESSKEY'                    => undef,
   'USE_ISO'                          => 1,
   'USE_LINKS'                        => 1,
   'USE_NODES'                        => 1,
   'USE_NODE_DIRECTIONS'              => undef,
-  'USE_REL_REV'                      => 1,
   'USE_TITLEPAGE_FOR_TITLE'          => 1,
-  'WORDS_IN_PAGE'                    => 300,
+  'WORDS_IN_PAGE'                    => 200,
   'XREF_USE_NODE_NAME_ARG'           => undef,
   'XREF_USE_FLOAT_LABEL'             => 0,
   'xrefautomaticsectiontitle'        => 'on',
 );
 
-$regular_options_types{'html'} = \%converter_html_regular_options_defaults;
+$regular_options_types{'html_converter'} = \%html_converter_regular_options_defaults;
 
-my %converter_texi2html_regular_options_defaults = (
+my %plaintexinfo_converter_regular_options_defaults = (
+  'EXTENSION'                        => 'texi',
+  'OUTFILE'                          => '-',
+);
+
+$regular_options_types{'plaintexinfo_converter'} = \%plaintexinfo_converter_regular_options_defaults;
+
+my %texi2html_regular_options_defaults = (
   'FORMAT_MENU'                      => 'menu',
   'USE_SETFILENAME_EXTENSION'        => 0,
   'footnotestyle'                    => 'separate',
@@ -345,7 +368,6 @@ my %converter_texi2html_regular_options_defaults = (
   'NODE_NAME_IN_MENU'                => 0,
   'SHORT_TOC_LINK_TO_TOC'            => 0,
   'SHOW_TITLE'                       => 1,
-  'USE_REL_REV'                      => 0,
   'USE_LINKS'                        => 0,
   'USE_NODES'                        => 0,
   'SPLIT'                            => '',
@@ -361,9 +383,9 @@ my %converter_texi2html_regular_options_defaults = (
   'FOOTNOTE_SEPARATE_HEADER_LEVEL'   => 1,
 );
 
-$regular_options_types{'texi2html'} = \%converter_texi2html_regular_options_defaults;
+$regular_options_types{'texi2html'} = \%texi2html_regular_options_defaults;
 
-sub get_converter_regular_options {
+sub get_regular_options {
   my $input = shift;
   return $regular_options_types{$input}
 }

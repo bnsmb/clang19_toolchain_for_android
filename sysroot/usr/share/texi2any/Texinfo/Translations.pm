@@ -1,6 +1,6 @@
 # Translations.pm: translate strings in output.
 #
-# Copyright 2010-2024 Free Software Foundation, Inc.
+# Copyright 2010-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,9 +13,11 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
+#
+# ALTIMP C/main/translations.c
 
 # This code is used for output documents strings translations, not for
 # error messages translations.
@@ -30,9 +32,31 @@ use strict;
 
 use Encode;
 use POSIX qw(setlocale LC_ALL LC_MESSAGES);
-#use Carp qw(confess);
-use Carp qw(cluck);
+use Carp qw(cluck confess);
+
+sub fake_setlocale { return "en_US.UTF-8"; }
+BEGIN {
+  if ($^O eq 'openbsd') {
+    # It appears impossible for POSIX::setlocale(LC_MESSAGES, ...) to return
+    # anything but "C" on OpenBSD, which breaks translations of document
+    # strings.
+    # Overriding this here means that Locale::Messages uses our fake version
+    # and enables translations.
+    no warnings;
+    *POSIX::setlocale = \&fake_setlocale;
+  }
+}
+
 use Locale::Messages;
+
+use Storable qw(dclone);
+
+use Texinfo::XSLoader;
+
+use Texinfo::TreeElement;
+
+# for __()
+use Texinfo::Common;
 
 # note that there is a circular dependency with the parser module, as
 # the parser uses complete_indices() from this modules, while this module
@@ -49,7 +73,9 @@ use Texinfo::Parser;
 
 use Texinfo::ManipulateTree;
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
+
+my $XS_parser = Texinfo::XSLoader::XS_parser_enabled();
 
 # we want a reliable way to switch locale for the document
 # strings translations so we don't use the system gettext.
@@ -58,16 +84,11 @@ Locale::Messages->select_package ('gettext_pp');
 our $module_loaded = 0;
 sub import {
   if (!$module_loaded) {
-    Texinfo::XSLoader::override(
-      "Texinfo::Translations::_XS_configure",
-      "Texinfo::DocumentXS::configure_output_strings_translations");
-    # Example of how gdt could be overriden.  Not used because
-    # the approach is flawed as there won't be any substitution if the trees in
-    # $replaced_substrings are not registered in C data, as is the case in
-    # general.
-    #Texinfo::XSLoader::override(
-    #  "Texinfo::Translations::gdt",
-    #  "Texinfo::DocumentXS::gdt");
+    if ($XS_parser) {
+      Texinfo::XSLoader::override(
+        "Texinfo::Translations::_XS_configure",
+        "Texinfo::DocumentXS::configure_output_strings_translations");
+    }
     $module_loaded = 1;
   }
   # The usual import method
@@ -76,20 +97,15 @@ sub import {
 
 # i18n
 
-my $DEFAULT_LANGUAGE = 'en';
-
 my $messages_textdomain = 'texinfo';
 my $strings_textdomain = 'texinfo_document';
 
-sub _XS_configure($;$$)
-{
+sub _XS_configure($;$$) {
   # do nothing if there is no XS code loaded
 }
 
-sub configure($;$)
-{
-  my $localesdir = shift;
-  my $in_strings_textdomain = shift;
+sub configure($;$) {
+  my ($localesdir, $in_strings_textdomain) = @_;
 
   if (defined($in_strings_textdomain)) {
     $strings_textdomain = $in_strings_textdomain;
@@ -105,63 +121,77 @@ sub configure($;$)
 
 # libintl converts between encodings but doesn't decode them into the
 # perl internal format.
-sub _decode_i18n_string($$)
-{
-  my $string = shift;
-  my $encoding = shift;
+sub _decode_i18n_string($$) {
+  my ($string, $encoding) = @_;
+
   #if (!defined($encoding)) {
   #  confess("_decode_i18n_string $string undef encoding\n");
   #}
   return Encode::decode($encoding, $string);
 }
 
-sub _switch_messages_locale
-{
+my $working_locale;
+
+my $no_local_found_error_output;
+
+sub _switch_messages_locale() {
   my $locale;
-  our $working_locale;
-  if ($working_locale) {
+
+  if (defined($working_locale)) {
     $locale = POSIX::setlocale(LC_MESSAGES, $working_locale);
   }
-  if (!$locale) {
+  if (!defined($locale)) {
     $locale = POSIX::setlocale(LC_MESSAGES, "en_US.UTF-8");
   }
-  if (!$locale) {
+  if (!defined($locale)) {
     $locale = POSIX::setlocale(LC_MESSAGES, "en_US")
   }
   # try the output of 'locale -a' (but only once)
   our $locale_command;
-  if (!$locale and !$locale_command) {
-    $locale_command = "locale -a";
+  if (!defined($locale) and !defined($locale_command)) {
+    # we ignore the errors as we have a more general warning message below
+    # and we are not really interested by locale errors
+    $locale_command = "locale -a 2>/dev/null";
     my @local_command_locales = split("\n", `$locale_command`);
     if ($? == 0) {
       foreach my $try (@local_command_locales) {
-        next if $try eq 'C' or $try eq 'POSIX';
+        # Exclude "C", "C.UTF-8" (or similar) and "POSIX"
+        next if $try eq 'C' or $try eq 'POSIX' or $try =~ /^C\./;
         $locale = POSIX::setlocale(LC_MESSAGES, $try);
-        last if $locale;
+        last if (defined($locale));
       }
     }
   }
-  $working_locale = $locale;
+  if (defined($locale)) {
+    # NOTE according to perllocale on the setlocal return value:
+    #  "on some platforms the string is opaque, not something that most
+    #   people would be able to decipher as to what locale it means"
+    # Therefore, the following comparisons may not be useful on those
+    # platforms.
+    if ($locale ne 'C' and $locale ne 'POSIX' and $locale !~ /^C\./) {
+      $working_locale = $locale;
+    } elsif (!defined($working_locale)) {
+      # There is no access to converter/document/... so the warning
+      # is unconditionally output here and now.  This may be
+      # annoying if the user cannot fix the issue, but let's wait for
+      # actual cases
+      warn
+  __("Cannot switch to a locale compatible with document strings translations")."\n";
+      $working_locale = $locale;
+    }
+  } else {
+    if (!$no_local_found_error_output) {
+      warn
+    __("Cannot find a locale compatible with document strings translations")."\n";
+      $no_local_found_error_output = 1;
+    }
+  }
 }
 
-# Return a translated string.
-# $LANG set the language if set.  If undef, the $DEFAULT_LANGUAGE variable
-# is used.
-# NOTE If called from a converter, $LANG will in general be set from the
-# document documentlanguage when it is encountered.  Before the first
-# @documentlanguage, it depends on the converter.  Some do not set
-# @documentlanguage before it is encountered.  Some set some default
-# based on @documentlanguage if in the preamble, some set some default
-# language (in general en) in any case.
-# Can be replaced by a call to a user-supplied function in gdt* with a
-# different prototype.
-sub translate_string($$;$)
-{
-  my ($string, $lang, $translation_context) = @_;
-
-  # language is not checked if set as a customization variable, in that
-  # case it could be the empty string or any other string.
-  $lang = $DEFAULT_LANGUAGE if (!defined($lang) or $lang eq '');
+# TODO document?
+# LANG should not be undef nor an empty string.
+sub translate_string($$$;$) {
+  my ($string, $lang, $encoded_lang, $translation_context) = @_;
 
   my ($saved_LC_MESSAGES, $saved_LANGUAGE);
 
@@ -193,8 +223,9 @@ sub translate_string($$;$)
   # As a side note, the best could have been to directly decode using the
   # charset used in the po/gmo files, but it does not seems to be available.
 
-  my @langs = ($lang);
-  if ($lang =~ /^([a-z]+)_([A-Z]+)/) {
+  my @langs = ($encoded_lang);
+  # TODO use /a modifier?
+  if ($encoded_lang =~ /^([a-z]+)_([A-Z]+)/) {
     my $main_lang = $1;
     my $region_code = $2;
     push @langs, $main_lang;
@@ -205,7 +236,6 @@ sub translate_string($$;$)
   Locale::Messages::nl_putenv("LANGUAGE=$locales");
 
   my $translated_string;
-
   if (defined($translation_context)) {
     $translated_string = Locale::Messages::pgettext($translation_context,
                                                      $string);
@@ -228,65 +258,198 @@ sub translate_string($$;$)
       POSIX::setlocale(LC_MESSAGES, '');
     }
   }
-  #print STDERR "_GDT '$string' '$translated_string'\n";
+
   return $translated_string;
+}
+
+sub new_lang_translation($;$) {
+  my ($lang, $locale_encoding) = @_;
+
+  my $encoded_lang;
+  if (defined($lang) and defined($locale_encoding)) {
+    $encoded_lang = Encode::encode($locale_encoding, $lang);
+  } else {
+    $encoded_lang = $lang;
+  }
+  return [$lang, $encoded_lang];
+}
+
+# Cache translations in a hash to avoid having to go through the locale
+# system rigmarole every time.
+our $translation_cache = {};
+
+# Return an array reference with a translated string.
+# The LANG_TRANSLATIONS argument is an array reference with the language
+# translated to as first element, and as optional second element an hash
+# that is used to hold translations already done for that language.
+# If the language is undef or an empty string, no translation is needed.
+sub cache_translate_string($$;$) {
+  my ($string, $lang_translations, $translation_context) = @_;
+
+  #if (!defined($string)) {
+  #  confess("cache_translate_string: undef string\n");
+  #}
+  my $lang;
+  my $encoded_lang;
+  my $translations;
+  if (defined($lang_translations)) {
+    $lang = $lang_translations->[0];
+    $encoded_lang = $lang_translations->[1];
+    if (scalar(@$lang_translations) > 2) {
+      $translations = $lang_translations->[2];
+    }
+  }
+
+  if (!defined($lang)) {
+    $lang = '';
+    $encoded_lang = '';
+  }
+
+  if (!defined($encoded_lang)) {
+    cluck("cache_translate_string '$lang' encoded_lang undef");
+  }
+
+  my $translation_context_str;
+  if (defined($translation_context)) {
+    $translation_context_str = $translation_context;
+  } else {
+    $translation_context_str = '';
+  }
+  my $strings_cache;
+  # use default translated string and tree cache if none was passed
+  if (!defined($translations)) {
+    if (!exists($translation_cache->{$lang})) {
+      $translation_cache->{$lang} = {}
+    }
+    $translations = $translation_cache->{$lang};
+  }
+
+  if (exists($translations->{$translation_context_str})) {
+    if (exists($translations->{$translation_context_str}->{$string})) {
+      # return cached translation and tree
+      return $translations->{$translation_context_str}->{$string};
+    }
+  } else {
+    $translations->{$translation_context_str} = {};
+  }
+
+  $strings_cache = $translations->{$translation_context_str};
+
+  # no translation, but still needed to setup caching for the associated
+  # tree
+  if ($lang eq '') {
+    my $result = [undef];
+    $strings_cache->{$string} = $result;
+    return $result;
+  }
+
+  my $translated_string = translate_string($string, $lang, $encoded_lang,
+                                           $translation_context);
+
+  my $result = [$translated_string];
+
+  $strings_cache->{$string} = $result;
+
+  #print STDERR "_GDT '$string' '$translated_string'\n";
+  return $result;
 }
 
 # Get document translation - handle translations of in-document strings.
 # Return a parsed Texinfo tree.
+# The LANG_TRANSLATIONS argument is an array reference with the language
+# translated to as first element, and as optional second element an hash
+# that is used to hold translations already done for that language.
+# If the language is undef or an empty string, no translation is needed.
+# NOTE If called from a converter, the language will in general be set from
+# the document documentlanguage when it is encountered.  Before the first
+# @documentlanguage, it depends on the converter.  Some do not set
+# @documentlanguage before it is encountered, some set based on
+# @documentlanguage if in the preamble.
 # $TRANSLATED_STRING_METHOD is optional.  If set, it is called instead
-# of translate_string.  $TRANSLATED_STRING_METHOD takes
+# of cache_translate_string.  $TRANSLATED_STRING_METHOD takes
 # $CUSTOMIZATION_INFORMATION as first argument in addition to other
-# translate_string arguments.
-sub gdt($;$$$$$$)
-{
-  my ($string, $lang, $replaced_substrings, $debug_level,
+# cache_translate_string arguments.
+sub gdt($;$$$$$$) {
+  my ($string, $lang_translations, $replaced_substrings, $debug_level,
       $translation_context, $customization_information,
       $translate_string_method) = @_;
 
-  my $translated_string;
-  if ($translate_string_method) {
-    $translated_string = &$translate_string_method($customization_information,
-                                       $string, $lang, $translation_context);
+  my $result_tree;
+  my $translated_string_tree;
+  if (defined($translate_string_method)) {
+    $translated_string_tree
+           = &$translate_string_method($customization_information,
+                                       $string, $lang_translations,
+                                       $translation_context);
+
   } else {
-    $translated_string = translate_string($string, $lang, $translation_context);
+    $translated_string_tree
+     = cache_translate_string($string, $lang_translations,
+                              $translation_context);
   }
 
-  my $result_tree
-    = _replace_convert_substrings($translated_string, $replaced_substrings,
-                                  $debug_level);
-  #print STDERR "GDT '$string' '$translated_string' '".
-  #     Texinfo::Convert::Texinfo::convert_to_texinfo($result_tree)."'\n";
+  if (scalar(@$translated_string_tree) == 1) {
+    my $translated_string = $translated_string_tree->[0];
+    $translated_string = $string if (!defined($translated_string));
+    # No need to convert this more than once as we should get the same
+    # every time.  Cache the non-substituted tree in translated_string_tree.
+    my $tree
+      = _replace_convert_substrings($translated_string, $replaced_substrings,
+                                    $debug_level);
+    push @$translated_string_tree, $tree;
+
+    # remove parents in translated string tree, to avoid cycles such that
+    # this part of the tree is destroyed as soon as the tree root is
+    # out of scope.
+    Texinfo::ManipulateTree::tree_remove_parents($tree);
+  }
+
+  $result_tree = dclone($translated_string_tree->[1]);
+
+  if (defined($replaced_substrings)) {
+    $result_tree = _substitute_substrings_in_tree($result_tree,
+                                                  $replaced_substrings);
+  }
+
+  if ($debug_level) {
+    my $translated_string = $translated_string_tree->[0];
+    $translated_string = $string if (!defined($translated_string));
+
+    print STDERR "RESULT GDT: '$string' '$translated_string' ".
+       Texinfo::Convert::Texinfo::convert_to_texinfo($result_tree)."'\n";
+  }
   return $result_tree;
 }
 
 # Get document translation - handle translations of in-document strings.
 # In general for already converted strings that do not need to go through
 # a Texinfo tree.
-sub gdt_string($;$$$$$)
-{
-  my ($string, $lang, $replaced_substrings, $translation_context,
+sub gdt_string($;$$$$$) {
+  my ($string, $lang_translations, $replaced_substrings, $translation_context,
       $customization_information, $translate_string_method) = @_;
 
   my $translated_string;
-  if ($translate_string_method) {
-    $translated_string = &$translate_string_method($customization_information,
-                                       $string, $lang, $translation_context);
+  if (defined($translate_string_method)) {
+    $translated_string
+           = &$translate_string_method($customization_information,
+                                       $string, $lang_translations,
+                                       $translation_context);
   } else {
-    $translated_string = translate_string($string, $lang, $translation_context);
+    $translated_string = cache_translate_string($string, $lang_translations,
+                                                $translation_context);
   }
 
-  return _replace_substrings ($translated_string, $replaced_substrings);
+  my $converted_string = $translated_string->[0];
+  $converted_string = $string if (!defined($converted_string));
+  return _replace_substrings ($converted_string, $replaced_substrings);
 }
 
-sub _replace_substrings($;$)
-{
-  my $translated_string = shift;
-  my $replaced_substrings = shift;
+sub _replace_substrings($;$) {
+  my ($translated_string, $replaced_substrings) = @_;
 
   my $translation_result = $translated_string;
 
-  if (defined($replaced_substrings) and ref($replaced_substrings)) {
+  if (defined($replaced_substrings) and ref($replaced_substrings) ne '') {
     my $re = join '|', map { quotemeta $_ } keys %$replaced_substrings;
     $translation_result
   =~ s/\{($re)\}/defined $replaced_substrings->{$1} ? $replaced_substrings->{$1} : "{$1}"/ge;
@@ -294,11 +457,8 @@ sub _replace_substrings($;$)
   return $translation_result;
 }
 
-sub _replace_convert_substrings($;$$)
-{
-  my $translated_string = shift;
-  my $replaced_substrings = shift;
-  my $debug_level = shift;
+sub _replace_convert_substrings($;$$) {
+  my ($translated_string, $replaced_substrings, $debug_level) = @_;
 
   my $texinfo_line = $translated_string;
 
@@ -309,7 +469,7 @@ sub _replace_convert_substrings($;$$)
   # Using a special command that is invalid unless a special
   # configuration is set means that there should be no clash
   # with @-commands used in translations.
-  if (defined($replaced_substrings) and ref($replaced_substrings)) {
+  if (defined($replaced_substrings) and ref($replaced_substrings) ne '') {
     my $re = join '|', map { quotemeta $_ } keys %$replaced_substrings;
     $texinfo_line =~ s/\{($re)\}/\@txiinternalvalue\{$1\}/g;
   }
@@ -336,7 +496,8 @@ sub _replace_convert_substrings($;$$)
   }
 
   my $tree = $parser->parse_texi_line($texinfo_line, undef, 1);
-  my ($errors, $errors_count) = $parser->errors();
+  my $errors = $parser->errors();
+  my $errors_count = Texinfo::Report::count_errors($errors);
   if ($errors_count) {
     warn "translation $errors_count error(s)\n";
     warn "translated string: $translated_string\n";
@@ -345,49 +506,42 @@ sub _replace_convert_substrings($;$$)
       warn $error_message->{'error_line'};
     }
   }
-  $tree = _substitute($tree, $replaced_substrings);
-  if ($debug_level) {
-    print STDERR "RESULT GDT: '".
-       Texinfo::Convert::Texinfo::convert_to_texinfo($tree)."'\n";
-  }
+
   return $tree;
 }
 
-sub _substitute($$);
+sub _substitute_substrings_in_tree($$);
 sub _substitute_element_array($$) {
-  my $array = shift;
-  my $replaced_substrings = shift;
+  my ($array, $replaced_substrings) = @_;
 
   my $nr = scalar(@$array);
 
   for (my $idx = 0; $idx < $nr; $idx++) {
     my $element = $array->[$idx];
-    if (!defined($element->{'text'})) {
-      if ($element->{'cmdname'}
+    if (!exists($element->{'text'})) {
+      if (exists($element->{'cmdname'})
           and $element->{'cmdname'} eq 'txiinternalvalue') {
-        my $name = $element->{'args'}->[0]->{'contents'}->[0]->{'text'};
-        if ($replaced_substrings->{$name}) {
+        my $name = $element->{'contents'}->[0]->{'contents'}->[0]->{'text'};
+        if (exists($replaced_substrings->{$name})) {
+          if ($replaced_substrings->{$name}->{'tree_document_descriptor'}) {
+            Texinfo::Document::build_tree($replaced_substrings->{$name});
+          }
           $array->[$idx] = $replaced_substrings->{$name};
         }
       } else {
-        _substitute($element, $replaced_substrings);
+        _substitute_substrings_in_tree($element, $replaced_substrings);
       }
     }
   }
 }
 
 # Recursively substitute @txiinternalvalue elements in $TREE with
-# their values given in $CONTEXT.
-sub _substitute($$) {
-  my $tree = shift;
-  my $replaced_substrings = shift;
+# their values given in $REPLACED_SUBSTRINGS.
+sub _substitute_substrings_in_tree($$) {
+  my ($tree, $replaced_substrings) = @_;
 
-  if ($tree->{'contents'}) {
+  if (exists($tree->{'contents'})) {
     _substitute_element_array($tree->{'contents'}, $replaced_substrings);
-  }
-
-  if ($tree->{'args'}) {
-    _substitute_element_array($tree->{'args'}, $replaced_substrings);
   }
 
   return $tree;
@@ -395,32 +549,38 @@ sub _substitute($$) {
 
 # Same as gdt but with mandatory translation context, used for marking
 # of strings with translation contexts
-sub pgdt($$;$$$)
-{
+sub pgdt($$;$$$$$) {
   my ($translation_context, $string,
-      $lang, $replaced_substrings, $debug_level) = @_;
-  return gdt($string, $lang, $replaced_substrings, $debug_level,
-             $translation_context, $debug_level);
+      $lang_translations, $replaced_substrings, $debug_level,
+      $customization_information, $translate_string_method) = @_;
+
+  return gdt($string, $lang_translations, $replaced_substrings, $debug_level,
+             $translation_context, $customization_information,
+             $translate_string_method);
 }
+
+my $lang_translations = {};
 
 # For some @def* commands, we delay storing the contents of the
 # index entry until now to avoid needing Texinfo::Translations::gdt
 # in the main code of ParserNonXS.pm.
-sub complete_indices($;$)
-{
-  my $index_names = shift;
-  my $debug_level = shift;
+sub complete_indices($;$$) {
+  my ($index_names, $command_line_encoding, $debug_level) = @_;
+
+  my $current_lang;
+  my $current_lang_translations;
 
   foreach my $index_name (sort(keys(%{$index_names}))) {
-    next if (not defined($index_names->{$index_name}->{'index_entries'}));
+    next if (not exists($index_names->{$index_name}->{'index_entries'}));
     foreach my $entry (@{$index_names->{$index_name}->{'index_entries'}}) {
       my $main_entry_element = $entry->{'entry_element'};
-      if ($main_entry_element->{'extra'}
-          and $main_entry_element->{'extra'}->{'def_command'}
-          and not $main_entry_element->{'extra'}->{'def_index_element'}) {
+      if (exists($main_entry_element->{'extra'})
+          and exists($main_entry_element->{'extra'}->{'def_command'})
+          and
+           not exists($main_entry_element->{'extra'}->{'def_index_element'})) {
         my ($name, $class);
-        if ($main_entry_element->{'args'}->[0]->{'contents'}) {
-          foreach my $arg (@{$main_entry_element->{'args'}->[0]->{'contents'}}) {
+        if (exists($main_entry_element->{'contents'}->[0]->{'contents'})) {
+          foreach my $arg (@{$main_entry_element->{'contents'}->[0]->{'contents'}}) {
             my $type = $arg->{'type'};
             if ($type eq 'def_name') {
               $name = $arg;
@@ -433,9 +593,9 @@ sub complete_indices($;$)
           }
         }
 
-        if ($name and $class) {
+        if (defined($name) and defined($class)) {
           my ($index_entry, $text_element);
-          my $index_entry_normalized = {};
+          my $index_entry_normalized = Texinfo::TreeElement::new({});
 
           my $def_command = $main_entry_element->{'extra'}->{'def_command'};
 
@@ -443,22 +603,44 @@ sub complete_indices($;$)
           my $name_copy = Texinfo::ManipulateTree::copy_treeNonXS($name);
           my $ref_class_copy = Texinfo::ManipulateTree::copy_treeNonXS($class);
           my $ref_name_copy = Texinfo::ManipulateTree::copy_treeNonXS($name);
+          foreach my $element_copy ($class_copy, $name_copy, $ref_class_copy,
+                                    $ref_name_copy) {
+            delete $element_copy->{'type'};
+            if (exists($element_copy->{'contents'})
+                and exists($element_copy->{'contents'}->[0]->{'type'})
+            # use brace_arg instead of bracketed_arg to avoid specific def
+            # type for the conversion of the index entry, but still have
+            # a type that have the same memory layout as bracketed_arg for C
+            and $element_copy->{'contents'}->[0]->{'type'} eq 'bracketed_arg') {
+              $element_copy->{'contents'}->[0]->{'type'} = 'brace_arg';
+            }
+          }
 
           # Use the document language that was current when the command was
           # used for getting the translation.
           my $entry_language
              = $main_entry_element->{'extra'}->{'documentlanguage'};
+          $entry_language = '' if (!defined($entry_language));
+          if (!defined($current_lang)
+              or $entry_language ne $current_lang) {
+            if (!exists($lang_translations->{$entry_language})) {
+              $lang_translations->{$entry_language} = {};
+            }
+            $current_lang_translations
+              = new_lang_translation($entry_language, $command_line_encoding);
+            $current_lang_translations->[2]
+              = $lang_translations->{$entry_language};
+          }
           if ($def_command eq 'defop'
               or $def_command eq 'deftypeop'
               or $def_command eq 'defmethod'
               or $def_command eq 'deftypemethod') {
   # TRANSLATORS: association of a method or operation name with a class
   # in descriptions of object-oriented programming methods or operations.
-            $index_entry = gdt('{name} on {class}', $entry_language,
+            $index_entry = gdt('{name} on {class}', $current_lang_translations,
                                {'name' => $name_copy, 'class' => $class_copy},
                                $debug_level);
-            $text_element = {'text' => ' on ',
-                             'parent' => $index_entry_normalized};
+            $text_element = Texinfo::TreeElement::new({'text' => ' on '});
           } elsif ($def_command eq 'defcv'
                    or $def_command eq 'defivar'
                    or $def_command eq 'deftypeivar'
@@ -466,11 +648,11 @@ sub complete_indices($;$)
   # TRANSLATORS: association of a variable or instance variable with
   # a class in descriptions of object-oriented programming variables or
   # instance variable.
-            $index_entry = gdt('{name} of {class}', $entry_language,
+            $index_entry = gdt('{name} of {class}',
+                               $current_lang_translations,
                                {'name' => $name_copy, 'class' => $class_copy},
                                $debug_level);
-            $text_element = {'text' => ' of ',
-                             'parent' => $index_entry_normalized};
+            $text_element = Texinfo::TreeElement::new({'text' => ' of '});
           }
           $ref_name_copy->{'parent'} = $index_entry_normalized;
           $ref_class_copy->{'parent'} = $index_entry_normalized;
@@ -507,7 +689,7 @@ Texinfo::Translations - Translations of output documents strings for Texinfo mod
 
   my $tree_translated
     = Texinfo::Translations::gdt('See {reference} in @cite{{book}}',
-                           $converter->get_conf('documentlanguage'),
+                           [$converter->get_conf('documentlanguage')],
                           {'reference' => $tree_reference,
                            'book'  => {'text' => $book_name}});
 
@@ -545,15 +727,37 @@ domain.
 
 =back
 
+The C<new_lang_translation> method sets up a lang translation object that
+is used as argument inthe other method, that contains the language and
+associated already translated strings.
+
+=over
+
+=item $lang_translations = new_lang_translation($lang, $locale_encoding)
+X<C<new_lang_translation>>
+
+I<$lang> is the language of the returned lang translations.  I<$locale>
+encoding is optional and should be the encoding used to encode character
+strings to for environment variables.  In general, you should base it on
+the I<COMMAND_LINE_ENCODING> customization variable value.
+
+The returned I<$lang_translations> is an array reference.  The first element of
+the array is the language.  The second element is the language encoded to the
+local encoding.  The third element should be set to an hash reference holding
+translations already done.
+
+
+=back
+
 The C<gdt> and C<pgdt> methods are used to translate strings to be output in
 converted documents, and return a Texinfo tree.  The C<gdt_string> is similar
 but returns a simple string, for already converted strings.
 
 =over
 
-=item $tree = gdt($string, $lang, $replaced_substrings, $translation_context, $debug_level, $object, $translate_string_method)
+=item $tree = gdt($string, $lang_translations, $replaced_substrings, $translation_context, $debug_level, $object, $translate_string_method)
 
-=item $string = gdt_string($string, $lang, $replaced_substrings, $translation_context, $object, $translate_string_method)
+=item $string = gdt_string($string, $lang_translations, $replaced_substrings, $translation_context, $object, $translate_string_method)
 
 X<C<gdt>> X<C<gdt_string>>
 
@@ -562,7 +766,10 @@ the function returns a Texinfo tree, as the string is interpreted
 as Texinfo code after translation.  With C<gdt_string> a string
 is returned.
 
-I<$lang> is the language used for the translation.
+The I<$lang_translations>
+argument should be an array reference with one or two elements.  The first
+element of the array is the language used for the translation.  The second
+element, if set, should be an hash reference holding translations already done.
 
 I<$replaced_substrings> is an optional hash reference specifying
 some substitution to be done after the translation.  The key of the
@@ -587,21 +794,21 @@ parsed as a Texinfo string, with I<{reference}> substituted by
 I<$tree_reference> in the resulting tree, and I<{book}>
 replaced by the associated Texinfo tree text element:
 
-  $tree = gdt('See {reference} in @cite{{book}}', "ca",
+  $tree = gdt('See {reference} in @cite{{book}}', ['ca'],
               {'reference' => $tree_reference,
                'book'  => {'text' => $book_name}});
 
-By default, C<gdt> and C<gdt_string> call C<translate_string> to use a
+By default, C<gdt> and C<gdt_string> call C<cache_translate_string> to use a
 gettext-like infrastructure to retrieve the translated strings, using the
 I<texinfo_document> domain.  You can change the method used to retrieve the
 translated strings by providing a I<$translate_string_method> argument.  If not
 undef it should be a reference on a function that is called instead of
-C<translate_string>.  The I<$object> is passed as first argument of the
+C<cache_translate_string>.  The I<$object> is passed as first argument of the
 I<$translate_string_method>, the other arguments are the same as
-L<< C<translate_string>|/$translated_string = translate_string($string, $lang, $translation_context) >>
+L<< C<cache_translate_string>|/$translated_string_tree = cache_translate_string($string, $lang_translations, $translation_context) >>
 arguments.
 
-=item $tree = pgdt($translation_context, $string, $lang, $replaced_substrings, $debug_level)
+=item $tree = pgdt($translation_context, $string, $lang_translations, $replaced_substrings, $debug_level, $object, $translate_string_method)
 X<C<pgdt>>
 
 Same to C<gdt> except that the I<$translation_context> is not optional.
@@ -612,20 +819,28 @@ in the Gettext C API.
 =back
 
 By default, in C<gdt>, C<gdt_string> and C<pgdt> a string is translated with
-C<translate_string>.
+C<cache_translate_string>.
 
 =over
 
-=item $translated_string = translate_string($string, $lang, $translation_context)
-X<C<translate_string>>
+=item $translated_string_tree = cache_translate_string($string, $lang_translations, $translation_context)
+X<C<cache_translate_string>>
 
-The I<$string> is a string to be translated.  I<$lang> is the language used for
-the translation.  The I<$translation_context> is optional.  If not C<undef>
-this is a translation context string for I<$string>.  It is the first argument
-of C<pgettext> in the C API of Gettext.
+The I<$string> is a string to be translated.  The I<$lang_translations>
+argument should be an array reference with one or two elements.  The first
+element of the array is the language used for the translation.  The second
+element, if set, should be an hash reference holding translations already done.
+If the language is C<undef> or an empty string, the input string does not
+need to be translated.  The I<$translation_context> is optional.  If not
+C<undef> this is a translation context string for I<$string>.  It is the first
+argument of C<pgettext> in the C API of Gettext.
 
-C<translate_string> uses a gettext-like infrastructure to retrieve the
-translated strings, using the I<texinfo_document> domain.
+C<cache_translate_string> uses a gettext-like infrastructure to retrieve the
+translated strings, using the I<texinfo_document> domain.  Returns an array
+reference with the translated string as first element, or undef if the
+input string should be used as translation.  The second element of the
+reference array, if present, should be the Texinfo tree corresponding to
+the translated string, without the braced arguments substituted.
 
 =back
 
@@ -635,7 +850,7 @@ L<GNU gettext utilities manual|https://www.gnu.org/software/gettext/manual/>.
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 COPYRIGHT AND LICENSE
 

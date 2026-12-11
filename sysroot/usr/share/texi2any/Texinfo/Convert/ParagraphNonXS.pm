@@ -1,6 +1,6 @@
 # ParagraphNonXS.pm: handle paragraph text.
 #
-# Copyright 2010-2024 Free Software Foundation, Inc.
+# Copyright 2010-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,9 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
-#
-# Original author: Patrice Dumas <pertusus@free.fr>
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # this module has nothing Texinfo specific.  In contrast with existing
 # modules Text::Wrap, Text::Format, it keeps a state of the paragraph
@@ -35,10 +33,9 @@ use Unicode::EastAsianWidth;
 use Texinfo::Convert::Unicode;
 use Carp qw(cluck);
 
-# initialize a paragraph object.
-sub new($;$)
+# initialize a paragraph hash.
+sub new(;$)
 {
-  my $class = shift;
   my $conf = shift;
   my $self = {'max' => 72, 'indent_length' => 0, 'counter' => 0,
               'word_counter' => 0, 'space' => '', 'frenchspacing' => 0,
@@ -49,7 +46,7 @@ sub new($;$)
       $self->{$key} = $conf->{$key};
     }
   }
-  bless $self, $class;
+  return $self;
 }
 
 # for debugging

@@ -1,10 +1,10 @@
-This is texi2any_api.info, produced by texi2any version 7.2 from
+This is texi2any_api.info, produced by texi2any version 7.3 from
 texi2any_api.texi.
 
 This manual is for GNU Texinfo ‘texi2any’ program output adaptation
-using customization files (version 7.2, 21 October 2024).
+using customization files (version 7.3, 1 March 2026).
 
-   Copyright © 2013-2024 Free Software Foundation, Inc.
+   Copyright © 2013-2026 Free Software Foundation, Inc.
 
      Permission is granted to copy, distribute and/or modify this
      document under the terms of the GNU Free Documentation License,
@@ -69,6 +69,7 @@ Managing Customization Variables
 * Modifying Main Program Array Variables::
 * Setting Converter Variables in Main Program::
 * Getting Main Program Variables Values::
+* Getting Converter Default Variables Values::
 
 Simple formatting customization
 
@@ -87,13 +88,21 @@ Simple headers customizations
 
 * Output Units::
 * Directions::
-* Direction Strings Customization::
 * Simple Navigation Panel Customization::
 
 Directions
 
-* Output Unit Direction Information Type::
+* Default Directions::
+* Changing Global Directions Output Units::
 * Direction Strings::
+* Direction Strings Customization::
+* Adding Text And Global Output Units Directions::
+
+Simple Navigation Panel Customization
+
+* Navigation Panels Buttons Arrays::
+* Setting The Navigation Panel Buttons::
+* Modifying The Navigation Panel Buttons::
 
 User Defined Functions
 
@@ -114,10 +123,11 @@ Encoding and Decoding File Path Strings
 
 Customizing Output-Related Names
 
-* File: Customizing Output File Names.
-* Target: Customizing Output Target Names.
-* External Node: Customizing External Node Output Names.
-* Special Elements: Customizing Special Elements Output Names.
+* Customizing Output File Names::
+* Customizing Output Target Names::
+* Customizing External Node Output Names::
+* Customizing Special Elements Output Names::
+* Customizing Node Redirection Files::
 
 Formatting HTML Output
 
@@ -141,14 +151,21 @@ Getting Conversion Context
 Converting Texinfo Trees
 
 * Texinfo Tree Conversion Functions::
-* Setting the Context for Conversion::
+* Setting the Expansion Context for Conversion::
 * Conversion to Plain Text::
 * Texinfo Tree Elements in User Defined Functions::
+* Tree Elements and Document Structure::
 * Output Units in User Defined Functions::
+
+Tree Elements and Document Structure
+
+* Sectioning Commands Elements and Document Structure::
+* Node Elements and Document Structure::
+* Heading Elements and Document Structure::
 
 Customization and Use of Formatting Functions
 
-* Registering Specific Formating Functions::
+* Registering and Getting Specific Formating Functions::
 * Basic Formatting Customization::
 
 Tree Element Conversion Customization
@@ -162,6 +179,8 @@ Command Tree Element Conversion
 * Command Tree Element Opening Functions::
 * Heading Commands Formatting::
 * Target Tree Element Link::
+* Commands Without Arguments Formatting::
+* Simple Commands with Braces Formatting::
 * Specific Formatting for Indices::
 * Image Formatting::
 
@@ -193,6 +212,8 @@ Customizing Footnotes, Tables of Contents and About
 
 Customizing HTML Footers, Headers and Navigation Panels
 
+* Setting Global Directions From Document Information::
+* Advanced Navigation Panel Buttons Specification::
 * Navigation Panel Button Formatting::
 * Navigation Panel and Navigation Header Formatting::
 * Element Header and Footer Formatting::
@@ -453,18 +474,12 @@ File: texi2any_api.info,  Node: Managing Customization Variables,  Next: Init Fi
 The basic operations on customization variables are to set and retrieve
 their values.
 
-   The customization variables also valid in the main program out of the
-HTML converter are handled differently if their associated values are
-strings or arrays.  Conversely, customization variables only relevant
-for the conversion phase set in the main program are always set by
-associating a string, an array reference or a hash references to
-customization variables in the same way.
-
    This section describes customization variables set in the main
-program.  These variables are in general passed to converters.  It is
-also possible to set customization variables in the converters only, not
-in the main program.  This is explained later on (*note Conversion
-Customization Variables::).
+program.  These variables are in general passed to converters.  You can
+also retrieve the default converter values for customization variables.
+It is also possible to set customization variables in the converters
+only, not in the main program.  This is explained later on (*note
+Conversion Customization Variables::).
 
 * Menu:
 
@@ -472,6 +487,7 @@ Customization Variables::).
 * Modifying Main Program Array Variables::
 * Setting Converter Variables in Main Program::
 * Getting Main Program Variables Values::
+* Getting Converter Default Variables Values::
 
 
 File: texi2any_api.info,  Node: Setting Main Program String Variables,  Next: Modifying Main Program Array Variables,  Up: Managing Customization Variables
@@ -578,20 +594,52 @@ hashes references with ‘texinfo_set_from_init_file’.  For example:
      texinfo_set_from_init_file ('SECTION_BUTTONS', \@SECTION_BUTTONS);
 
 
-File: texi2any_api.info,  Node: Getting Main Program Variables Values,  Prev: Setting Converter Variables in Main Program,  Up: Managing Customization Variables
+File: texi2any_api.info,  Node: Getting Main Program Variables Values,  Next: Getting Converter Default Variables Values,  Prev: Setting Converter Variables in Main Program,  Up: Managing Customization Variables
 
 3.3.4 Getting Main Program Variables Values
 -------------------------------------------
 
 To get the value of a variable, the function is ‘texinfo_get_conf’:
 
- -- Function: texinfo_get_conf ($variable_name)
+ -- Function: $RESULT = texinfo_get_conf ($VARIABLE_NAME)
      $VARIABLE_NAME is the name of the variable; its value (possibly
      ‘undef’) is returned.
 
    For example:
 
      if (texinfo_get_conf('footnotestyle') eq 'separate') { ... }
+
+
+File: texi2any_api.info,  Node: Getting Converter Default Variables Values,  Prev: Getting Main Program Variables Values,  Up: Managing Customization Variables
+
+3.3.5 Getting Converter Default Variables Values
+------------------------------------------------
+
+To retrieve output formats specific variable value, you can call
+‘converter_defaults’ on the converter class.  For HTML, this would be:
+
+ -- Function: \%CUSTOMIZATION =
+          Texinfo::Convert::HTML->converter_defaults (\%conf)
+     Returns an hash reference (or ‘undef’).  Returned hash reference
+     keys are the HTML output format specific customization variables
+     names, associated to the HTML output default values.
+
+     The optional \%CONF customization variable hash can be passed with
+     customization variables that may change the defaults.  For HTML,
+     this may be used to get texi2html-style defaults, by passing
+     ‘{'TEXI2HTML' => 1}’.
+
+   Note that you should load the ‘Texinfo::Convert::HTML’ module before
+calling ‘converter_defaults’.
+
+   This can be useful to get the default buttons arrays, for example:
+
+     use Texinfo::Convert::HTML;
+
+     my $converter_defaults = Texinfo::Convert::HTML->converter_defaults();
+
+     my $section_header_buttons_list
+        = $converter_defaults->{'SECTION_BUTTONS'};
 
 
 File: texi2any_api.info,  Node: Init File Loading Error Reporting,  Prev: Managing Customization Variables,  Up: Init File Basics
@@ -683,17 +731,16 @@ These commands include those whose names are a single nonletter
 character, such as ‘@@’, and those with a normal alphabetic name but
 whose braces should be empty, such as ‘@TeX{}’ and ‘@AA{}’.
 
-   To change the formatting of a command, the functions is
-‘texinfo_register_no_arg_command_formatting’:
+   You can set directly the formatting of those commands in different
+contexts with ‘texinfo_register_no_arg_command_formatting’:
 
  -- Function: texinfo_register_no_arg_command_formatting ($command_name,
-          $context, $text, $html_element, $translated_string_converted,
-          $translated_string_to_convert)
+          $context, $text, $html_element, $translated_string_converted)
      $COMMAND_NAME is the @-command name, without the leading @.
      $CONTEXT is ‘normal’, ‘preformatted’ or ‘string’.  There is no
-     separate math context, ‘preformatted’ should be used for math
-     context.  *Note Init File Expansion Contexts::.  If $CONTEXT is
-     ‘undef’, the ‘normal’ context is assumed.
+     separate math nor code context, ‘preformatted’ should be used for
+     math and code contexts.  *Note Init File Expansion Contexts::.  If
+     $CONTEXT is ‘undef’, the ‘normal’ context is assumed.
 
      The remaining arguments determine the formatting.  If $TEXT is set,
      the corresponding text is output when the @-command is formatted.
@@ -702,17 +749,25 @@ whose braces should be empty, such as ‘@TeX{}’ and ‘@AA{}’.
      and the element closing.  If $TRANSLATED_STRING_CONVERTED is set,
      the corresponding text is translated when the document language
      changes and used as text.  $TRANSLATED_STRING_CONVERTED should
-     already be HTML. If $TRANSLATED_STRING_TO_CONVERT is set, the
-     corresponding text is translated when the document language changes
-     and converted from Texinfo code to HTML. Since the conversion is
-     done in the appropriate context, $TRANSLATED_STRING_TO_CONVERT
-     should only be set for the ‘normal’ context.  *Note
-     (texi2any_internals)Texinfo::Translations METHODS::.
+     already be HTML.
 
    It is not required to set values for all the contexts.  If
 preformatted context output is not set, normal context output is used.
 If string context output is not set, preformatted context output is
 used.
+
+ -- Function: texinfo_register_no_arg_command_formatting ($command_name,
+          $translated_string_to_convert)
+     $COMMAND_NAME is the @-command name, without the leading @.
+     $TRANSLATED_STRING_TO_CONVERT is the Texinfo code used for the
+     command formatting.  This Texinfo code is translated when the
+     document language changes and converted from Texinfo to HTML in the
+     different expansion contexts, ‘normal’, ‘preformatted’ and
+     ‘string’.  *Note (texi2any_internals)Texinfo::Translations
+     METHODS::.
+
+   If both Texinfo code and explicit formatting are specified, the
+explicit formatting takes precedence.
 
    For example, if you want ‘&shy;’ to be output for ‘@-’ in normal,
 preformatted (and math) and string context, call
@@ -734,9 +789,9 @@ with a translation when the document language changes, call
 
    If you want "‘is the *same* as’" to be used for ‘@equiv’, translated
 when the document language changes, and converted from Texinfo to HTML
-in the context of the translation, call
-     texinfo_register_no_arg_command_formatting('equiv', undef, undef, undef,
-                                      undef, 'is the @strong{same} as');
+in the different expansion contexts, call
+     texinfo_register_no_arg_command_texinfo('equiv',
+                                             'is the @strong{same} as');
 
    *Note Translated Strings Customization:: for customization of
 translated strings.
@@ -779,44 +834,62 @@ File: texi2any_api.info,  Node: Simple Output Customization for Simple Commands 
 4.3.2 Simple Output Customization for Simple Commands with Braces
 -----------------------------------------------------------------
 
-You can change the formatting of the output produced by "indicator" and
-font commands (e.g., ‘@code’, ‘@t’), and other simple commands with
-arguments (e.g., ‘@asis’, ‘@clicksequence’, ‘@sup’, ‘@verb’) with
-‘texinfo_register_style_command_formatting’:
+You can change the formatting of the "indicator" and font commands
+(e.g., ‘@code’, ‘@t’), and other simple commands with arguments (e.g.,
+‘@asis’, ‘@clicksequence’, ‘@sup’, ‘@verb’).
+
+   You specify the HTML element associated to a command in a given
+expansion context by calling the
+‘texinfo_register_style_command_formatting’ function:
 
  -- Function: texinfo_register_style_command_formatting ($command_name,
-          $html_element, $in_quotes, $context)
+          $html_element, $context)
      $COMMAND_NAME is the @-command name, without the leading @.
      $CONTEXT is ‘normal’ or ‘preformatted’.  There is no separate math
-     context, ‘preformatted’ should be used for math context.  *Note
-     Init File Expansion Contexts::.  There is no string context either,
-     as in string context simple formatting without the need for per
-     command information should be sufficient.  If $CONTEXT is ‘undef’,
-     the ‘normal’ context is assumed.
+     nor code context, ‘preformatted’ should be used for math and code
+     context.  *Note Init File Expansion Contexts::.  There is no way to
+     specify string context, as in string context HTML elements are not
+     output.  If $CONTEXT is ‘undef’, the ‘normal’ context is assumed.
 
      If $HTML_ELEMENT is set, the argument is enclosed between the
      $HTML_ELEMENT element opening and the element closing.  If
-     $IN_QUOTES is true, the result is enclosed in quotes associated
+     $HTML_ELEMENT is undefined, no HTML element is output.
+
+   To specify the whether quotes should be output for an @-command
+conversion, you should call the ‘texinfo_style_command_set_quoting’
+function:
+
+ -- Function: texinfo_style_command_set_quoting ($command_name,
+          $html_element, $in_quotes, $context)
+     $COMMAND_NAME is the @-command name, without the leading @.
+     $CONTEXT is ‘normal’ or ‘preformatted’.  There is no separate math
+     nor code context, ‘preformatted’ should be used for math and code
+     context.  *Note Init File Expansion Contexts::.  There is no string
+     context as in string context simple formatting without the need for
+     per command information should be sufficient.  If $CONTEXT is
+     ‘undef’, the ‘normal’ context is assumed.
+
+     If $IN_QUOTES is true, the result is enclosed in quotes associated
      with customization variables ‘OPEN_QUOTE_SYMBOL’ and
      ‘CLOSE_QUOTE_SYMBOL’ (*note (texinfo)Customization of HTML Code
-     Inserted::).
-
-     If $HTML_ELEMENT is undefined and $IN_QUOTES is not set, the
-     formatted argument is output as is.
+     Inserted::).  Otherwise, no quotes are output.
 
    For example, to set ‘@sansserif{argument}’ to be formatted as
 ‘<code>ARGUMENT</code>’ in normal and preformatted context, with quotes
 in preformatted context, use:
 
-     texinfo_register_style_command_formatting('sansserif', 'code', 0,
+     texinfo_register_style_command_formatting('sansserif', 'code',
                                                'normal');
-     texinfo_register_style_command_formatting('sansserif', 'code', 1,
+     texinfo_register_style_command_formatting('sansserif', 'code',
                                                'preformatted');
+
+     texinfo_style_command_set_quoting('sansserif', 0, 'normal');
+     texinfo_style_command_set_quoting('sansserif', 1, 'preformatted');
 
    To output the formatted argument of ‘@t’ as is:
      foreach my $context ('normal', 'preformatted') {
-       texinfo_register_style_command_formatting ('t', undef,
-                                                  undef, $context);
+       texinfo_register_style_command_formatting ('t', undef, $context);
+       texinfo_style_command_set_quoting ('t', undef, $context);
      }
 
 
@@ -865,26 +938,33 @@ Texinfo tree elements that are not text container nor directly
 associated with an @-command can have information set on their
 formatting.  The first piece of information is whether their contents
 should be considered in code context (*note Init File Expansion
-Contexts::).  The other piece of information is the type of preformatted
+Contexts::).
+
+   Call ‘texinfo_register_type_code’ to set code context for an element:
+
+ -- Function: texinfo_register_type_code ($type, $code_type)
+     $TYPE is the type of the container.  If $CODE_TYPE is set, the
+     container contents are assumed to be in code context.  *Note Init
+     File Expansion Contexts::.
+
+   The other piece of information is the type of preformatted
 environment they are, analogous with the @-command names of ‘@example’
 or ‘@display’(1).
 
-   The function used is ‘texinfo_register_type_format_info’:
+   Call ‘texinfo_register_type_pre_class’ to set preformatted class:
 
- -- Function: texinfo_register_type_format_info ($type, $code_type,
-          $pre_class_type)
-     $TYPE is the type of the container.  If $CODE_TYPE is set, the
-     container contents are assumed to be in code context.  *Note Init
-     File Expansion Contexts::.  If $PRE_CLASS_TYPE is set, the HTML
-     ‘<pre>’ elements class attribute are based on $PRE_CLASS_TYPE, if
-     there are such HTML elements output for preformatted content of
+ -- Function: texinfo_register_type_pre_class ($type, $pre_class_type)
+     $TYPE is the type of the container.  If $PRE_CLASS_TYPE is set, the
+     HTML ‘<pre>’ elements class attribute are based on $PRE_CLASS_TYPE,
+     if there are such HTML elements output for preformatted content of
      $TYPE containers.
 
    For example, to set content appearing in-between node links in
 ‘@menu’, which is in the ‘menu_comment’ container type to be formatted
 in a code context, with preformatted type ‘menu-between’, use:
 
-     texinfo_register_type_format_info('menu_comment', 1, 'menu-between');
+     texinfo_register_type_code('menu_comment', 1);
+     texinfo_register_type_pre_class('menu_comment', 'menu-between');
 
    *Note (texi2any_internals)Texinfo::Parser Types of container
 elements::, for a description of container types.
@@ -911,14 +991,13 @@ of headers and navigation panels with customization variables (*note
    You can specify more precisely the labels and links output in
 navigation panels with simple code.  To explain how navigation panels
 are customized, we first describe how the document is organized and
-which directions are available as the directions is the basis for
+which directions are available as the direction is the basis for
 navigation panel customization.
 
 * Menu:
 
 * Output Units::
 * Directions::
-* Direction Strings Customization::
 * Simple Navigation Panel Customization::
 
 
@@ -1009,7 +1088,7 @@ called to format those output units.  They can appear in directions
 formatting (*note Navigation Panel Button Formatting::).
 
 
-File: texi2any_api.info,  Node: Directions,  Next: Direction Strings Customization,  Prev: Output Units,  Up: Simple headers customizations
+File: texi2any_api.info,  Node: Directions,  Next: Simple Navigation Panel Customization,  Prev: Output Units,  Up: Simple headers customizations
 
 5.2 Directions
 ==============
@@ -1017,7 +1096,26 @@ File: texi2any_api.info,  Node: Directions,  Next: Direction Strings Customizati
 A variety of data items, called “output units directions”, are
 associated with output units.  They may be used in the formatting
 functions, and/or associated with a button (*note Simple Navigation
-Panel Customization::).
+Panel Customization::).  “text directions” are used along with output
+units directions but are simpler and associated to text only.
+
+* Menu:
+
+* Default Directions::
+* Changing Global Directions Output Units::
+* Direction Strings::
+* Direction Strings Customization::
+* Adding Text And Global Output Units Directions::
+
+
+File: texi2any_api.info,  Node: Default Directions,  Next: Changing Global Directions Output Units,  Up: Directions
+
+5.2.1 Default Directions
+------------------------
+
+In the default case, there is one text direction:
+_Space_
+     An empty button.
 
    Each output unit direction has a name and a reference to the unit
 they point to, when such an unit exists.  The unit is either a global
@@ -1028,10 +1126,7 @@ the section structuring commands (‘@chapter’, ‘@unnumbered’...) or by
 the nodes if the node pointers are specified on ‘@node’ lines or in
 menus (*note (texinfo)Two Paths::).
 
-   Here is the list of global output units directions:
-
-_‘ ’_
-     An empty button.
+   Here is the list of the default global output units directions:
 
 _Top_
      Top output unit.
@@ -1055,7 +1150,7 @@ _Footnotes_
      Corresponds to the ‘Footnotes’ output unit (*note Output Units::).
 
 _Index_
-     The first output unit with ‘@printindex’.
+     Output unit with ‘@printindex’.
 
    Here is the list of relative output units directions:
 
@@ -1105,52 +1200,33 @@ first output unit in file.  For example, ‘FirstInFileNodeNext’ is the
 next node output unit relative to the first output unit in file.  The
 ‘FirstInFile’ directions are usually used in footers.
 
-* Menu:
+
+File: texi2any_api.info,  Node: Changing Global Directions Output Units,  Next: Direction Strings,  Prev: Default Directions,  Up: Directions
 
-* Output Unit Direction Information Type::
-* Direction Strings::
+5.2.2 Changing Global Directions Output Units
+---------------------------------------------
+
+The global direction associated output unit may be changed by specifying
+the Texinfo code name of a ‘@node’.  The direction should then be linked
+to the output unit of that node in headers.  Use
+‘texinfo_register_global_direction’ to change a direction link.
+
+ -- Function: texinfo_register_global_direction ($direction,
+          $texinfo_node_name)
+     $DIRECTION is a global direction (*note Directions::),
+     $TEXINFO_NODE_NAME is an optional node name Texinfo code.  The
+     $DIRECTION will point to the output unit associated to the
+     $TEXINFO_NODE_NAME node name, if set and the node exists in the
+     Texinfo document.
+
+   For example, to have the _Index_ direction be associated to the
+output unit of the ‘Main @emph{Index}’ node, call
+     texinfo_register_global_direction ('Index', 'Main @emph{Index}');
 
 
-File: texi2any_api.info,  Node: Output Unit Direction Information Type,  Next: Direction Strings,  Up: Directions
+File: texi2any_api.info,  Node: Direction Strings,  Next: Direction Strings Customization,  Prev: Changing Global Directions Output Units,  Up: Directions
 
-5.2.1 Output Unit Direction Information Type
---------------------------------------------
-
-The output unit directions also have types of information associated,
-which are in general set dynamically depending on the current output
-unit, for instance on the output unit whose navigation panel is being
-formatted:
-
-‘href’
-     A string that can be used as an href attribute linking to the
-     output unit corresponding to the direction.
-
-‘string’
-     A string representing the direction that can be used in context
-     where only entities are available (attributes).  *Note Init File
-     Expansion Contexts::.
-
-‘text’
-     A string representing the direction to be used in contexts with
-     HTML elements (preformatted and normal contexts).  *Note Init File
-     Expansion Contexts::.
-
-‘node’
-     Same as ‘text’, but selecting the node associated with the output
-     unit direction in priority.
-
-‘section’
-     Same as ‘text’, but selecting the sectioning command associated
-     with the output unit direction in priority.
-
-   ‘text’ and ‘string’ also have a variant with ‘_nonumber’ prepended,
-such as ‘text_nonumber’ without sectioning command number in the
-representation.
-
-
-File: texi2any_api.info,  Node: Direction Strings,  Prev: Output Unit Direction Information Type,  Up: Directions
-
-5.2.2 Direction Strings
+5.2.3 Direction Strings
 -----------------------
 
 Directions have strings associated, corresponding to their names,
@@ -1184,10 +1260,10 @@ direction variant::).  For example ‘FirstInFileNodeNext’ is associated
 with the same strings as ‘NodeNext’.
 
 
-File: texi2any_api.info,  Node: Direction Strings Customization,  Next: Simple Navigation Panel Customization,  Prev: Directions,  Up: Simple headers customizations
+File: texi2any_api.info,  Node: Direction Strings Customization,  Next: Adding Text And Global Output Units Directions,  Prev: Direction Strings,  Up: Directions
 
-5.3 Direction Strings Customization
-===================================
+5.2.4 Direction Strings Customization
+-------------------------------------
 
 The direction strings are used in the default case in navigation panel
 formatting, therefore replacing their values is a way to customize
@@ -1223,9 +1299,67 @@ use:
      texinfo_register_direction_string_info('Up', 'button', undef, 'Higher');
 
 
-File: texi2any_api.info,  Node: Simple Navigation Panel Customization,  Prev: Direction Strings Customization,  Up: Simple headers customizations
+File: texi2any_api.info,  Node: Adding Text And Global Output Units Directions,  Prev: Direction Strings Customization,  Up: Directions
 
-5.4 Simple Navigation Panel Customization
+5.2.5 Adding Text And Global Output Units Directions
+----------------------------------------------------
+
+Adding new directions is a two step process.  First, you should register
+the direction by calling ‘texinfo_register_text_direction’ or
+‘texinfo_register_global_direction’, and then you should set the strings
+associated to the direction with
+‘texinfo_register_direction_string_info’.
+
+   You add a new text direction by calling
+‘texinfo_register_text_direction’:
+ -- Function: texinfo_register_text_direction ($direction)
+     $DIRECTION is a new direction name.  The function registers the
+     $DIRECTION as a text direction (*note Directions::).
+
+   For example to add the ‘Home’ text direction, call:
+
+     texinfo_register_text_direction('Home');
+
+   You should then set the strings associated to the text direction
+(*note Direction Strings::) with
+‘texinfo_register_direction_string_info’.  For a text direction, you
+should at least set the ‘text’ associated string.  For example:
+
+     texinfo_register_direction_string_info('Home', 'text',
+      '<a href="https://myhomepage.example.com/">Home</a>', undef, 'normal');
+     texinfo_register_direction_string_info('Home', 'text',
+      'Home myhomepage.example.com', undef, 'string');
+
+   You add a global output unit direction by calling
+‘texinfo_register_global_direction’.  You associate the global output
+unit direction with a node name Texinfo code by giving the argument.
+The new direction will link to the output unit associated with the node
+(*note Changing Global Directions Output Units::).  For example, to add
+a new global direction ‘Tutorial’ associated to the ‘My First Program’
+‘@node’, call:
+
+     texinfo_register_global_direction ('Tutorial', 'My First Program');
+
+   You should then set the direction strings associated to the new
+direction:
+
+     texinfo_register_direction_string_info ('Tutorial', 'text', 'Tutorial');
+     texinfo_register_direction_string_info ('Tutorial', 'button', 'Tuto');
+     texinfo_register_direction_string_info ('Tutorial', 'accesskey', 't');
+
+   The following call adds a global direction without associating a node
+name:
+     texinfo_register_global_direction ('Global link');
+
+   This allows to specify the direction strings associated to the new
+direction even if the node name is not yet known.  *Note Setting Global
+Directions From Document Information::, for an example of association to
+a node name based on the document structure.
+
+
+File: texi2any_api.info,  Node: Simple Navigation Panel Customization,  Prev: Directions,  Up: Simple headers customizations
+
+5.3 Simple Navigation Panel Customization
 =========================================
 
 The “navigation panel” is the line of links (and labels) that typically
@@ -1241,19 +1375,37 @@ variables need to be set in addition:
 
 ‘ACTIVE_ICONS’
 ‘PASSIVE_ICONS’
-     Hash references with output unit directions as key (*note
+     Hash references with output unit and text directions as key (*note
      Directions::) and button image icons as values.  ‘ACTIVE_ICONS’ is
      used for directions actually linking to an output unit, and
      ‘PASSIVE_ICONS’ are used if there is no output unit to link to.
      The button images are interpreted as URLs.
+
+   If the customization variable ‘USE_ACCESSKEY’ is set, the ‘accesskey’
+attribute is used in navigation.  The ‘accesskey’ direction string is
+then used for the ‘accesskey’ attributes (*note Direction Strings::).
+The ‘rel’ direction string is used for ‘rel’ attributes.
 
    Several arrays and hashes enable even more precise control over the
 navigation panel buttons and their display.  They can be set as
 customization variables with ‘texinfo_set_from_init_file’.  *Note
 Setting Main Program String Variables::.
 
-   The following customization variables arrays determine the buttons
-present in the various navigation panels:
+* Menu:
+
+* Navigation Panels Buttons Arrays::
+* Setting The Navigation Panel Buttons::
+* Modifying The Navigation Panel Buttons::
+
+
+File: texi2any_api.info,  Node: Navigation Panels Buttons Arrays,  Next: Setting The Navigation Panel Buttons,  Up: Simple Navigation Panel Customization
+
+5.3.1 Navigation Panels Buttons Arrays
+--------------------------------------
+
+The following customization variables arrays determine the buttons
+present in the various navigation panels.  They should be set or
+modified to change the panels direction buttons:
 
 ‘SECTION_BUTTONS’
      Specifies the navigation panel buttons present at the beginning of
@@ -1277,72 +1429,97 @@ present in the various navigation panels:
      Specifies the buttons appearing at the beginning of special output
      units and, if the output is split, at the end of such units.
 
-‘LINKS_BUTTONS’
-     Used for ‘<link>’ elements if they are output in the HTML ‘<head>’.
-
 ‘TOP_BUTTONS’
 ‘TOP_FOOTER_BUTTONS’
      Specifies the buttons used in the top output unit (*note Output
      Units::).  ‘TOP_BUTTONS’ buttons are used for the header and
      ‘TOP_FOOTER_BUTTONS’ are used for the footer.
 
-   Each array specifies which buttons are included, and how they are
+
+File: texi2any_api.info,  Node: Setting The Navigation Panel Buttons,  Next: Modifying The Navigation Panel Buttons,  Prev: Navigation Panels Buttons Arrays,  Up: Simple Navigation Panel Customization
+
+5.3.2 Setting The Navigation Panel Buttons
+------------------------------------------
+
+Each array specifies which buttons are included, and how they are
 displayed.  Each array item is associated with a button of the
-navigation panel from left to right.  The meaning of the array item
-values is the following:
+navigation panel from left to right.  The simplest way to specify a
+button formatting is to use a direction name and let the navigation
+panel code formatting format the button based on the direction name.
 
-_string with an output unit direction_
-     If icons are not used, the button is a link to the corresponding
-     output unit whose text is the ‘text’ direction string (*note
-     Direction Strings::), surrounded by ‘[’ and ‘]’.  If the direction
-     is ‘ ’, the ‘[’ and ‘]’ are omitted.
+   An output unit direction string is associated to a link to the
+corresponding output unit, possibly formatted with an icon.  A direction
+text string is associated to the text.  Default (*note Default
+Directions::) and added directions (*note Adding Text And Global Output
+Units Directions::) can be used in buttons list arrays.
 
-     If icons are used, the button is an image whose file is determined
-     by the value associated with the output unit direction in the
-     ‘ACTIVE_ICONS’ variable hash if the link leads to an output unit,
-     or in the ‘PASSIVE_ICONS’ variable hash if there is no output unit
-     to link to.  If there is a link to the output unit, the icon links
-     to that output unit.  The button name and button description are
-     given as HTML attributes to have a textual description of the icon.
-     The corresponding strings correspond to the ‘button’ direction
-     string for the button name and the ‘description’ for a more
-     detailed description (*note Direction Strings::).
+   For example, the following sets the section header navigation panel
+to show the ‘Home’ text button value, followed by a link to the Top node
+output unit, a link to the next output unit, a space, and lastly a link
+to the table of contents output unit:
 
-_function reference_
-     The functions is called with one arguments, the converter object.
-     The function should return two scalars, the button text and a
-     boolean set if a delimiter is desired before the button.
+     texinfo_set_from_init_file('SECTION_BUTTONS',
+                 ['Home', 'Top', 'Next', 'Space', 'Contents']);
 
-_scalar reference_
-     The scalar value is printed.
+
+File: texi2any_api.info,  Node: Modifying The Navigation Panel Buttons,  Prev: Setting The Navigation Panel Buttons,  Up: Simple Navigation Panel Customization
 
-_array reference of length 2_
-     Here, the first array item should be a an output unit direction.
-     The text of the link depends on the second array item.
+5.3.3 Modifying The Navigation Panel Buttons
+--------------------------------------------
 
-     _reference to a text string_
-          A link to the output unit associated with the output unit
-          direction is generated with the corresponding text used for
-          the text link.
+If you want to modify the default navigation panel buttons instead of
+specifying all the buttons, you can get the converter buttons list
+(*note Getting Converter Default Variables Values::), copy them and
+insert or remove buttons.  It is important to copy the array and to
+never modify the defaults.
 
-     _reference to a function_
-          The functions is called with three arguments, the converter
-          object, the output unit direction and the source Texinfo tree
-          element (possibly undef).  The function should return two
-          scalars, the button text and a boolean set if a delimiter is
-          desired before the button.
+   A button specified as a string is not the only way to specify the
+button direction.  The button direction of default navigation panel
+button arrays may also be the first item of an array reference.  To get
+the button direction, you can therefore use the following snippet:
 
-   No delimiter is printed before the first button.  Leading space
-buttons mixed with directions not found may be omitted of the navigation
-panel output.
+     my $button_direction;
 
-   If the customization variable ‘USE_ACCESSKEY’ is set, the ‘accesskey’
-attribute is used in navigation.  The ‘accesskey’ direction string is
-then used for the ‘accesskey’ attributes (*note Direction Strings::).
+     if (ref($button) eq '') {
+       $button_direction = $button;
+     } elsif (ref($button) eq 'ARRAY') {
+       $button_direction = $button->[0];
+     }
 
-   Similarly, if the ‘USE_REL_REV’ customization variable is set, the
-‘rel’ attribute is used in navigation.  In that case the ‘rel’ direction
-string is used for the ‘rel’ attribute (*note Direction Strings::).
+   Here is an example that removes the ‘Up’ direction button and adds a
+‘Tutorial’ button after the ‘Next’ button:
+
+     use Texinfo::Convert::HTML;
+
+     my $converter_defaults = Texinfo::Convert::HTML->converter_defaults();
+
+     my $section_header_buttons_list
+        = $converter_defaults->{'SECTION_BUTTONS'};
+
+     my @modified_buttons_list;
+
+     foreach my $button (@{$section_header_buttons_list}) {
+       my $button_direction;
+
+       if (ref($button) eq '') {
+         $button_direction = $button;
+       } elsif (ref($button) eq 'ARRAY') {
+         $button_direction = $button->[0];
+       }
+
+       if ($button_direction ne 'Up') {
+         push @modified_buttons_list, $button;
+         if ($button_direction eq 'Next') {
+           push @modified_buttons_list, 'Tutorial';
+         }
+       }
+     }
+
+     texinfo_set_from_init_file('SECTION_BUTTONS', \@modified_buttons_list);
+
+   This concludes the simple navigation headers customization.  More
+advanced possibilities for customization are described later on (*note
+Customizing HTML Footers, Headers and Navigation Panels::).
 
 
 File: texi2any_api.info,  Node: User Defined Functions,  Next: User Defined Functions Common Tasks,  Prev: Simple headers customizations,  Up: Top
@@ -1456,7 +1633,7 @@ conversion, use ‘converter_document_warn’ or ‘converter_document_error’:
      message is a continuation of the previous registered message.
 
    To report a warning or an error in element conversion, use
-‘converter_line_warn’ or ‘converter_line_error’
+‘converter_line_warn’ or ‘converter_line_error’:
  -- Function: $CONVERTER->converter_line_error ($text, \%location_info,
           $continuation)
  -- Function: $CONVERTER->converter_line_warn ($text, \%location_info,
@@ -1482,17 +1659,16 @@ File: texi2any_api.info,  Node: Conversion Customization Variables,  Next: Encod
 7.2 Setting and Getting Conversion Customization Variables
 ==========================================================
 
-The customization variables values set during the conversion process may
-be different from the main program customization variables.  The general
-rule is that variables set in the main program, in particular from init
-files, are passed to the converter.  Some variables, however, only
-appear in the converter.  Some variables are also set in the converter
-based on the main program customization variables.  Finally, some
-variables should be set or reset during conversion, in particular when
-converting the tree representing the Texinfo document, when expanding
-the tree element corresponding to @-commands associated with
-customization variables (*note (texinfo)Customization Variables for
-@-Commands::).
+The conversion customization variables are set as follows.  First,
+variables set in the main program, in particular from init files, are
+passed to the converter.  Some variables are especially set in the
+converter to default values (*note Getting Converter Default Variables
+Values::).  Next, variables are set in the converter based on the main
+program customization variables values.  Finally, some variables should
+be set or reset during conversion, in particular when converting the
+tree representing the Texinfo document, when expanding the tree element
+corresponding to @-commands associated with customization variables
+(*note (texinfo)Customization Variables for @-Commands::).
 
    The functions described here should be used in user defined
 functions, but should not be used out of functions.  Conversely, the
@@ -1525,17 +1701,23 @@ function is ‘get_conf’:
 
      $converter->set_conf('footnotestyle', 'separate');
 
-   Some customization variables, in particular those associated with
-@-commands, can be reset to the value they had before starting the
-conversion.  For example, they are reset in order to obtain their value
-before the conversion.  Thet are also reset to the value they had before
-starting the conversion when their value at the end of the preambule or
-at the end of the document is needed, but there are no @-commands at
-those locations in the Texinfo manual.  If a value set by ‘set_conf’ is
-intended to be found when the customization variable value is reset,
-‘set_conf’ should be called early.  For example, when called from a
-user-defined function called at different stage, it should be called in
-the ‘setup’ stage (*note Init File Calling at Different Stages::).
+   Customization variables are mainly set and accessed during
+conversion, using the current value obtained from the command-line, init
+files or @-commands in the document.  However, they may also be accessed
+before starting the conversion for example for the conversion of the
+title obtained from commands such as ‘@settitle’.  In that case, the
+values customization variables had before the conversion, at the end of
+the preambule or at the end of the document could be used.
+
+   This has consequences on how early you should set the values for
+customizations variables in your code, especially for the customization
+variables associated with @-commands.  If a value set by ‘set_conf’ is
+intended to be found when pre-conversion value is needed, or preambule
+or end of document value is needed and there are are no @-commands at
+those locations in the Texinfo manual, ‘set_conf’ should be called
+early.  For example, when called from a user-defined function called at
+different stage, it should be called in the ‘setup’ stage (*note Init
+File Calling at Different Stages::).
 
    The values set in converter with ‘set_conf’ will not override
 command-line set customization variables, nor variables set early in
@@ -1566,10 +1748,10 @@ File: texi2any_api.info,  Node: Encoding File Path Strings,  Next: Decoding File
 --------------------------------
 
 In general, the strings in the customization functions are character
-strings.  For most purposes, this is right, and the encoding in output
-files is taken care of by the converter.  Operations on directories and
-file names, however, such as the creation of a directory or the opening
-of a file require binary strings.
+strings.  For most purposes, this is right, and output files content
+encoding is taken care of by the converter.  Operations on directories
+and file names, however, such as the creation of a directory or the
+opening of a file require binary strings.
 
    To encode file names consistently with file name encoding used in the
 conversion to HTML, there is a function ‘encoded_output_file_name’:
@@ -1591,8 +1773,8 @@ conversion to HTML, there is a function ‘encoded_output_file_name’:
 
    When calling external commands, the command line arguments should
 also be encoded.  To do similarly with other codes, the customization
-variable ‘MESSAGE_ENCODING’ should be used.  Already encoded file names
-may be used.  For example
+variable ‘COMMAND_LINE_ENCODING’ should be used.  Already encoded file
+names may be used.  For example
 
      use Encode qw(encode);
 
@@ -1606,7 +1788,7 @@ may be used.  For example
      .....
 
      my $call_start = "command --set '$action' ";
-     my $encoding = $converter->get_conf('MESSAGE_ENCODING');
+     my $encoding = $converter->get_conf('COMMAND_LINE_ENCODING');
      if (defined($encoding)) {
        $encoded_call_start = encode($encoding, $call_start);
      } else {
@@ -1626,14 +1808,14 @@ File: texi2any_api.info,  Node: Decoding File Path Strings,  Prev: Encoding File
 7.3.2 Decoding File Path Strings
 --------------------------------
 
-The binary strings that could be accessed correspond to the
-customization variables strings or arrays ‘INCLUDE_DIRECTORIES’,
-‘CSS_FILES’, ‘MACRO_EXPAND’ and ‘INTERNAL_LINKS’.  If they need to be
-decoded into character strings, for example to appear in error messages,
-it is possible to use the ‘COMMAND_LINE_ENCODING’ customization variable
-value as encoding name to mimic how the decoding of these strings from
-the command line is done in the main program and in the converters.
-*Note (texinfo)Global Customization Variables::.
+The following customization variables strings or arrays are binary
+strings: ‘INCLUDE_DIRECTORIES’, ‘CSS_FILES’, ‘MACRO_EXPAND’ and
+‘INTERNAL_LINKS’.  If they need to be decoded into character strings,
+for example to appear in error messages, it is possible to use the
+‘COMMAND_LINE_ENCODING’ customization variable value as encoding name to
+mimic how the decoding of these strings from the command line is done in
+the main program and in the converters.  *Note (texinfo)Global
+Customization Variables::.
 
    For example:
      my $macro_expand_fname = $converter->get_conf('MACRO_EXPAND');
@@ -1733,6 +1915,7 @@ explained in the next sections.
 * Target: Customizing Output Target Names.
 * External Node: Customizing External Node Output Names.
 * Special Elements: Customizing Special Elements Output Names.
+* Redirection: Customizing Node Redirection Files.
 
 
 File: texi2any_api.info,  Node: Customizing Output File Names,  Next: Customizing Output Target Names,  Up: Customizing Output-Related Names
@@ -1774,11 +1957,8 @@ Units::).
    In the user defined functions, the information that an output unit is
 associated with ‘@top’ or ‘@node Top’ may be determined with:
      $converter->unit_is_top_output_unit(\%output_unit);
-
    The information on tree elements may be interesting for those
 functions (*note Texinfo Tree Elements in User Defined Functions::).
-The ‘extra’ key ‘associated_section’ of a node element and
-‘associated_node’ of a sectioning command element may also be useful.
 
    The file name associated with a sectioning command is set together
 with the target, and is described in the next section.
@@ -1791,8 +1971,9 @@ File: texi2any_api.info,  Node: Customizing Output Target Names,  Next: Customiz
 
 Similar to file names, so-called target and id names may be set.  The
 “id” is placed where the item is located, while the “target” is used to
-construct references to that item.  The id and target are the same.  A
-function used to set both target and file name is also described here.
+construct references to that item.  An item id and target have the same
+value, therefore they tend to be used interchangeably in the following.
+A function used to set both target and file name is also described here.
 
    The following function reference is for target items (nodes, anchors,
 floats), including for external manuals:
@@ -1885,7 +2066,7 @@ non split.
      parts.
 
 
-File: texi2any_api.info,  Node: Customizing Special Elements Output Names,  Prev: Customizing External Node Output Names,  Up: Customizing Output-Related Names
+File: texi2any_api.info,  Node: Customizing Special Elements Output Names,  Next: Customizing Node Redirection Files,  Prev: Customizing External Node Output Names,  Up: Customizing Output-Related Names
 
 8.4 Customizing Special Elements Output Names
 =============================================
@@ -1903,6 +2084,33 @@ function reference is:
    To determine the variety of the special output unit processed, the
 output unit ‘special_unit_variety’ hash key can be used.  *Note Table
 16.1: Special Units Varieties.
+
+
+File: texi2any_api.info,  Node: Customizing Node Redirection Files,  Prev: Customizing Special Elements Output Names,  Up: Customizing Output-Related Names
+
+8.5 Customizing Node Redirection Files
+======================================
+
+In the default case, node redirection files are done for label commands
+(node, anchor and floats) if they are not output in a file that
+corresponds to the HTML Xref specification (*note (texinfo)HTML
+Splitting::).
+
+   You can customize the list of redirection files output by registering
+the function reference:
+
+ -- Function Reference: @redirection_files redirection_file_names
+          ($CONVERTER, \%ELEMENT, $ELEMENT_FILENAME, $NODE_FILENAME,
+          \@DEFAULT_REDIRECTION_FILES)
+     $CONVERTER is a converter object.  \%ELEMENT is the node tree
+     element.  $ELEMENT_FILENAME is the filename the element is output
+     in.  $NODE_FILENAME is the file name following the HTML Xref
+     specification for the element.  \@DEFAULT_REDIRECTION_FILES is the
+     list of redirection files generated in the default case.
+
+     The function should return the list of the redirection files.  It
+     can be empty, in which case there will not be any redirection file
+     generated for this element.
 
 
 File: texi2any_api.info,  Node: Init File Calling at Different Stages,  Next: Formatting HTML Output,  Prev: Customizing Output-Related Names,  Up: Top
@@ -1974,10 +2182,10 @@ File: texi2any_api.info,  Node: Formatting HTML Output,  Next: Customization and
 
 HTML output formatting in user-defined code should take into account the
 conversion context, can access converter information and use converter
-functions to convert Perl Texinfo trees.  There are also several
-conventions and constraints that user defined code should abide to when
-formatting HTML, in order to comply with customization option values,
-avoid modifying structures that should not be modified, and also to have
+functions to convert Texinfo trees.  There are also several conventions
+and constraints that user defined code should abide to when formatting
+HTML, in order to comply with customization option values, avoid
+modifying structures that should not be modified, and also to have
 information correctly registered in the converter.
 
    Formatting of HTML output should be used in formatting functions
@@ -2156,7 +2364,14 @@ information should not change during conversion.
           $document->indices_information().
 
      ‘sections_list’
-          List of the sectioning commands in the document.
+          List of the sectioning commands relations associated to each
+          of the document sectioning commands in document order.  *Note
+          Sectioning Commands Elements and Document Structure::.
+
+     ‘nodes_list’
+          List of the node relations in the document associated to each
+          of the ‘@node’ in document order.  *Note Node Elements and
+          Document Structure::.
 
      *Note (texi2any_internals)Texinfo::Document Getting document
      information:: on information available from the document.
@@ -2348,8 +2563,8 @@ To get the current output unit being converted, use
      ‘undef’.  Otherwise, returns the command name of the alignment
      context.
 
-   To determine if the conversion is in a context converted multiple
-times, use ‘in_multiple_conversions’:
+   To determine if in a context of multiple conversions, use
+‘in_multiple_conversions’:
  -- Function: $MULTIPLE_CONVERSION = $CONVERTER->in_multiple_conversions
           ()
      Return true if the Texinfo tree being converted is converted
@@ -2361,10 +2576,14 @@ times, use ‘in_multiple_conversions’:
      main expansion of the ‘@node’.  The main ‘@node’ element expansion
      occurs where the @-command is located.
 
-   To determine if the a mutiple expansion context is set, use
-‘in_multi_expanded’:
+     For another example, multiple conversion for index entries could
+     happen if there are more than one ‘@printindex’ for an index in the
+     converted manual.
+
+   To determine if in a specific multiple expanded context, use
+‘multi_expanded_region’:
  -- Function: $MULTI_EXPANDED_CONTEXT_INFORMATION =
-          $CONVERTER->in_multi_expanded ()
+          $CONVERTER->multi_expanded_region ()
      Return a string representing the multiple expanded context, or
      ‘undef’ if not in a multiple expanded context.
 
@@ -2372,6 +2591,10 @@ times, use ‘in_multiple_conversions’:
      However, it is possible to be in multiple conversions without being
      in a multiple expanded context, as a multiple expanded context
      needs to be set explicitly, and is not always needed.
+
+     Multiple expanded context happens for example in
+     automatically-generated menu description, captions in list of
+     floats or printindex converted more than once.
 
    To get the current paragraph and preformatted number, use
 ‘paragraph_number’ or ‘preformatted_number’:
@@ -2410,13 +2633,14 @@ to HTML with ‘convert_tree’:
 * Menu:
 
 * Texinfo Tree Conversion Functions::
-* Setting the Context for Conversion::
+* Setting the Expansion Context for Conversion::
 * Conversion to Plain Text::
 * Texinfo Tree Elements in User Defined Functions::
+* Tree Elements and Document Structure::
 * Output Units in User Defined Functions::
 
 
-File: texi2any_api.info,  Node: Texinfo Tree Conversion Functions,  Next: Setting the Context for Conversion,  Up: Converting Texinfo Trees
+File: texi2any_api.info,  Node: Texinfo Tree Conversion Functions,  Next: Setting the Expansion Context for Conversion,  Up: Converting Texinfo Trees
 
 10.4.1 Texinfo Tree Conversion Functions
 ----------------------------------------
@@ -2444,67 +2668,107 @@ indices, may appear more than once in the document and be converted more
 than once, if language changes, for example.
 
    For such cases, the function is ‘convert_tree_new_formatting_context’
-which sets the context appropriately.
+which creates a new document formatting context appropriately.
 ‘convert_tree_new_formatting_context’ ultimately calls ‘convert_tree’.
 
  -- Function: $CONVERTED_TEXT =
           $CONVERTER->convert_tree_new_formatting_context (\%ELEMENT,
-          $CONTEXT, $MULTIPLE_PASS, $GLOBAL_CONTEXT,
-          $BLOCK_COMMAND_NAME)
-     \%ELEMENT is a Texinfo tree element.  $CONTEXT describes the new
-     context setup to format out of the main conversion flow.
-     $MULTIPLE_PASS is an optional string that marks that the conversion
-     is done more than once.  It should be unique and suitable for
-     inclusion in targets and identifiers.  $GLOBAL_CONTEXT is an
-     optional string that marks that the formatting may be done in
-     advance, and can be redone.  $BLOCK_COMMAND_NAME is an optional
-     block command name that is used to initialized the new context.  It
-     can be useful, in particular, to propagate the topmost block
-     command in the new context.
+          $CONTEXT, $EXPANSION_CONTEXT_FLAGS, $MULTIPLE_PASS,
+          $GLOBAL_CONTEXT, $BLOCK_COMMAND_NAME)
+     \%ELEMENT is a Texinfo tree element.  $CONTEXT is a string that
+     describes the new context setup to format out of the main
+     conversion flow.  The value is used for debugging output only.
+     $EXPANSION_CONTEXT_FLAGS is an optional integer specifying the
+     expansion context that is wanted for the new document context, and
+     is described next (*note Setting the Expansion Context for
+     Conversion::).  $MULTIPLE_PASS is an optional string that marks
+     that the conversion is done more than once.  It should be unique
+     and suitable for inclusion in targets and identifiers.
+     $GLOBAL_CONTEXT is an optional string that marks that the
+     formatting may be done in advance, and can be redone.
+     $BLOCK_COMMAND_NAME is an optional block command name that is used
+     to initialized the new context.  It can be useful, in particular,
+     to propagate the topmost block command in the new context.
 
      The function returns \%ELEMENT converted, setting the conversion
      context according to the arguments.
 
-   *Note Setting the Context for Conversion:: on how to set a specific
-context for a Texinfo tree conversion.
-
 
-File: texi2any_api.info,  Node: Setting the Context for Conversion,  Next: Conversion to Plain Text,  Prev: Texinfo Tree Conversion Functions,  Up: Converting Texinfo Trees
+File: texi2any_api.info,  Node: Setting the Expansion Context for Conversion,  Next: Conversion to Plain Text,  Prev: Texinfo Tree Conversion Functions,  Up: Converting Texinfo Trees
 
-10.4.2 Setting the Context for Conversion
------------------------------------------
+10.4.2 Setting the Expansion Context for Conversion
+---------------------------------------------------
 
-Special container types are recognized by the converter and can be used
-to convert a Texinfo tree in a specific context.  Those types cannot
-appear in a regular Texinfo tree.  In general they should be the type of
-tree root elements setup by the user.
+The expansion context is not generally customizable, as it is implied by
+the Texinfo command being converted (*note Init File Expansion
+Contexts::).  However, it is possible to set the code or the string
+expansion context explicitly if needed.  You often need expansion in
+string context for HTML elements attributes.  The code expansion context
+is already set for @-commands such as ‘@code’ or ‘@example’.  However,
+it cannot be set automatically in every situation where it is relevant,
+in those cases you should set it explicitly.  For example, node names
+appearing in headings, most parts of the definition lines (except for
+the category), and index entries in index defined by ‘@defcodeindex’ in
+‘@printindex’ formatting should be formatted in code expansion context.
 
-   The types are:
+   To set code expansion in the main formatting document context, call
+‘convert_tree_in_code_context’:
 
-‘_code’
-     In this container, the conversion is done in a code context *Note
-     Init File Expansion Contexts::.  For a container tree element.
+ -- Function: $CONVERTED_TEXT = $CONVERTER->convert_tree_in_code_context
+          (\%ELEMENT, $EXPLANATION)
+     \%ELEMENT is a Texinfo tree element.  $EXPLANATION is optional, it
+     is a string explaining why the function was called, to help in case
+     of debugging.  The function sets code expansion context and returns
+     \%ELEMENT converted by ‘convert_tree’.
 
-‘_converted’
-     The text of this text element is considered to be already
-     formatted.
-
-‘_string’
-     In this container, the conversion is done in a string context.
-     *Note Init File Expansion Contexts::.  For a container tree
-     element.
-
-   These contexts are typically used together with converter conversion
-functions (*note Texinfo Tree Conversion Functions::).  For example:
-
+   In the following example, the content of an existing tree element is
+copied, text is prependended and the resulting new tree element is
+converted in code expansion context:
      my @contents = @{$element->{'contents'}};
-     push @contents, {'text' => ' <code>HTML</code> text ',
-                        'type' => '_converted'};
-     my $result = $converter->convert_tree({'type' => '_code',
-                                       'contents' => \@contents });
+     push @contents, Texinfo::TreeElement::new({'text' => ' HTML text '});
+     my $new_element = Texinfo::TreeElement::new({'contents' => \@contents});
+     my $result = $converter->convert_tree_in_code_context($new_element);
+     return "<p>".$result."</p>";
+
+   Since the main document expansion context should never be in string
+expansion context it is not possible to set string expansion context in
+the main formatting document context.
+
+   You can set the expansion context with
+‘convert_tree_new_formatting_context’ by setting the expansion context
+flags argument with flags set for the expansions you want.  You can set
+different flags concurrently, in case you want to set multiple
+explansion contexts.  The flags are:
+
+‘$Texinfo::Convert::HTML::CTXF_string’
+     Add this flag for an expansion in string context.
+
+‘$Texinfo::Convert::HTML::CTXF_code’
+     Add this flag for an expansion in code context.
+
+   For example:
+
+     # conversion in string context
+     my $result_string = $converter->convert_tree_new_formatting_context(
+                          $element, 'in string',
+                          $Texinfo::Convert::HTML::CTXF_string);
+
+     my $multi_flag = 0;
+     $multi_flag |= $Texinfo::Convert::HTML::CTXF_string;
+     $multi_flag |= $Texinfo::Convert::HTML::CTXF_code;
+     # conversion in code and string context
+     my $result_code_string
+         = $converter->convert_tree_new_formatting_context(
+                          $element, 'in code string', $multi_flag);
+
+     if ($converter->in_string()) {
+       return $result_string;
+     }
+     return "<i title=\"$result_string\">$text</i>\n"
+             . "<i title=\"$result_code_string\">again $text</i>\n";
 
 
-File: texi2any_api.info,  Node: Conversion to Plain Text,  Next: Texinfo Tree Elements in User Defined Functions,  Prev: Setting the Context for Conversion,  Up: Converting Texinfo Trees
+File: texi2any_api.info,  Node: Conversion to Plain Text,  Next: Texinfo Tree Elements in User Defined Functions,  Prev: Setting the Expansion Context for Conversion,  Up: Converting Texinfo Trees
 
 10.4.3 Conversion to Plain Text
 -------------------------------
@@ -2551,7 +2815,7 @@ afterwards by calling ‘Texinfo::Convert::Text::reset_options_encoding’:
                     $converter->{'convert_text_options'});
 
 
-File: texi2any_api.info,  Node: Texinfo Tree Elements in User Defined Functions,  Next: Output Units in User Defined Functions,  Prev: Conversion to Plain Text,  Up: Converting Texinfo Trees
+File: texi2any_api.info,  Node: Texinfo Tree Elements in User Defined Functions,  Next: Tree Elements and Document Structure,  Prev: Conversion to Plain Text,  Up: Converting Texinfo Trees
 
 10.4.4 Texinfo Tree Elements in User Defined Functions
 ------------------------------------------------------
@@ -2570,15 +2834,31 @@ information, but with a copy.  For example, the following is correct:
 
      push @{$element->{'contents'}}, {'text' => ' my added text'};
 
-   Nodes and sectioning elements hold information on the document
-structure (*note (texi2any_internals)Texinfo::Structuring METHODS::).
-For example, the following keys of the ‘extra’ sectioning elements hash
-can be interesting in several user-defined formatting and conversion
-functions:
+
+File: texi2any_api.info,  Node: Tree Elements and Document Structure,  Next: Output Units in User Defined Functions,  Prev: Texinfo Tree Elements in User Defined Functions,  Up: Converting Texinfo Trees
 
-‘section_childs’
-     For sectioning commands elements.  The children of the sectioning
-     element in the sectioning tree.
+10.4.5 Tree Elements and Document Structure
+-------------------------------------------
+
+You can find information on document structure associated to each node,
+sectioning and heading element by looking at the tree element ‘extra’
+information, and by accessing relations information associated to each
+of these elements.
+
+* Menu:
+
+* Sectioning Commands Elements and Document Structure::
+* Node Elements and Document Structure::
+* Heading Elements and Document Structure::
+
+
+File: texi2any_api.info,  Node: Sectioning Commands Elements and Document Structure,  Next: Node Elements and Document Structure,  Up: Tree Elements and Document Structure
+
+10.4.5.1 Sectioning Commands Elements and Document Structure
+............................................................
+
+The following keys of the ‘extra’ sectioning elements hash can be
+interesting in user-defined formatting and conversion functions:
 
 ‘section_level’
      The level of the section, taking into account ‘@raisesections’ and
@@ -2586,15 +2866,161 @@ functions:
      level 1 to ‘@chapter’ level sectioning commands.  *Note
      (texinfo)Raise/lower sections::.
 
-   Detailed information on the tree elements is available in the Texinfo
-Parser documentation, in particular a list of types and of information
-in the elements ‘extra’ hash (*note (texi2any_internals)Texinfo::Parser
-TEXINFO TREE::).
+   Most of the information on document structure associated to a
+sectioning command tree element is available in the sectioning command
+relations information associated to the sectioning command tree element.
+This is an hash reference obtained by calling
+‘converter_section_relations_of_section’:
+
+ -- Function: \%SECTION_RELATIONS =
+          $CONVERTER->converter_section_relations_of_section (\%ELEMENT)
+     Return the sectioning command relations information associated to
+     the sectioning command tree element \%ELEMENT, or ‘undef’ if it
+     cannot be found(1).
+
+   The following keys are in section relations hash references:
+
+‘element’
+     The sectioning command Texinfo tree element associated to the
+     section relations.
+
+‘associated_node’
+     Node relations information corresponding to the node associated to
+     the sectioning command.
+
+‘associated_part’
+     Part @-command relations information of the ‘@part’ preceding the
+     sectioning command.
+
+‘section_children’
+     The children of the section relations element in the sectioning
+     tree.  These children are also section relations.
+
+‘section_directions’
+     Hash reference with ‘up’, ‘next’ and ‘prev’ keys associated to the
+     corresponding section relations directions.
+
+‘toplevel_directions’
+     Hash reference with ‘up’, ‘next’ and ‘prev’ keys associated to
+     toplevel sectioning relations directions, for elements like ‘@top’,
+     ‘@chapter’, ‘@appendix’, not taking into account ‘@part’ elements.
+
+‘part_associated_section’
+     For ‘@part’ tree elements only.  Sectioning command relations
+     following the ‘@part’.
+
+‘part_following_node’
+     For ‘@part’ tree elements only.  Node relations of the node
+     associated to the ‘@part’.
+
+   Sections relations can also be retrieved by calling
+‘$document->sections_list()’ on the ‘$document’ obtained through
+‘get_info’ (*note Converter General Information::).
+
+   ---------- Footnotes ----------
+
+   (1) If there is a document associated to the converter and the tree
+element is actually a sectioning command tree element, the relations
+information should always be found.
 
 
-File: texi2any_api.info,  Node: Output Units in User Defined Functions,  Prev: Texinfo Tree Elements in User Defined Functions,  Up: Converting Texinfo Trees
+File: texi2any_api.info,  Node: Node Elements and Document Structure,  Next: Heading Elements and Document Structure,  Prev: Sectioning Commands Elements and Document Structure,  Up: Tree Elements and Document Structure
 
-10.4.5 Output Units in User Defined Functions
+10.4.5.2 Node Elements and Document Structure
+.............................................
+
+The following keys of the ‘extra’ node elements hash can be interesting
+in user-defined formatting and conversion functions:
+
+‘normalized’
+     Normalized node name.  *Note (texinfo)HTML Xref::.
+
+   Most of the information on document structure associated to a ‘@node’
+tree element is available in the node relations information associated
+to the node tree element.  This is an hash reference obtained by calling
+‘converter_node_relations_of_node’:
+
+ -- Function: \%NODE_RELATIONS =
+          $CONVERTER->converter_node_relations_of_node (\%ELEMENT)
+     Return the node relations information associated to the node tree
+     element \%ELEMENT, or ‘undef’ if it cannot be found(1).
+
+   The following keys are in node relations hash references:
+
+‘element’
+     The ‘@node’ Texinfo tree element associated to the node relations.
+
+‘associated_section’
+     Sectioning command relations information corresponding to the
+     sectioning command associated to the node.
+
+‘associated_title_command’
+     Sectioning command, heading command or ‘@xrefname’ tree element
+     following the node.
+
+‘node_preceding_part’
+     Part @-command relations information of the ‘@part’ associated to
+     the node.
+
+‘menus’
+     A list of menu tree elements found in the node.
+
+‘node_directions’
+     Hash reference with ‘up’, ‘next’ and ‘prev’ keys associated to the
+     corresponding node relations directions.
+
+‘node_description’
+     Tree element holding a description of the node, either a
+     ‘@nodedescription’ or a ‘@nodedescriptionblock’.
+
+‘node_long_description’
+     Tree element holding a long description of the node, corresponding
+     to a ‘@nodedescriptionblock’ tree element.
+
+   Nodes relations can also be retrieved by calling
+‘$document->nodes_list()’ on the ‘$document’ obtained through ‘get_info’
+(*note Converter General Information::).
+
+   ---------- Footnotes ----------
+
+   (1) If there is a document associated to the converter, the tree
+element is actually a ‘@node’ tree element and is not empty, the
+relations information should always be found.
+
+
+File: texi2any_api.info,  Node: Heading Elements and Document Structure,  Prev: Node Elements and Document Structure,  Up: Tree Elements and Document Structure
+
+10.4.5.3 Heading Elements and Document Structure
+................................................
+
+Information on document structure associated to an heading command or to
+an ‘@xrefname’ command tree element is available in the heading
+relations information associated to the tree element.  This is an hash
+reference obtained by calling ‘converter_heading_relations_of_heading’:
+
+ -- Function: \%HEADING_RELATIONS =
+          $CONVERTER->converter_heading_relations_of_heading (\%ELEMENT)
+     Return the heading relations information associated to the heading
+     tree element \%ELEMENT, or ‘undef’ if it cannot be found(1).
+
+   The following keys are in heading relations hash references:
+
+‘element’
+     The Texinfo tree element associated to the heading relations.
+
+‘associated_anchor_command’
+     Node relations associated to the heading or ‘@xrefname’ command.
+
+   ---------- Footnotes ----------
+
+   (1) If there is a document associated to the converter, the tree
+element is actually a heading tree element, the relations information
+should always be found.
+
+
+File: texi2any_api.info,  Node: Output Units in User Defined Functions,  Prev: Tree Elements and Document Structure,  Up: Converting Texinfo Trees
+
+10.4.6 Output Units in User Defined Functions
 ---------------------------------------------
 
 Some information is available only in output units.  Finding an output
@@ -2641,7 +3067,7 @@ get_element_root_command_element::).
 ‘unit_filename’
      The associated file name.
 
-‘unit_directions’
+‘tree_unit_directions’
      Hash with ‘next’ and ‘prev’ for the next and previous output units
      in document order.
 
@@ -2649,7 +3075,7 @@ get_element_root_command_element::).
      The variety of the special output unit.  For special units only.
      *Note Table 16.1: Special Units Varieties.
 
-   *note (texi2any_internals)Texinfo::Structuring METHODS:: for more on
+   *note (texi2any_internals)Texinfo::OutputUnits METHODS:: for more on
 document structure information held by output units.
 
 
@@ -2686,14 +3112,14 @@ called if the replacement functions do not keep a similar operation.
 
 * Menu:
 
-* Registering Specific Formating Functions::
+* Registering and Getting Specific Formating Functions::
 * Basic Formatting Customization::
 
 
-File: texi2any_api.info,  Node: Registering Specific Formating Functions,  Next: Basic Formatting Customization,  Up: Customization and Use of Formatting Functions
+File: texi2any_api.info,  Node: Registering and Getting Specific Formating Functions,  Next: Basic Formatting Customization,  Up: Customization and Use of Formatting Functions
 
-11.1 Registering Specific Formating Functions
-=============================================
+11.1 Registering and Getting Specific Formating Functions
+=========================================================
 
 User defined formatting functions are registered with
 ‘texinfo_register_formatting_function’:
@@ -2725,15 +3151,15 @@ documented in the following sections of the manual, depending on where
 they are relevant.
 
 
-File: texi2any_api.info,  Node: Basic Formatting Customization,  Prev: Registering Specific Formating Functions,  Up: Customization and Use of Formatting Functions
+File: texi2any_api.info,  Node: Basic Formatting Customization,  Prev: Registering and Getting Specific Formating Functions,  Up: Customization and Use of Formatting Functions
 
 11.2 Basic Formatting Customization
 ===================================
 
 The following formatting functions references handle basic formatting
 and are called from diverse formatting and conversion functions.  *Note
-Registering Specific Formating Functions:: for information on how to
-register and get the functions references.
+Registering and Getting Specific Formating Functions:: for information
+on how to register and get the functions references.
 
    All the functions take a converter object as their first argument.
 
@@ -2764,8 +3190,8 @@ register and get the functions references.
 
           In the default case, if the $TARGET or $ID are specified, a
           copiable anchor will be generated and injected into the
-          heading.  In the case both are specified, $ID is preferred
-          over $TARGET, as it is closer to the element the user sees the
+          heading.  If both are specified, $ID is preferred over
+          $TARGET, as it is closer to the element the user sees the
           anchor on.
 
      This function reference can be called for ‘@node’ and sectioning
@@ -2790,8 +3216,7 @@ register and get the functions references.
           For performance reasons, this function reference may not be
           called everywhere text is protected.  For those cases, the
           calling function should also be redefined to call
-          ‘&{$converter->formatting_function('format_protect_text')}(...)’
-          instead of another function(1).
+          ‘&{$converter->formatting_function('format_protect_text')}(...)’(1).
 
      *Note Texinfo::Convert::Converter::xml_protect_text:
      (texi2any_internals)Texinfo::Convert::Converter $protected_text =
@@ -2803,7 +3228,7 @@ register and get the functions references.
 
       -- Function Reference: $TEXT format_separate_anchor ($CONVERTER,
                $ID, $CLASS)
-          ID is the identifier.  $CLASS is an optional class to be used
+          $ID is the identifier.  $CLASS is an optional class to be used
           in an HTML class attribute.
 
           Return an anchor with identifier $ID.
@@ -2854,8 +3279,8 @@ sometime be necessary to have some code run when the element is first
 encountered.
 
    For @-commands with both a command name and a type, the type is used
-as selector for the formating function for ‘def_line’,
-‘definfoenclose_command’ and ‘index_entry_command’ types.
+as selector for the formating function.  This corresponds to the
+‘def_line’, ‘definfoenclose_command’ and ‘index_entry_command’ types.
 
 * Menu:
 
@@ -2879,6 +3304,8 @@ formatting.
 * Command Tree Element Opening Functions::
 * Heading Commands Formatting::
 * Target Tree Element Link::
+* Commands Without Arguments Formatting::
+* Simple Commands with Braces Formatting::
 * Specific Formatting for Indices::
 * Image Formatting::
 
@@ -2963,6 +3390,14 @@ arguments and contents have been formatted, are registered with
      @-commands with arguments, but not for all, for example ‘@anchor’
      argument is only available as ‘monospacestring’.
 
+     Accent commands do not have any formatted argument prepared,
+     because the formatting of accent commands taking arguments is
+     usually done by calling the ‘convert_accents’ function.  *Note
+     Texinfo::Convert::Converter::convert_accents:
+     (texi2any_internals)Texinfo::Convert::Converter $result =
+     $converter->convert_accents($accent_command, \&format_accents,
+     $in_upper_case).
+
      $CONTENT is the @-command formatted contents.  It corresponds to
      the contents of block @-commands, and to Texinfo code following
      ‘@node’, sectioning commands, ‘@tab’ and ‘@item’ in ‘@enumerate’
@@ -2972,6 +3407,7 @@ arguments and contents have been formatted, are registered with
 
 ‘@abbr’              normal            normal,
                                        string
+accent @-command
 ‘@acronym’           normal            normal,
                                        string
 ‘@anchor’            monospacestring
@@ -2990,6 +3426,7 @@ arguments and contents have been formatted, are registered with
 ‘@item’
 ‘@itemx’
 ‘@link’              monospace         normal         filenametext
+‘@namedanchor’       monospacestring   normal
 ‘@printindex’
 ‘@pxref’             monospace         normal         normal         filenametext   normal
 ‘@ref’               monospace         normal         normal         filenametext   normal
@@ -3020,14 +3457,26 @@ reference should first be retrieved using ‘command_conversion’:
                                           $command, $args, $content);
 
    It is possible to have access to the default conversion function
-reference.  The function used is:
+reference.  The function used is ‘default_command_conversion’:
 
  -- Function: \&DEFAULT_COMMAND_CONVERSION =
           $CONVERTER->default_command_conversion ($COMMAND_NAME)
+ -- Function: \&DEFAULT_COMMAND_CONVERSION =
+          Texinfo::Convert::HTML::default_command_conversion (undef,
+          $COMMAND_NAME)
      $COMMAND_NAME is the @-command name without the @.  Returns the
      default conversion function reference for $COMMAND_NAME, or ‘undef’
      if there is none, which should only be the case for @-commands
      ignored in HTML.
+
+   For example, to use the same conversion function for
+‘@setchapternewpage’ as for ‘@documentlanguage’, a function that set the
+customization variable to the command argument:
+     use Texinfo::Convert::HTML;
+
+     texinfo_register_command_formatting('setchapternewpage',
+          Texinfo::Convert::HTML::default_command_conversion(undef,
+                                                    'documentlanguage'));
 
 
 File: texi2any_api.info,  Node: Command Tree Element Opening Functions,  Next: Heading Commands Formatting,  Prev: Command Tree Element Conversion Functions,  Up: Command Tree Element Conversion
@@ -3060,9 +3509,12 @@ containers formatting (*note Inline Text Containers Formatting::).
      The $TEXT returned is prepended to the formatting of the @-command.
 
    It is possible to have access to the default opening function
-reference.  The function used is:
+reference.  The function used is ‘default_command_open’:
  -- Function: \&DEFAULT_COMMAND_OPEN = $CONVERTER->default_command_open
           ($COMMAND_NAME)
+ -- Function: \&DEFAULT_COMMAND_OPEN =
+          Texinfo::Convert::HTML::default_command_open (undef,
+          $COMMAND_NAME)
      $COMMAND_NAME is the @-command name without the @.  Returns the
      default opening function reference for $COMMAND_NAME, or ‘undef’ if
      there is none.
@@ -3139,7 +3591,7 @@ done in the sectioning commands conversion function only.
                       $converter->current_filename(), $level, "</div>\n");
 
 
-File: texi2any_api.info,  Node: Target Tree Element Link,  Next: Specific Formatting for Indices,  Prev: Heading Commands Formatting,  Up: Command Tree Element Conversion
+File: texi2any_api.info,  Node: Target Tree Element Link,  Next: Commands Without Arguments Formatting,  Prev: Heading Commands Formatting,  Up: Command Tree Element Conversion
 
 12.1.4 Target Tree Element Link
 -------------------------------
@@ -3162,7 +3614,7 @@ Output Units in User Defined Functions::).
 ‘label_command’:
 
  -- Function: \%ELEMENT = $CONVERTER->label_command ($LABEL)
-     Return the element in the tree that $LABEL refers to.
+     Return the element in the tree that the $LABEL string refers to.
 
    For example:
      my $node_element = $converter->label_command('Some-node_003f');
@@ -3173,7 +3625,7 @@ argument as the extra ‘normalized’ element key.
 
    For example, the first ‘@xref’ argument ‘normalized’ element key may
 be used to get the node or anchor element it points to:
-     my $arg_node = $xref_tree_element->{'args'}->[0];
+     my $arg_node = $xref_tree_element->{'contents'}->[0];
      if ($arg_node and $arg_node->{'extra'}
          and defined($arg_node->{'extra'}->{'normalized'})) {
        my $target_node
@@ -3213,9 +3665,11 @@ be used as link target, use ‘command_id’, ‘command_filename’ and
      optional identifier that overrides the target identifier if set.
 
    To get the text of tree elements that may be used as link
-description, use ‘command_text’:
+description, use ‘command_text’ or ‘command_name’:
 
  -- Function: $RESULT = $CONVERTER->command_text (\%TARGET_ELEMENT,
+          $TYPE)
+ -- Function: $RESULT = $CONVERTER->command_name (\%TARGET_ELEMENT,
           $TYPE)
      Return the information to be used for a hyperlink to
      \%TARGET_ELEMENT.  The information returned depends on $TYPE:
@@ -3227,20 +3681,23 @@ description, use ‘command_text’:
           Return text in string context.  *Note Init File Expansion
           Contexts::.
 
+     _text_nonumber_
+          Return text without the sectioning command number.
+
+     _string_nonumber_
+          Return text in string context without the sectioning command
+          number.
+
+     If ‘command_name’ is called, the text corresponding to the element
+     name is returned for commands with different arguments for the name
+     and the cross-reference (‘@namedanchor’).  For other @-commands,
+     the result is the same as ‘command_text’.
+
    Using those functions, a target element hyperlink can be constructed
 as:
      my $target_text = $converter->command_text($target_element);
      my $target_href = $converter->command_href($target_element);
      my $hyperlink = "<a href=\"$target_href\">$target_text</a>";
-
-   To get a Texinfo tree of elements that may be used as link
-description, use ‘command_tree’:
-
- -- Function: $RESULT = $CONVERTER->command_tree (\%TARGET_ELEMENT,
-          $NO_NUMBER)
-     Return the a Texinfo tree to be used for a hyperlink to
-     \%TARGET_ELEMENT.  If $NO_NUMBER is set, return a Texinfo elements
-     tree representing text without a chapter number being included.
 
    To obtain the top level command element associated with a footnote,
 float or index entry target element, use ‘command_root_element_command’:
@@ -3281,13 +3738,29 @@ For example:
           (\%TARGET_ELEMENT)
      Return the node element associated with \%TARGET_ELEMENT.
 
-   For elements that are not target elements, use
-‘get_element_root_command_element’ to get the root level Perl tree
-element and the output unit containing the element:
+   To get the description associated with a target element, typically
+the ‘@nodedescription’ associated with a ‘@node’, use
+‘command_description’:
 
- -- Function: \%TOP_LEVEL_ELEMENT, \%OUTPUT_UNIT =
+ -- Function: $RESULT = $CONVERTER->command_description
+          (\%TARGET_ELEMENT, $TYPE)
+     Return the description of \%TARGET_ELEMENT.  The precise formatting
+     depends on $TYPE:
+
+     _text_
+          Return text.
+
+     _string_
+          Return text in string context.  *Note Init File Expansion
+          Contexts::.
+
+   For elements that are not target elements, use
+‘get_element_root_command_element’ to get the root level tree element
+and the output unit containing the element:
+
+ -- Function: \%OUTPUT_UNIT, \%TOP_LEVEL_ELEMENT =
           $CONVERTER->get_element_root_command_element (\%ELEMENT)
-     Return the top level element and output unit a Texinfo tree
+     Return the output unit and top level element a Texinfo tree
      \%ELEMENT is in.  Both the top level element and the output unit
      may be undefined, depending on how the converter is called and on
      the Texinfo tree.  The top level element returned is also
@@ -3303,9 +3776,88 @@ identifier for the formatting of the ‘@printindex’ Texinfo tree element:
      my $index_element_id = $converter->command_id($root_command);
 
 
-File: texi2any_api.info,  Node: Specific Formatting for Indices,  Next: Image Formatting,  Prev: Target Tree Element Link,  Up: Command Tree Element Conversion
+File: texi2any_api.info,  Node: Commands Without Arguments Formatting,  Next: Simple Commands with Braces Formatting,  Prev: Target Tree Element Link,  Up: Command Tree Element Conversion
 
-12.1.5 Specific Formatting for Indices
+12.1.5 Commands Without Arguments Formatting
+--------------------------------------------
+
+The information on commands without arguments formatting obtained from
+defaults and customization (*note Simple Customization for Commands
+Without Arguments::) can be accessed through the
+‘no_arg_commands_formatting’ key of the converter.  The value is a hash,
+with command name keys (without @).  The value associated to a command
+name is also a hash with the following keys corresponding to expansion
+contexts (*note Init File Expansion Contexts::):
+
+‘normal’
+     Formatting for the normal context.
+
+‘preformatted’
+     Formatting for the code, preformatted and math context.
+
+‘string’
+     Formatting for the string context.
+
+   The value associated is also a hash, with the following keys:
+
+‘text’
+     HTML text, possibly with elements (not in the string expansion
+     context) corresponding to the @-command.  Can be directly specified
+     or obtained through translation, and also possibly through
+     translation and conversion.
+
+‘element’
+     HTML element.  Directly specified.
+
+   for example, for the ‘@equiv’ command in preformatted context:
+     if ($converter->in_preformatted_context() or $converter->in_math()) {
+       my $specification
+        = $converter->{'no_arg_commands_formatting'}->{'equiv'}
+                                                  ->{'preformatted'};
+       my $text = '';
+       if (exists($specification->{'text'})) {
+         $text = $specification->{'text'};
+       }
+       if (exists($specification->{'element'})) {
+         return '<'.$specification->{'element'}.'>'
+            . $text . '</'.$specification->{'element'}.'>';
+       } else {
+         return $text;
+       }
+     }
+
+
+File: texi2any_api.info,  Node: Simple Commands with Braces Formatting,  Next: Specific Formatting for Indices,  Prev: Commands Without Arguments Formatting,  Up: Command Tree Element Conversion
+
+12.1.6 Simple Commands with Braces Formatting
+---------------------------------------------
+
+The information on commands without arguments formatting obtained from
+defaults and customization (*note Simple Output Customization for Simple
+Commands with Braces::) can be accessed through the
+‘style_commands_formatting’ key of the converter.  The value is a hash,
+with command name keys (without @).  The value associated to a command
+name is also a hash with the following keys corresponding to expansion
+contexts (*note Init File Expansion Contexts::):
+
+‘normal’
+     Formatting for the normal context.
+
+‘preformatted’
+     Formatting for the code, preformatted and math context.
+
+   The value associated is also a hash, with the following keys:
+
+‘element’
+     HTML element.
+
+‘quote’
+     Set if the argument is expected to be in quotes.
+
+
+File: texi2any_api.info,  Node: Specific Formatting for Indices,  Next: Image Formatting,  Prev: Simple Commands with Braces Formatting,  Up: Command Tree Element Conversion
+
+12.1.7 Specific Formatting for Indices
 --------------------------------------
 
 Index formatting customization is achieved through registering a
@@ -3330,7 +3882,7 @@ usually used for index formatting are available through
 
 File: texi2any_api.info,  Node: Image Formatting,  Prev: Specific Formatting for Indices,  Up: Command Tree Element Conversion
 
-12.1.6 Image Formatting
+12.1.8 Image Formatting
 -----------------------
 
 Image ‘@image’ command formatting is customized by registering a
@@ -3417,18 +3969,20 @@ reference should first be retrieved using ‘type_conversion’:
      be the case for types ignored in HTML not defined by the user.
 
    It is possible to have access to the default conversion function
-reference.  The function used is:
+reference.  The function used is ‘default_type_conversion’:
 
  -- Function: \&DEFAULT_TYPE_CONVERSION =
           $CONVERTER->default_type_conversion ($TYPE)
+ -- Function: \&DEFAULT_TYPE_CONVERSION =
+          Texinfo::Convert::HTML::default_type_conversion (undef, $TYPE)
      $TYPE is the element type.  Returns the default conversion function
      reference for $TYPE, or ‘undef’ if there is none, which should only
      be the case for types ignored in HTML.
 
    Here is an example of paragraph formatting that prepends some HTML
 code to each paragraph and formats in code context (*note Setting the
-Context for Conversion::).  It also shows how string context can be
-taken into account.
+Expansion Context for Conversion::).  It also shows how string context
+can be taken into account.
 
      sub my_tree_element_convert_paragraph_type($$$$)
      {
@@ -3443,11 +3997,10 @@ taken into account.
          return $content;
        }
 
-       my @contents = {$element->{'contents'}};
-       push @contents, {'text' => ' <code>HTML</code> text ',
-                        'type' => '_converted'};
-       my $result = $converter->convert_tree({'type' => '_code',
-                                        'contents' => \@contents });
+       my @contents = @{$element->{'contents'}};
+       push @contents, Texinfo::TreeElement::new({'text' => ' HTML text '});
+       my $new_element = Texinfo::TreeElement::new({'contents' => \@contents});
+       my $result = $converter->convert_tree_in_code_context($new_element);
        return "<p>".$result."</p>";
      }
 
@@ -3478,9 +4031,11 @@ container type is first encountered are registered with
      container.
 
    It is possible to have access to the default opening function
-reference.  The function used is:
+reference.  The function used is ‘default_type_open’:
  -- Function: \&DEFAULT_TYPE_OPEN = $CONVERTER->default_type_open
           ($TYPE)
+ -- Function: \&DEFAULT_TYPE_OPEN =
+          Texinfo::Convert::HTML::default_type_open (undef, $TYPE)
      $COMMAND_NAME is the element type.  Returns the default opening
      function reference for $TYPE, or ‘undef’ if there is none.
 
@@ -3506,7 +4061,7 @@ with text are both converted by the function reference registered for
    The definition and registration of a conversion function for all the
 tree elements holding text should be along:
 
-     sub my_convert_text($$$)
+     sub my_convert_text($$$$)
      {
        my $converter = shift;
        my $type = shift;
@@ -3686,11 +4241,10 @@ completed:
          return $prepended.$content;
        }
 
-       my @contents = {$element->{'contents'}};
-       push @contents, {'text' => ' <code>HTML</code> text ',
-                        'type' => '_converted'};
-       my $result = $converter->convert_tree({'type' => '_code',
-                                        'contents' => \@contents });
+       my @contents = @{$element->{'contents'}};
+       push @contents, Texinfo::TreeElement::new({'text' => ' HTML text '});
+       my $new_element = Texinfo::TreeElement::new({'contents' => \@contents});
+       my $result = $converter->convert_tree_in_code_context($new_element);
        return "<p>".$prepended.$result."</p>";
      }
 
@@ -3743,7 +4297,7 @@ reference.  The function used is:
      $UNIT_TYPE is the output unit type.  Returns the default conversion
      function reference for $UNIT_TYPE, or ‘undef’ if there is none.
 
-   Nomal output units with output unit type ‘unit’ default conversion
+   Normal output units with output unit type ‘unit’ default conversion
 involves calling the formatting reference ‘format_element_footer’ (*note
 Element Header and Footer Formatting::).
 
@@ -3890,8 +4444,7 @@ Command             Name                        Selectors                  Value
 ‘printindex’        ‘formatted_index_entries’   index_entry (index entry   integer
                                                 hash)
 ‘top’               ‘in_skipped_node_top’                                  integer
-‘nodedescription’   ‘formatted_nodedescriptions’element                    integer
-                                                (‘@nodedescription’ tree
+‘nodedescription’   ‘formatted_nodedescriptions’element (‘@node’ tree      integer
                                                 element)
 
    These shared information data correspond to:
@@ -3917,8 +4470,8 @@ Command             Name                        Selectors                  Value
      Set to 1 in a ‘Top’ node being skipped, in case
      ‘NO_TOP_NODE_OUTPUT’ is set.
 ‘formatted_nodedescriptions’
-     Associate a ‘@nodedescription’ tree element to the number of time
-     it was formatted.
+     Associate a ‘@node’ tree element to the number of time its
+     description was formatted.
 
 
 File: texi2any_api.info,  Node: Translations in Output and Customization,  Next: Customizing Footnotes, Tables of Contents and About,  Prev: Shared Conversion State,  Up: Top
@@ -4000,6 +4553,11 @@ already be Texinfo tree elements.
            { 'homepage' => { 'text' => $converter->get_conf('PACKAGE_URL') },
              'program' => { 'text' => $converter->get_conf('PROGRAM') }});
 
+   When combining conversion and translation, it can be useful to insert
+already converted text.  A special text element with type ‘_converted’
+can be used for that purpose, the text of this text element is
+considered to be already formatted.
+
    An example of combining conversion with translation:
      $converter->convert_tree($converter->cdt(
             '{explained_string} ({explanation})',
@@ -4032,6 +4590,8 @@ To customize strings translations, register the
  -- Function Reference: $TRANSLATED_STRING format_translate_message
           ($CONVERTER, $STRING, $LANG, $TRANSLATION_CONTEXT)
      $STRING is the string to be translated, $LANG is the language.
+     $LANG may be ‘undef’ or the empty string, if ‘@documentlanguage’ is
+     not set.  In that case you can return the string untranslated.
      $TRANSLATION_CONTEXT is an optional translation context.
 
      The result returned should be the translated string.  The result
@@ -4044,8 +4604,8 @@ To customize strings translations, register the
    This function reference is not set in the default case, in the
 default case ‘translate_string’ from the ‘Texinfo::Translations’ module
 is called (*note Internationalization of Strings Function::).  *Note
-Registering Specific Formating Functions:: for information on how to
-register and get the function reference.
+Registering and Getting Specific Formating Functions:: for information
+on how to register and get the function reference.
 
    Here is an example with new translated strings added and definition
 of ‘format_translate_message’ to translate the strings:
@@ -4067,6 +4627,7 @@ of ‘format_translate_message’ to translate the strings:
      sub my_format_translate_message($$$;$)
      {
        my ($self, $string, $lang, $translation_context) = @_;
+       return $string if (!defined($lang) or $lang eq '');
        $translation_context = '' if (!defined($translation_context));
        if (exists($translations{$lang})
            and exists($translations{$lang}->{$string})
@@ -4209,10 +4770,11 @@ File: texi2any_api.info,  Node: Special Units Information Customization,  Next: 
 ============================================
 
 To customize special output units formatting, a simple possibility is to
-change the information associated with the special output units.
+change the information associated with the special output units.  Two
+types of item can be customized, simple items and Texinfo code.  The
+Texinfo code is translated and converted.
 
-   The following items common to all the special units may be
-customized:
+   The following simple items may be customized:
 
 ‘class’
      String for special element HTML class attributes.
@@ -4220,12 +4782,6 @@ customized:
 ‘direction’
      Direction corresponding to the special element.  *Note
      Directions::.
-
-‘heading’
-     Special element heading Texinfo code.
-
-‘heading_tree’
-     Special element heading Texinfo tree.
 
 ‘order’
      Index determining the sorting order of special elements.
@@ -4238,13 +4794,13 @@ customized:
      A string representing the target of the special element, typically
      used as id attribute and in href attribute.
 
-   The heading string is set with ‘heading’, and should be a Texinfo
-code string.  ‘heading_tree’ cannot be set directly, but can be
-retrieved.  It is determined from ‘heading’ after translation and
-conversion to a Texinfo tree.
+   The following Texinfo code item may be customized:
 
-   To set the information, use ‘texinfo_register_special_unit_info’ in
-an init file:
+‘heading’
+     Special element heading Texinfo code.
+
+   To set both type of information, use
+‘texinfo_register_special_unit_info’ in an init file:
 
  -- Function: texinfo_register_special_unit_info ($item_type,
           $special_unit_variety, $value)
@@ -4254,24 +4810,36 @@ an init file:
      value as a non-empty value is needed for the other items for
      formatting.
 
-   To get the list of varieties, use ‘get_special_unit_info_varieties’:
+   To get the list of varieties, use ‘get_special_unit_info_varieties’
+on a simple item:
 
  -- Function: $LIST = $CONVERTER->get_special_unit_info_varieties
           ($ITEM_TYPE)
-     $ITEM_TYPE is the type of information to be retrieved as described
-     above.  The list of the special units varieties with information
-     for the $ITEM_TYPE is returned.
+     $ITEM_TYPE is the simple item information to be retrieved as
+     described above.  The list of the special units varieties with
+     information for the $ITEM_TYPE is returned.
 
-   To retrieve the information for formatting, use ‘special_unit_info’:
+   To retrieve simple item information for formatting, use
+‘special_unit_info’:
 
- -- Function: $LIST_OR_VALUE = $CONVERTER->special_unit_info
-          ($ITEM_TYPE, $SPECIAL_UNIT_VARIETY)
-     $ITEM_TYPE is the type of information to be retrieved as described
-     above.  $SPECIAL_UNIT_VARIETY is a special unit variety, the
-     corresponding value is returned.
+ -- Function: $VALUE = $CONVERTER->special_unit_info ($ITEM_TYPE,
+          $SPECIAL_UNIT_VARIETY)
+     $ITEM_TYPE is the simple item to be retrieved as described above.
+     $SPECIAL_UNIT_VARIETY is a special unit variety, the corresponding
+     value is returned.
 
-     The value returned is translated and converted to a Texinfo tree
-     for ‘heading_tree’.
+   To get converted text corresponding to a Texinfo code item use
+‘special_unit_info_text’:
+
+ -- Function: $RESULT = $CONVERTER->special_unit_info_text ($ITEM_TYPE,
+          $SPECIAL_UNIT_VARIETY, $CONTEXT)
+     $ITEM_TYPE is a Texinfo code item as described above.
+     $SPECIAL_UNIT_VARIETY is a special unit variety.  $CONTEXT is
+     ‘normal’ or ‘string’.  *Note Init File Expansion Contexts::.  If
+     $CONTEXT is ‘undef’, the ‘normal’ context is assumed.  The
+     corresponding Texinfo code is translated, parsed to a Texinfo tree,
+     converted in the specified expansion context and the result is
+     returned.
 
 
 File: texi2any_api.info,  Node: Customizing Footnotes,  Next: Contents and Short Table of Contents Customization,  Prev: Special Units Information Customization,  Up: Customizing Footnotes, Tables of Contents and About
@@ -4324,8 +4892,8 @@ be expanded (*note Target Tree Element Link::).
      the arguments of ‘register_footnote’ in the same order.
 
    The formatting of footnotes content is done by the
-‘format_footnotes_sequence’ formatting reference (*note Registering
-Specific Formating Functions::):
+‘format_footnotes_sequence’ formatting reference (*note Registering and
+Getting Specific Formating Functions::):
 
  -- Function Reference: $FOOTNOTES_SEQUENCE format_footnotes_sequence
           ($CONVERTER)
@@ -4584,11 +5152,12 @@ and navigation panel.  (These are unrelated to the headings and
 
    In the event that your needs are not met by setting customization
 variables (*note (texinfo)Customization of Navigation and Headers::) and
-changing the navigation buttons (*note Simple Navigation Panel
-Customization::), you can completely control the formatting of
-navigation panels by redefining function references.  *Note Registering
-Specific Formating Functions:: for information on how to register the
-function references.
+changing the navigation buttons using directions names (*note Simple
+Navigation Panel Customization::), you can use more advanced navigation
+buttons formatting specifications.  You can also completely control the
+formatting of navigation panels by redefining function references.
+*Note Registering and Getting Specific Formating Functions:: for
+information on how to register the function references.
 
    In a nutshell, element header and footer formatting function
 determines the button directions list to use and calls navigation header
@@ -4601,15 +5170,143 @@ argument.
 
 * Menu:
 
+* Setting Global Directions From Document Information::
+* Advanced Navigation Panel Buttons Specification::
 * Navigation Panel Button Formatting::
 * Navigation Panel and Navigation Header Formatting::
 * Element Header and Footer Formatting::
 * Element Counters in Files::
 
 
-File: texi2any_api.info,  Node: Navigation Panel Button Formatting,  Next: Navigation Panel and Navigation Header Formatting,  Up: Customizing HTML Footers, Headers and Navigation Panels
+File: texi2any_api.info,  Node: Setting Global Directions From Document Information,  Next: Advanced Navigation Panel Buttons Specification,  Up: Customizing HTML Footers, Headers and Navigation Panels
 
-17.1 Navigation Panel Button Formatting
+17.1 Setting Global Directions From Document Information
+========================================================
+
+Global directions may be added or modified before any conversion takes
+place (*note Adding Text And Global Output Units Directions::).  It is
+also possible to associate a global output unit direction with a node
+name Texinfo code using the converted document information, by
+registering a user-defined function (*note Init File Calling at
+Different Stages::) to call ‘set_global_direction’ on the converter at
+the ‘setup’ stage.  The direction needs to be a default global
+direction, or to have been registered previously, this function cannot
+be used to add a new direction, only to set the association to a node.
+It is not a real limitation, as a new direction needs to be registered
+early such that associated direction strings can be set.
+
+ -- Function: $CONVERTER->set_global_direction ($direction,
+          $texinfo_node_name)
+     $DIRECTION is a global direction (*note Directions::),
+     $TEXINFO_NODE_NAME is an optional node name Texinfo code.  The
+     $DIRECTION will point to the output unit associated to the
+     $TEXINFO_NODE_NAME node name, if set and the node exists in the
+     Texinfo document.
+
+   For example, to associate the first ‘@appendix’ command to the
+‘Appendix’ direction by using section and node relations (*note Tree
+Elements and Document Structure::):
+
+     use Texinfo::Common;
+     use Texinfo::Convert::Texinfo;
+
+     texinfo_register_global_direction ('Appendix');
+
+     texinfo_register_direction_string_info (...)
+     ...
+
+     sub _set_appendix_direction_node_name {
+       my ($self, $document, $stage) = @_;
+
+       my $sections_list = $document->sections_list();
+
+       if (!defined($sections_list) or !scalar(@{$sections_list})) {
+         return 0;
+       }
+
+       foreach my $section_relations (@{$sections_list}) {
+         my $section = $section_relations->{'element'};
+         if ($section->{'cmdname'} eq 'appendix') {
+           if (exists($section_relations->{'associated_node'})) {
+             my $node_relations = $section_relations->{'associated_node'};
+             my $node = $node_relations->{'element'};
+             my $label_element = Texinfo::Common::get_label_element($node);
+             if (defined($label_element)) {
+               my $node_name = Texinfo::Convert::Texinfo::convert_to_texinfo(
+                              {'contents' => $label_element->{'contents'}});
+               $self->set_global_direction('Appendix', $node_name);
+             }
+           }
+           last;
+         }
+       }
+
+       return 0;
+     }
+
+     texinfo_register_handler('setup',
+                 \&_set_appendix_direction_node_name);
+
+
+File: texi2any_api.info,  Node: Advanced Navigation Panel Buttons Specification,  Next: Navigation Panel Button Formatting,  Prev: Setting Global Directions From Document Information,  Up: Customizing HTML Footers, Headers and Navigation Panels
+
+17.2 Advanced Navigation Panel Buttons Specification
+====================================================
+
+The button specification for simple headers customizations is a
+direction name string (*note Simple Navigation Panel Customization::).
+This is not the only way to specify how navigation panel buttons should
+be formatted.  Other possibilities involve functions that may be
+specified for more control other the buttons formatting.  The detailed
+description of the different possibilities for the array item values is
+the following:
+
+_string with a text direction_
+     If icons are not used, button is the ‘text’ direction string.  If
+     icons are used, the button is an image whose file is determined by
+     the value associated with the output unit direction in the
+     ‘ACTIVE_ICONS’ variable hash.  The button name is given as HTML
+     attribute to have a textual description of the icon.  The button
+     name corresponds to the ‘button’ direction string in _string_
+     context.
+
+_string with an output unit direction_
+     If icons are not used, the button is a link to the corresponding
+     output unit whose text is the ‘text’ direction string (*note
+     Direction Strings::), surrounded by ‘[’ and ‘]’.
+
+     If icons are used, the button is an image whose file is determined
+     by the value associated with the output unit direction in the
+     ‘ACTIVE_ICONS’ variable hash if the link leads to an output unit,
+     or in the ‘PASSIVE_ICONS’ variable hash if there is no output unit
+     to link to.  If there is a link to the output unit, the icon links
+     to that output unit.  The button name and button description are
+     given as HTML attributes to have a textual description of the icon.
+     The corresponding strings correspond to the ‘button’ direction
+     string for the button name and the ‘description’ for a more
+     detailed description (*note Direction Strings::).
+
+_function reference_
+     The functions is called with one arguments, the converter object.
+     The function should return two scalars, the button text and a
+     boolean set if a delimiter is desired before the button.
+
+_array reference of length 2_
+     Here, the first array item should be a an output unit direction,
+     and the second array item a reference to a function.  The function
+     is called with three arguments, the converter object, the output
+     unit direction and the source Texinfo tree element (possibly
+     undef).  The function should return two scalars, the button text
+     and a boolean set if a delimiter is desired before the button.
+
+   No delimiter is printed before the first button.  Leading space
+buttons mixed with directions not found may be omitted of the navigation
+panel output.
+
+
+File: texi2any_api.info,  Node: Navigation Panel Button Formatting,  Next: Navigation Panel and Navigation Header Formatting,  Prev: Advanced Navigation Panel Buttons Specification,  Up: Customizing HTML Footers, Headers and Navigation Panels
+
+17.3 Navigation Panel Button Formatting
 =======================================
 
 The function reference ‘format_button’ does the formatting of one
@@ -4627,9 +5324,9 @@ button, corresponding, in general, to a link to a direction:
      (see below).
 
      Simple navigation panel customization (*note Simple Navigation
-     Panel Customization::), ‘USE_ACCESSKEY’, ‘USE_REL_REV’ and
-     direction strings customization (*note Direction Strings
-     Customization::) can be relevant for the formatting of a button.
+     Panel Customization::), ‘USE_ACCESSKEY’ and direction strings
+     customization (*note Direction Strings Customization::) can be
+     relevant for the formatting of a button.
 
    To get direction strings typically used for formatting of buttons or
 hyperrefs leading to that direction, use ‘direction_string’:
@@ -4654,21 +5351,55 @@ use use ‘global_direction_unit’:
      a special output unit direction or the associated special output
      unit is not output.
 
+   To determine if a direction is a text direction (*note Directions::),
+use ‘global_direction_text’:
+ -- Function: $IS_TEXT_DIRECTION = $CONVERTER->global_direction_text
+          ($DIRECTION)
+     Return 1 if direction $DIRECTION is a text direction not associated
+     with an output unit, such as the ‘Space’ direction.
+
    To get link information for relative and global directions, use
 ‘from_element_direction’:
 
  -- Function: $RESULT = $CONVERTER->from_element_direction ($DIRECTION,
           $TYPE, $SOURCE_ELEMENT, $SOURCE_FILENAME, $SOURCE_COMMAND)
      Return a string for linking to $DIRECTION, or the information to be
-     used for a hyperlink to $DIRECTION, depending on $TYPE.  The
-     possible values for $TYPE are described in *note Output Unit
-     Direction Information Type::.
-
+     used for a hyperlink to $DIRECTION, depending on $TYPE.
      $SOURCE_ELEMENT is the output unit the link comes from.  If not
      set, the current output unit is used.  $SOURCE_FILENAME is the file
      the link comes from.  If not set, the current file name is used.
      $SOURCE_COMMAND is an optional argument, the @-command the link
-     comes from.  It is only used for messages.
+     comes from.  It is only used for messages.  The returned string is
+     determined dynamically depending on the current output, for
+     instance on the output unit whose navigation panel is being
+     formatted.
+
+     The possible values for $TYPE are:
+     ‘href’
+          A string that can be used as an href attribute linking to the
+          output unit corresponding to the direction.
+
+     ‘string’
+          A string representing the direction that can be used in
+          context where only entities are available (attributes).  *Note
+          Init File Expansion Contexts::.
+
+     ‘text’
+          A string representing the direction to be used in contexts
+          with HTML elements (preformatted and normal contexts).  *Note
+          Init File Expansion Contexts::.
+
+     ‘node’
+          Same as ‘text’, but selecting the node associated with the
+          output unit direction in priority.
+
+     ‘section’
+          Same as ‘text’, but selecting the sectioning command
+          associated with the output unit direction in priority.
+
+     ‘text’, ‘string’ and ‘section’ also have a variant with ‘_nonumber’
+     prepended, such as ‘text_nonumber’ without sectioning command
+     number in the representation.
 
    ‘format_button_icon_img’ formatting function can be redefined.  In
 the default case, it is called for an active direction, if ‘ICONS’ is
@@ -4689,7 +5420,7 @@ set, when formatting a navigation panel button.
 
 File: texi2any_api.info,  Node: Navigation Panel and Navigation Header Formatting,  Next: Element Header and Footer Formatting,  Prev: Navigation Panel Button Formatting,  Up: Customizing HTML Footers, Headers and Navigation Panels
 
-17.2 Navigation Panel and Navigation Header Formatting
+17.4 Navigation Panel and Navigation Header Formatting
 ======================================================
 
 The overall display of navigation panels is controlled via this function
@@ -4716,13 +5447,15 @@ reference, ‘format_navigation_header’:
 ‘format_navigation_panel’:
 
  -- Function Reference: $NAVIGATION_TEXT format_navigation_panel
-          ($CONVERTER, \@BUTTONS, $COMMAND_NAME, \%ELEMENT, $VERTICAL)
+          ($CONVERTER, \@BUTTONS, $COMMAND_NAME, \%ELEMENT, $VERTICAL,
+          $IN_HEADER)
      \@BUTTONS is an array reference holding the specification of the
      buttons for that navigation panel.  \%ELEMENT is the element in
      which the navigation header is formatted.  $COMMAND_NAME is the
      associated command (sectioning command or ‘@node’).  It may be
      ‘undef’ for special elements.  $VERTICAL is true if the navigation
-     panel should be vertical.
+     panel should be vertical.  $IN_HEADER is true if the navigation
+     panel is for a header, not for a footer.
 
      Returns the formatted navigation panel in $NAVIGATION_TEXT.  The
      buttons in the navigation panel can be formatted with a call to
@@ -4731,7 +5464,7 @@ reference, ‘format_navigation_header’:
 
 File: texi2any_api.info,  Node: Element Header and Footer Formatting,  Next: Element Counters in Files,  Prev: Navigation Panel and Navigation Header Formatting,  Up: Customizing HTML Footers, Headers and Navigation Panels
 
-17.3 Element Header and Footer Formatting
+17.5 Element Header and Footer Formatting
 =========================================
 
 By default, the function associated with ‘format_element_header’ formats
@@ -4795,7 +5528,7 @@ with the top output unit, use ‘unit_is_top_output_unit’:
 
 File: texi2any_api.info,  Node: Element Counters in Files,  Prev: Element Header and Footer Formatting,  Up: Customizing HTML Footers, Headers and Navigation Panels
 
-17.4 Element Counters in Files
+17.6 Element Counters in Files
 ==============================
 
 The position of the output unit being formatted in its file or the total
@@ -4841,8 +5574,8 @@ converted.  The beginning of file (headers) formatting function
 reference is called right after the footers formatting function
 reference.
 
-   *Note Registering Specific Formating Functions:: for information on
-how to register and get the functions references.
+   *Note Registering and Getting Specific Formating Functions:: for
+information on how to register and get the functions references.
 
 * Menu:
 
@@ -4877,10 +5610,10 @@ customization variable) is used in the header (*note
 (texinfo)@documentdescription::).
 
    ‘<link>’ elements are used in the header if ‘USE_LINKS’ is set, in
-which case ‘LINKS_BUTTONS’ determines which links are used and the ‘rel’
-direction string (*note Direction Strings::) determines the link type
-associated with the ‘rel’ attribute.  *Note Simple Navigation Panel
-Customization::.
+which case the ‘LINKS_DIRECTIONS’ customization variable array
+determines which links are used and the ‘rel’ direction string (*note
+Direction Strings::) determines the link type associated with the ‘rel’
+attribute.  *Note Navigation Panel Button Formatting::.
 
    You can set ‘HTML_ROOT_ELEMENT_ATTRIBUTES’ to add attributes to the
 ‘<html>’ element.
@@ -4994,9 +5727,18 @@ and "title page" formatting:
  -- Function Reference: $TITLE_PAGE format_titlepage ($CONVERTER)
      Returns the formatted "title page" text.
 
-     In the default case, the ‘@titlepage’ is used if found in global
-     information, otherwise ‘simpletitle’ is used (*note Converter
-     General Information::).
+     In the default case, the title page formatting uses, in order:
+     ‘@titlepage’
+          If found in global information.
+     ‘@maketitle’
+          If ‘@maketitle’ is found in global information,
+          ‘@documentinfo’ content is used through
+          ‘get_document_documentinfo’ (*note
+          Texinfo::Convert::Utils::get_document_documentinfo:
+          (texi2any_internals)Texinfo::Convert::Utils $documentinfo_info
+          = get_document_documentinfo($document).).
+     ‘simpletitle’
+          *Note Converter General Information::.
 
 
 File: texi2any_api.info,  Node: CSS Customization,  Next: Customizing Node Redirection Pages,  Prev: HTML Title Page Customization,  Up: Titlepage, CSS and Redirection Files
@@ -5029,43 +5771,43 @@ style rules selectors are, classically, ‘ELEMENT.CLASS’ strings with
 ELEMENT an HTML element and CLASS an attribute class associated with
 that element.
 
-   The function used are ‘css_get_info’ and ‘css_get_selector_style’ to
-get information and ‘css_add_info’ and ‘css_set_selector_style’ to
-modify:
+   The functions can only be used on a converter, from functions
+registered and called with a converter.  The functions used are
+‘css_get_info’ and ‘css_get_selector_style’ to get information and
+‘css_add_info’ and ‘css_set_selector_style’ to modify:
 
  -- Function: $CONVERTER->css_get_info ($specification)
- -- Function: $CONVERTER->css_get_selector_style ($selector)
  -- Function: $CONVERTER->css_add_info ($specification, $css_info)
- -- Function: $CONVERTER->css_set_selector_style ($selector, $css_style)
 
-     Those functions can only be used on a converter $CONVERTER, from
-     functions registered and called with a converter.  $SPECIFICATION
-     is ‘'rules'’ to get information on or set information for CSS rules
-     lines and ‘'imports'’ to get information on or set information for
-     CSS import lines.  Any other value for $SPECIFICATION corresponds
-     to HTML elements and class attributes selectors, and can be used to
-     get the list of selectors.
-
-     With ‘css_get_info’, array references corresponding to
-     $SPECIFICATION are returned.
-
-     ‘css_get_selector_style’ returns the CSS style corresponding to the
-     HTML element and class attribute selector $SELECTOR, or ‘undef’ if
-     not found.
+     With ‘css_get_info’, the returned information depends on
+     $SPECIFICATION.  Use ‘'rules'’ to get the CSS rules lines array
+     reference, use ‘'imports'’ to get the CSS import lines array
+     reference.  Use any other value to get the list of HTML elements
+     and class attributes selectors.
 
      With ‘css_add_info’, $CSS_INFO is an additional entry added to CSS
      rules lines if $SPECIFICATION is set to ‘'rules'’ or an additional
      entry added to CSS import lines if $SPECIFICATION is set to
      ‘'imports'’.
 
-     With ‘css_set_selector_style’, $SELECTOR is a CSS rule selector and
-     the associated style rule is set to $CSS_STYLE.
+ -- Function: $CONVERTER->css_get_selector_style ($selector)
+ -- Function: $CONVERTER->css_set_selector_style ($selector, $css_style)
+     ‘css_get_selector_style’ returns the CSS style corresponding to the
+     HTML element and class attribute selector $SELECTOR, or ‘undef’ if
+     not found.
+
+     With ‘css_set_selector_style’, the style rule associated to the
+     $SELECTOR CSS rule selector is set to $CSS_STYLE.  If $CSS_STYLE is
+     ‘undef’, $SELECTOR is removed from the list of selectors with
+     associated style.
 
    Some examples of use:
 
-     my @all_included_rules = $converter->css_get_info('rules');
-     my $all_default_selector_styles = $converter->css_get_info('styles');
-     my $titlefont_header_style = $converter->css_get_selector_style('h1.titlefont');
+     my $all_included_rules = $converter->css_get_info('rules');
+     foreach my $rule (@$all_included_rules) {...}
+
+     my $all_default_selectors = $converter->css_get_info('styles');
+     my $titlefont_style = $converter->css_get_selector_style('h1.titlefont');
 
      $converter->css_set_selector_style('h1.titlefont', 'text-align:center');
      $converter->css_add_info('imports', "\@import \"special.css\";\n");
@@ -5073,7 +5815,8 @@ modify:
    Note that the CSS selectors and associated style rules that can be
 accessed and modified will not necessarily end up in the HTML output.
 They are output only if the HTML element and class corresponding to a
-selector is seen in the document.  *Note Customizing the CSS Lines::.
+selector is seen in the HTML output file.  *Note Customizing the CSS
+Lines::.
 
    The simplest way to modify CSS rules would be to use a function
 registered for the ‘structure’ stage:
@@ -5173,7 +5916,7 @@ that can be used for specific elements formatting:
      $prepended) = $converter->float_name_caption ($float).  Can be
      called as ‘$converter->float_name_caption’.
 
-accent @-commands
+accent @-commands with argument
      *Note Texinfo::Convert::Converter::xml_accent:
      (texi2any_internals)Texinfo::Convert::Converter $result =
      xml_accent($text, $accent_command, $in_upper_case,
@@ -5202,10 +5945,9 @@ text element
      called as ‘$converter->table_item_content_tree’.
 
 ‘@*index’ ‘@subentry’
-     *Note Texinfo::Convert::Converter::comma_index_subentries_tree:
-     (texi2any_internals)Texinfo::Convert::Converter $contents_array
-     $converter->comma_index_subentries_tree($entry).  Can be called as
-     ‘$converter->comma_index_subentries_tree’.
+     *Note ‘Texinfo::Convert::Utils::comma_index_subentries_tree’:
+     (texi2any_internals)Texinfo::Convert::Utils $contents_element =
+     comma_index_subentries_tree($entry, $separator).
 
 global informative commands (‘@contents’, ‘@footnotestyle’ ...)
      *Note Texinfo::Common::set_informative_command_value:
@@ -5236,10 +5978,12 @@ sectioning commands
                $CONVERTER->html_convert_css_string_for_list_mark
                (\%ELEMENT, $EXPLANATION)
           \%ELEMENT is the Texinfo element that is converted to CSS
-          text.  In general, it is ‘$itemize->{'args'}->[0]’, with
-          ‘$itemize’ an ‘@itemize’ Texinfo tree element.  $EXPLANATION
-          is an optional string describing what is being done that can
-          be useful for debugging.
+          text.  In general, it is obtained from the $ITEMIZE ‘@itemize’
+          Texinfo tree element with:
+               my $arguments_line = $itemize->{'contents'}->[0];
+               my $element = $arguments_line->{'contents'}->[0];
+          $EXPLANATION is an optional string describing what is being
+          done that can be useful for debugging.
 
           Returns \%ELEMENT formatted as text suitable for CSS.
 
@@ -5275,54 +6019,64 @@ Appendix B Functions Index
 * $CONVERTER->command_contents_target:   Contents and Short Table of Contents Customization.
                                                               (line  72)
 * $CONVERTER->command_conversion:        Command Tree Element Conversion Functions.
-                                                              (line 125)
+                                                              (line 135)
+* $CONVERTER->command_description:       Target Tree Element Link.
+                                                              (line 152)
 * $CONVERTER->command_filename:          Target Tree Element Link.
                                                               (line  61)
 * $CONVERTER->command_href:              Target Tree Element Link.
                                                               (line  65)
 * $CONVERTER->command_id:                Target Tree Element Link.
                                                               (line  58)
+* $CONVERTER->command_name:              Target Tree Element Link.
+                                                              (line  79)
 * $CONVERTER->command_name_special_unit_information: Customizing Footnotes, Tables of Contents and About.
                                                               (line  33)
 * $CONVERTER->command_node:              Target Tree Element Link.
-                                                              (line 139)
+                                                              (line 144)
 * $CONVERTER->command_root_element_command: Target Tree Element Link.
-                                                              (line 107)
+                                                              (line 112)
 * $CONVERTER->command_text:              Target Tree Element Link.
                                                               (line  77)
-* $CONVERTER->command_tree:              Target Tree Element Link.
-                                                              (line  98)
 * $CONVERTER->convert_tree:              Texinfo Tree Conversion Functions.
                                                               (line   9)
+* $CONVERTER->convert_tree_in_code_context: Setting the Expansion Context for Conversion.
+                                                              (line  21)
 * $CONVERTER->convert_tree_new_formatting_context: Texinfo Tree Conversion Functions.
                                                               (line  32)
 * $CONVERTER->converter_document_error:  Error Reporting in User Defined Functions.
                                                               (line  13)
 * $CONVERTER->converter_document_warn:   Error Reporting in User Defined Functions.
                                                               (line  15)
+* $CONVERTER->converter_heading_relations_of_heading: Heading Elements and Document Structure.
+                                                              (line  11)
 * $CONVERTER->converter_line_error:      Error Reporting in User Defined Functions.
                                                               (line  24)
 * $CONVERTER->converter_line_warn:       Error Reporting in User Defined Functions.
                                                               (line  26)
+* $CONVERTER->converter_node_relations_of_node: Node Elements and Document Structure.
+                                                              (line  17)
+* $CONVERTER->converter_section_relations_of_section: Sectioning Commands Elements and Document Structure.
+                                                              (line  21)
 * $CONVERTER->count_elements_in_filename: Element Counters in Files.
                                                               (line  15)
 * $CONVERTER->css_add_info:              Customization of CSS Rules Imports and Selectors.
                                                               (line  22)
 * $CONVERTER->css_get_info:              Customization of CSS Rules Imports and Selectors.
-                                                              (line  20)
-* $CONVERTER->css_get_selector_style:    Customization of CSS Rules Imports and Selectors.
                                                               (line  21)
+* $CONVERTER->css_get_selector_style:    Customization of CSS Rules Imports and Selectors.
+                                                              (line  35)
 * $CONVERTER->css_set_selector_style:    Customization of CSS Rules Imports and Selectors.
-                                                              (line  23)
+                                                              (line  36)
 * $CONVERTER->current_filename:          Other Dynamic Information.
                                                               (line  14)
 * $CONVERTER->current_output_unit:       Other Dynamic Information.
                                                               (line   8)
 * $CONVERTER->default_command_conversion: Command Tree Element Conversion Functions.
-                                                              (line 140)
+                                                              (line 150)
 * $CONVERTER->default_command_open:      Command Tree Element Opening Functions.
                                                               (line  32)
-* $CONVERTER->default_formatting_function: Registering Specific Formating Functions.
+* $CONVERTER->default_formatting_function: Registering and Getting Specific Formating Functions.
                                                               (line  25)
 * $CONVERTER->default_output_unit_conversion: Output Units Conversion Functions.
                                                               (line  41)
@@ -5345,19 +6099,19 @@ Appendix B Functions Index
 * $CONVERTER->footnote_location_target:  Customizing Footnotes.
                                                               (line 101)
 * $CONVERTER->force_conf:                Conversion Customization Variables.
-                                                              (line  67)
-* $CONVERTER->formatting_function:       Registering Specific Formating Functions.
+                                                              (line  72)
+* $CONVERTER->formatting_function:       Registering and Getting Specific Formating Functions.
                                                               (line  17)
 * $CONVERTER->from_element_direction:    Navigation Panel Button Formatting.
-                                                              (line  51)
+                                                              (line  58)
 * $CONVERTER->get_associated_formatted_inline_content: Inline Text Containers Formatting.
                                                               (line  72)
 * $CONVERTER->get_conf:                  Conversion Customization Variables.
-                                                              (line  28)
+                                                              (line  27)
 * $CONVERTER->get_converter_indices_sorted_by_letter: Specific Formatting for Indices.
                                                               (line  16)
 * $CONVERTER->get_element_root_command_element: Target Tree Element Link.
-                                                              (line 147)
+                                                              (line 168)
 * $CONVERTER->get_file_information:      Associating Information to an Output File.
                                                               (line  15)
 * $CONVERTER->get_info:                  Converter General Information.
@@ -5369,13 +6123,15 @@ Appendix B Functions Index
 * $CONVERTER->get_shared_conversion_state: Define Get and Set Shared Conversion State.
                                                               (line  51)
 * $CONVERTER->get_special_unit_info_varieties: Special Units Information Customization.
-                                                              (line  54)
+                                                              (line  50)
+* $CONVERTER->global_direction_text:     Navigation Panel Button Formatting.
+                                                              (line  50)
 * $CONVERTER->global_direction_unit:     Navigation Panel Button Formatting.
                                                               (line  41)
 * $CONVERTER->html_attribute_class:      Formatting HTML Element with Classes.
                                                               (line   9)
 * $CONVERTER->html_convert_css_string_for_list_mark: Specific Functions for Specific Elements.
-                                                              (line  93)
+                                                              (line  92)
 * $CONVERTER->html_get_css_elements_classes: Customizing the CSS Lines.
                                                               (line  11)
 * $CONVERTER->html_image_file_location_name: Image Formatting.
@@ -5386,8 +6142,6 @@ Appendix B Functions Index
                                                               (line  43)
 * $CONVERTER->in_math:                   Text Tree Elements Conversion.
                                                               (line  49)
-* $CONVERTER->in_multi_expanded:         Other Dynamic Information.
-                                                              (line  40)
 * $CONVERTER->in_multiple_conversions:   Other Dynamic Information.
                                                               (line  27)
 * $CONVERTER->in_non_breakable_space:    Text Tree Elements Conversion.
@@ -5410,16 +6164,18 @@ Appendix B Functions Index
                                                               (line  12)
 * $CONVERTER->label_command:             Target Tree Element Link.
                                                               (line  23)
+* $CONVERTER->multi_expanded_region:     Other Dynamic Information.
+                                                              (line  44)
 * $CONVERTER->output_unit_conversion:    Output Units Conversion Functions.
                                                               (line  33)
 * $CONVERTER->paragraph_number:          Other Dynamic Information.
-                                                              (line  53)
+                                                              (line  61)
 * $CONVERTER->pcdt:                      Internationalization of Strings Function.
                                                               (line  13)
 * $CONVERTER->preformatted_classes_stack: Conversion in Preformatted Context.
                                                               (line  28)
 * $CONVERTER->preformatted_number:       Other Dynamic Information.
-                                                              (line  54)
+                                                              (line  62)
 * $CONVERTER->register_file_information: Associating Information to an Output File.
                                                               (line  11)
 * $CONVERTER->register_footnote:         Customizing Footnotes.
@@ -5429,15 +6185,19 @@ Appendix B Functions Index
 * $CONVERTER->register_pending_formatted_inline_content: Inline Text Containers Formatting.
                                                               (line  23)
 * $CONVERTER->set_conf:                  Conversion Customization Variables.
-                                                              (line  39)
+                                                              (line  38)
+* $CONVERTER->set_global_direction:      Setting Global Directions From Document Information.
+                                                              (line  18)
 * $CONVERTER->special_unit_body_formatting: Special Unit Body Formatting Functions.
                                                               (line  35)
 * $CONVERTER->special_unit_info:         Special Units Information Customization.
-                                                              (line  62)
+                                                              (line  59)
+* $CONVERTER->special_unit_info_text:    Special Units Information Customization.
+                                                              (line  68)
 * $CONVERTER->substitute_html_non_breaking_space: Substituting Non Breaking Space.
                                                               (line  18)
 * $CONVERTER->top_block_command:         Other Dynamic Information.
-                                                              (line  60)
+                                                              (line  68)
 * $CONVERTER->type_conversion:           Type Tree Element Conversion Functions.
                                                               (line  29)
 * $CONVERTER->unit_is_top_output_unit:   Element Header and Footer Formatting.
@@ -5459,7 +6219,7 @@ Appendix B Functions Index
 * format_button:                         Navigation Panel Button Formatting.
                                                               (line   9)
 * format_button_icon_img:                Navigation Panel Button Formatting.
-                                                              (line  68)
+                                                              (line 102)
 * format_comment:                        Basic Formatting Customization.
                                                               (line  15)
 * format_contents:                       Contents and Short Table of Contents Customization.
@@ -5489,7 +6249,7 @@ Appendix B Functions Index
 * format_protect_text:                   Basic Formatting Customization.
                                                               (line  58)
 * format_separate_anchor:                Basic Formatting Customization.
-                                                              (line  77)
+                                                              (line  76)
 * format_single_footnote:                Customizing Footnotes.
                                                               (line  66)
 * format_title_titlepage:                HTML Title Page Customization.
@@ -5499,13 +6259,15 @@ Appendix B Functions Index
 * format_translate_message:              Translated Strings Customization.
                                                               (line   9)
 * label_target_name:                     Customizing Output Target Names.
-                                                              (line  14)
+                                                              (line  15)
 * node_file_name:                        Customizing Output File Names.
                                                               (line  15)
 * output_unit_conversion:                Output Units Conversion Functions.
                                                               (line  22)
+* redirection_file_names:                Customizing Node Redirection Files.
+                                                              (line  14)
 * sectioning_command_target_name:        Customizing Output Target Names.
-                                                              (line  34)
+                                                              (line  35)
 * special_unit_body:                     Special Unit Body Formatting Functions.
                                                               (line  24)
 * special_unit_target_file_name:         Customizing Special Elements Output Names.
@@ -5526,10 +6288,12 @@ Appendix B Functions Index
                                                               (line  12)
 * texinfo_register_file_id_setting_function: Customizing Output-Related Names.
                                                               (line  12)
-* texinfo_register_formatting_function:  Registering Specific Formating Functions.
+* texinfo_register_formatting_function:  Registering and Getting Specific Formating Functions.
                                                               (line   9)
 * texinfo_register_formatting_special_unit_body: Special Unit Body Formatting Functions.
                                                               (line  17)
+* texinfo_register_global_direction:     Changing Global Directions Output Units.
+                                                              (line  11)
 * texinfo_register_handler:              Init File Calling at Different Stages.
                                                               (line  37)
 * texinfo_register_init_loading_error:   Init File Loading Error Reporting.
@@ -5538,18 +6302,24 @@ Appendix B Functions Index
                                                               (line  11)
 * texinfo_register_no_arg_command_formatting: Simple Customization for Commands Without Arguments.
                                                               (line  13)
+* texinfo_register_no_arg_command_formatting <1>: Simple Customization for Commands Without Arguments.
+                                                              (line  35)
 * texinfo_register_output_unit_formatting: Output Units Conversion Functions.
                                                               (line  15)
 * texinfo_register_special_unit_info:    Special Units Information Customization.
-                                                              (line  44)
+                                                              (line  39)
 * texinfo_register_style_command_formatting: Simple Output Customization for Simple Commands with Braces.
-                                                              (line  11)
-* texinfo_register_type_format_info:     Simple Customization of Containers.
-                                                              (line  16)
+                                                              (line  14)
+* texinfo_register_text_direction:       Adding Text And Global Output Units Directions.
+                                                              (line  14)
+* texinfo_register_type_code:            Simple Customization of Containers.
+                                                              (line  14)
 * texinfo_register_type_formatting:      Type Tree Element Conversion Functions.
                                                               (line  11)
 * texinfo_register_type_opening:         Type Tree Element Opening Functions.
                                                               (line  10)
+* texinfo_register_type_pre_class:       Simple Customization of Containers.
+                                                              (line  25)
 * texinfo_register_upper_case_command:   Customization of Commands Converting to Uppercase.
                                                               (line  10)
 * texinfo_remove_from_option_list:       Modifying Main Program Array Variables.
@@ -5558,8 +6328,20 @@ Appendix B Functions Index
                                                               (line  41)
 * texinfo_set_from_init_file:            Setting Main Program String Variables.
                                                               (line   9)
+* texinfo_style_command_set_quoting:     Simple Output Customization for Simple Commands with Braces.
+                                                              (line  31)
 * Texinfo::Common::get_build_constant:   Getting Build Constants.
                                                               (line  10)
+* Texinfo::Convert::HTML->converter_defaults: Getting Converter Default Variables Values.
+                                                              (line   9)
+* Texinfo::Convert::HTML::default_command_conversion: Command Tree Element Conversion Functions.
+                                                              (line 152)
+* Texinfo::Convert::HTML::default_command_open: Command Tree Element Opening Functions.
+                                                              (line  34)
+* Texinfo::Convert::HTML::default_type_conversion: Type Tree Element Conversion Functions.
+                                                              (line  39)
+* Texinfo::Convert::HTML::default_type_open: Type Tree Element Opening Functions.
+                                                              (line  27)
 * type_conversion:                       Type Tree Element Conversion Functions.
                                                               (line  17)
 * type_open:                             Type Tree Element Opening Functions.
@@ -5577,133 +6359,127 @@ Appendix C Variables Index
 * Menu:
 
 * ACTIVE_ICONS:                          Simple Navigation Panel Customization.
-                                                              (line  17)
-* ACTIVE_ICONS <1>:                      Simple Navigation Panel Customization.
-                                                              (line  75)
+                                                               (line 17)
+* ACTIVE_ICONS <1>:                      Advanced Navigation Panel Buttons Specification.
+                                                               (line 28)
 * AFTER_BODY_OPEN:                       Customizing HTML File Beginning.
-                                                              (line   9)
+                                                               (line  9)
 * BODY_ELEMENT_ATTRIBUTES:               Customizing HTML File Beginning.
-                                                              (line  14)
-* BUTTONS_REL, In file beginning:        Customizing HTML File Beginning.
-                                                              (line  26)
-* CHAPTER_BUTTONS:                       Simple Navigation Panel Customization.
-                                                              (line  47)
-* CHAPTER_FOOTER_BUTTONS:                Simple Navigation Panel Customization.
-                                                              (line  41)
-* COMMAND_LINE_ENCODING:                 Decoding File Path Strings.
-                                                              (line   6)
+                                                               (line 14)
+* CHAPTER_BUTTONS:                       Navigation Panels Buttons Arrays.
+                                                               (line 24)
+* CHAPTER_FOOTER_BUTTONS:                Navigation Panels Buttons Arrays.
+                                                               (line 18)
+* COMMAND_LINE_ENCODING:                 Encoding File Path Strings.
+                                                               (line 30)
+* COMMAND_LINE_ENCODING <1>:             Decoding File Path Strings.
+                                                               (line  6)
 * CONTENTS_OUTPUT_LOCATION:              Contents and Short Table of Contents Customization.
-                                                              (line   6)
-* CONTENTS_OUTPUT_LOCATION, Output unit: Output Units.        (line  58)
+                                                               (line  6)
+* CONTENTS_OUTPUT_LOCATION, Output unit: Output Units.         (line 58)
 * DATE_IN_HEADER:                        Customizing HTML File Beginning.
-                                                              (line  20)
-* DO_ABOUT:                              Output Units.        (line  72)
+                                                               (line 20)
+* DO_ABOUT:                              Output Units.         (line 72)
 * DOC_ENCODING_FOR_INPUT_FILE_NAME:      Encoding File Path Strings.
-                                                              (line  26)
+                                                               (line 26)
 * DOC_ENCODING_FOR_OUTPUT_FILE_NAME:     Encoding File Path Strings.
-                                                              (line  15)
+                                                               (line 15)
 * DOCTYPE:                               Customizing HTML File Beginning.
-                                                              (line   6)
+                                                               (line  6)
 * explained_commands:                    Shared Conversion State in Default Formatting.
-                                                              (line  26)
+                                                               (line 25)
 * EXTRA_HEAD:                            Customizing HTML File Beginning.
-                                                              (line   9)
+                                                               (line  9)
 * footnote_id_numbers:                   Shared Conversion State in Default Formatting.
-                                                              (line  31)
+                                                               (line 30)
 * footnote_number:                       Shared Conversion State in Default Formatting.
-                                                              (line  29)
+                                                               (line 28)
 * formatted_index_entries:               Shared Conversion State in Default Formatting.
-                                                              (line  42)
+                                                               (line 41)
 * formatted_listoffloats:                Shared Conversion State in Default Formatting.
-                                                              (line  36)
+                                                               (line 35)
 * formatted_nodedescriptions:            Shared Conversion State in Default Formatting.
-                                                              (line  47)
+                                                               (line 46)
 * HANDLER_FATAL_ERROR_LEVEL:             Init File Calling at Different Stages.
-                                                              (line  53)
+                                                               (line 53)
 * html_menu_entry_index:                 Shared Conversion State in Default Formatting.
-                                                              (line  39)
+                                                               (line 38)
 * HTML_ROOT_ELEMENT_ATTRIBUTES:          Customizing HTML File Beginning.
-                                                              (line  32)
+                                                               (line 32)
 * in_skipped_node_top:                   Shared Conversion State in Default Formatting.
-                                                              (line  44)
+                                                               (line 43)
 * INLINE_CSS_STYLE:                      Formatting HTML Element with Classes.
-                                                              (line  19)
+                                                               (line 19)
 * INPUT_FILE_NAME_ENCODING:              Encoding File Path Strings.
-                                                              (line  26)
-* LINKS_BUTTONS:                         Simple Navigation Panel Customization.
-                                                              (line  55)
-* LINKS_BUTTONS, In file beginning:      Customizing HTML File Beginning.
-                                                              (line  26)
+                                                               (line 26)
+* LINKS_DIRECTIONS:                      Customizing HTML File Beginning.
+                                                               (line 26)
 * LOCALE_OUTPUT_FILE_NAME_ENCODING:      Encoding File Path Strings.
-                                                              (line  15)
-* MESSAGE_ENCODING:                      Encoding File Path Strings.
-                                                              (line  30)
-* MISC_BUTTONS:                          Simple Navigation Panel Customization.
-                                                              (line  51)
+                                                               (line 15)
+* MISC_BUTTONS:                          Navigation Panels Buttons Arrays.
+                                                               (line 28)
 * NO_CSS:                                Formatting HTML Element with Classes.
-                                                              (line  19)
+                                                               (line 19)
 * NO_NUMBER_FOOTNOTE_SYMBOL:             Customizing Footnotes.
-                                                              (line   6)
+                                                               (line  6)
 * NO_TOP_NODE_OUTPUT:                    HTML Title Page Customization.
-                                                              (line   6)
-* NODE_FOOTER_BUTTONS:                   Simple Navigation Panel Customization.
-                                                              (line  42)
+                                                               (line  6)
+* NODE_FOOTER_BUTTONS:                   Navigation Panels Buttons Arrays.
+                                                               (line 19)
 * NUMBER_FOOTNOTES:                      Customizing Footnotes.
-                                                              (line   6)
+                                                               (line  6)
 * OUTPUT_ENCODING_NAME:                  Customizing HTML File Beginning.
-                                                              (line  17)
+                                                               (line 17)
 * PACKAGE:                               Getting Build Constants.
-                                                              (line  15)
+                                                               (line 15)
 * PACKAGE_AND_VERSION:                   Getting Build Constants.
-                                                              (line  17)
+                                                               (line 17)
 * PACKAGE_AND_VERSION_CONFIG:            Getting Build Constants.
-                                                              (line  18)
+                                                               (line 18)
 * PACKAGE_CONFIG:                        Getting Build Constants.
-                                                              (line  16)
+                                                               (line 16)
 * PACKAGE_NAME:                          Getting Build Constants.
-                                                              (line  19)
+                                                               (line 19)
 * PACKAGE_NAME_CONFIG:                   Getting Build Constants.
-                                                              (line  20)
+                                                               (line 20)
 * PACKAGE_URL:                           Getting Build Constants.
-                                                              (line  23)
+                                                               (line 23)
 * PACKAGE_URL_CONFIG:                    Getting Build Constants.
-                                                              (line  24)
+                                                               (line 24)
 * PACKAGE_VERSION:                       Getting Build Constants.
-                                                              (line  21)
+                                                               (line 21)
 * PACKAGE_VERSION_CONFIG:                Getting Build Constants.
-                                                              (line  22)
+                                                               (line 22)
 * PASSIVE_ICONS:                         Simple Navigation Panel Customization.
-                                                              (line  18)
-* PASSIVE_ICONS <1>:                     Simple Navigation Panel Customization.
-                                                              (line  75)
+                                                               (line 18)
+* PASSIVE_ICONS <1>:                     Advanced Navigation Panel Buttons Specification.
+                                                               (line 28)
 * PRE_BODY_CLOSE:                        Customizing HTML File End.
-                                                              (line   6)
+                                                               (line  6)
 * PROGRAM_NAME_IN_ABOUT:                 About Special Output Unit Customization.
-                                                              (line  12)
+                                                               (line 12)
 * PROGRAM_NAME_IN_FOOTER:                Customizing HTML File End.
-                                                              (line   6)
-* SECTION_BUTTONS:                       Simple Navigation Panel Customization.
-                                                              (line  33)
-* SECTION_FOOTER_BUTTONS:                Simple Navigation Panel Customization.
-                                                              (line  40)
+                                                               (line  6)
+* SECTION_BUTTONS:                       Navigation Panels Buttons Arrays.
+                                                               (line 10)
+* SECTION_FOOTER_BUTTONS:                Navigation Panels Buttons Arrays.
+                                                               (line 17)
 * SECTION_NAME_IN_TITLE:                 Customizing HTML File Beginning.
-                                                              (line  35)
+                                                               (line 35)
 * SHOW_TITLE:                            HTML Title Page Customization.
-                                                              (line   6)
+                                                               (line  6)
 * texinfo_document Gettext domain:       Internationalization of Strings Function.
-                                                              (line   6)
-* TOP_BUTTONS:                           Simple Navigation Panel Customization.
-                                                              (line  58)
-* TOP_FOOTER_BUTTONS:                    Simple Navigation Panel Customization.
-                                                              (line  59)
+                                                               (line  6)
+* TOP_BUTTONS:                           Navigation Panels Buttons Arrays.
+                                                               (line 32)
+* TOP_FOOTER_BUTTONS:                    Navigation Panels Buttons Arrays.
+                                                               (line 33)
 * USE_ACCESSKEY:                         Simple Navigation Panel Customization.
-                                                              (line 114)
+                                                               (line 25)
 * USE_LINKS:                             Customizing HTML File Beginning.
-                                                              (line  26)
-* USE_REL_REV:                           Simple Navigation Panel Customization.
-                                                              (line 118)
+                                                               (line 26)
 * USE_TITLEPAGE_FOR_TITLE:               HTML Title Page Customization.
-                                                              (line   6)
+                                                               (line  6)
 
 
 File: texi2any_api.info,  Node: General Index,  Prev: Variables Index,  Up: Top
@@ -5714,314 +6490,351 @@ Appendix D General Index
  [index ]
 * Menu:
 
-* --init-file:                           Loading Init Files.  (line  46)
+* _converted special text element:       Internationalization of Strings Function.
+                                                               (line 48)
+* --init-file:                           Loading Init Files.   (line 46)
 * </body> tag, outputting:               Customizing HTML File End.
-                                                              (line  21)
+                                                               (line 21)
 * <body> tag, attributes of:             Customizing HTML File Beginning.
-                                                              (line  14)
+                                                               (line 14)
 * <body> tag, outputting:                Customizing HTML File Beginning.
-                                                              (line  50)
+                                                               (line 50)
 * <head> block, adding to:               Customizing HTML File Beginning.
-                                                              (line   9)
-* About page, output unit:               Output Units.        (line  38)
+                                                               (line  9)
+* About page, output unit:               Output Units.         (line 38)
 * About special output unit, customizing: About Special Output Unit Customization.
-                                                              (line   6)
+                                                               (line  6)
 * Accent command named entities:         Simple Customization of Accent Commands.
-                                                              (line   6)
+                                                               (line  6)
 * Accent commands, customizing HTML for: Simple Customization of Accent Commands.
-                                                              (line   6)
+                                                               (line  6)
 * accesskey navigation:                  Simple Navigation Panel Customization.
-                                                              (line 114)
+                                                               (line 25)
 * associated_unit output unit:           Output Units in User Defined Functions.
-                                                              (line  33)
-* Button specification, navigation panel: Simple Navigation Panel Customization.
-                                                              (line  25)
+                                                               (line 33)
+* Button specification, navigation panel: Setting The Navigation Panel Buttons.
+                                                               (line  6)
 * Calling functions at different stages: Init File Calling at Different Stages.
-                                                              (line   6)
+                                                               (line  6)
 * Commands without arguments, customizing HTML for: Simple Customization for Commands Without Arguments.
-                                                              (line   6)
+                                                               (line  6)
 * Constants:                             Getting Build Constants.
-                                                              (line   6)
+                                                               (line  6)
 * Contents, customizing elements:        Contents and Short Table of Contents Customization.
-                                                              (line   6)
+                                                               (line  6)
 * Contexts for expansion in init files:  Init File Expansion Contexts.
-                                                              (line   6)
+                                                               (line  6)
 * CSS customization:                     Customization of CSS Rules Imports and Selectors.
-                                                              (line   6)
+                                                               (line  6)
 * CSS customization <1>:                 Customizing the CSS Lines.
-                                                              (line   6)
+                                                               (line  6)
 * Customization of About special output unit: About Special Output Unit Customization.
-                                                              (line   6)
+                                                               (line  6)
 * Customization of tables of contents elements: Contents and Short Table of Contents Customization.
-                                                              (line   6)
+                                                               (line  6)
 * Customization variables, setting and getting: Managing Customization Variables.
-                                                              (line   6)
+                                                               (line  6)
 * Customizing CSS, Imports:              Customization of CSS Rules Imports and Selectors.
-                                                              (line   6)
+                                                               (line  6)
 * Customizing CSS, Lines output:         Customizing the CSS Lines.
-                                                              (line   6)
+                                                               (line  6)
 * Customizing CSS, Rules:                Customization of CSS Rules Imports and Selectors.
-                                                              (line   6)
+                                                               (line  6)
 * Customizing CSS, Selectors:            Customization of CSS Rules Imports and Selectors.
-                                                              (line   6)
+                                                               (line  6)
 * Customizing HTML page footers:         Customizing HTML File End.
-                                                              (line   6)
+                                                               (line  6)
 * Customizing HTML page headers:         Element Header and Footer Formatting.
-                                                              (line   6)
+                                                               (line  6)
 * Customizing output file names:         Customizing Output File Names.
-                                                              (line   6)
+                                                               (line  6)
 * Customizing output target names:       Customizing Output Target Names.
-                                                              (line   6)
+                                                               (line  6)
 * Date, in header:                       Customizing HTML File Beginning.
-                                                              (line  20)
-* Direction information type:            Output Unit Direction Information Type.
-                                                              (line   6)
-* Direction strings:                     Direction Strings.   (line   9)
+                                                               (line 20)
+* Direction information type:            Navigation Panel Button Formatting.
+                                                               (line 71)
+* Direction strings:                     Direction Strings.    (line  9)
 * Direction strings, getting:            Navigation Panel Button Formatting.
-                                                              (line  25)
-* Directions:                            Directions.          (line   6)
+                                                               (line 25)
+* Directions:                            Directions.           (line  6)
 * Document description, in HTML output:  Customizing HTML File Beginning.
-                                                              (line  22)
-* Document structure:                    Texinfo Tree Elements in User Defined Functions.
-                                                              (line  20)
-* Document units:                        Output Units.        (line   6)
-* Elements, main unit of output documents: Output Units.      (line   6)
+                                                               (line 22)
+* Document structure:                    Tree Elements and Document Structure.
+                                                               (line  6)
+* Document units:                        Output Units.         (line  6)
+* Elements, main unit of output documents: Output Units.       (line  6)
 * Encoding, in HTML output:              Customizing HTML File Beginning.
-                                                              (line  17)
+                                                               (line 17)
 * Error reporting, conversion:           Error Reporting in User Defined Functions.
-                                                              (line   6)
+                                                               (line  6)
 * Error reporting, loading:              Init File Loading Error Reporting.
-                                                              (line   6)
+                                                               (line  6)
 * Expansion contexts, for init files:    Init File Expansion Contexts.
-                                                              (line   6)
-* FirstInFile direction variant:         Directions.          (line  91)
+                                                               (line  6)
+* FirstInFile direction variant:         Default Directions.   (line 87)
 * Footer, customizing for HTML:          Customizing HTML File End.
-                                                              (line   6)
-* Footnotes, output unit:                Output Units.        (line  38)
+                                                               (line  6)
+* Footnotes, output unit:                Output Units.         (line 38)
 * Formatting functions, for navigation panel: Navigation Panel and Navigation Header Formatting.
-                                                              (line   6)
+                                                               (line  6)
 * Functions, calling at different stages: Init File Calling at Different Stages.
-                                                              (line   6)
+                                                               (line  6)
+* Global direction, adding:              Adding Text And Global Output Units Directions.
+                                                               (line 32)
+* Global direction, set from node name:  Setting Global Directions From Document Information.
+                                                               (line  6)
 * Global directions output units, getting: Navigation Panel Button Formatting.
-                                                              (line  36)
+                                                               (line 36)
 * Headers, customizing for HTML:         Element Header and Footer Formatting.
-                                                              (line   6)
+                                                               (line  6)
+* Heading relations:                     Heading Elements and Document Structure.
+                                                               (line  6)
 * HTML customization for accent commands: Simple Customization of Accent Commands.
-                                                              (line   6)
+                                                               (line  6)
 * HTML customization for commands without arguments: Simple Customization for Commands Without Arguments.
-                                                              (line   6)
+                                                               (line  6)
 * HTML customization for simple commands: Simple Output Customization for Simple Commands with Braces.
-                                                              (line   6)
+                                                               (line  6)
 * HTML determine commands converting to uppercase: Customization of Commands Converting to Uppercase.
-                                                              (line   6)
-* Icons, in navigation buttons:          Simple Navigation Panel Customization.
-                                                              (line  75)
+                                                               (line  6)
+* Icons, in navigation buttons:          Advanced Navigation Panel Buttons Specification.
+                                                               (line 28)
 * Id names, customizing:                 Customizing Output Target Names.
-                                                              (line   6)
-* Init file basics:                      Init File Basics.    (line   6)
+                                                               (line  6)
+* Init file basics:                      Init File Basics.     (line  6)
 * Init file calling functions at different stages: Init File Calling at Different Stages.
-                                                              (line   6)
+                                                               (line  6)
 * Init file expansion contexts:          Init File Expansion Contexts.
-                                                              (line   6)
-* Init file namespace:                   Init File Namespace. (line   6)
-* Initialization files, loading:         Loading Init Files.  (line   6)
+                                                               (line  6)
+* Init file namespace:                   Init File Namespace.  (line  6)
+* Initialization files, loading:         Loading Init Files.   (line  6)
 * Insertion commands, customizing HTML for: Simple Customization for Commands Without Arguments.
-                                                              (line   6)
-* Links information:                     Directions.          (line   6)
-* Loading init files:                    Loading Init Files.  (line   6)
+                                                               (line  6)
+* Links information:                     Directions.           (line  6)
+* Loading init files:                    Loading Init Files.   (line  6)
 * Math expansion context:                Init File Expansion Contexts.
-                                                              (line  27)
-* Namespace, for init files:             Init File Namespace. (line   6)
-* Navigation panel button specification: Simple Navigation Panel Customization.
-                                                              (line  25)
+                                                               (line 27)
+* Namespace, for init files:             Init File Namespace.  (line  6)
+* Navigation panel button specification: Setting The Navigation Panel Buttons.
+                                                               (line  6)
 * Navigation panel formatting functions: Navigation Panel and Navigation Header Formatting.
-                                                              (line   6)
+                                                               (line  6)
 * Navigation panel, simple customization of: Simple Navigation Panel Customization.
-                                                              (line   6)
+                                                               (line  6)
+* Node relations:                        Node Elements and Document Structure.
+                                                               (line 12)
 * Normal expansion context:              Init File Expansion Contexts.
-                                                              (line  11)
-* Normal output units:                   Output Units.        (line  15)
-* Output elements:                       Output Units.        (line   6)
+                                                               (line 11)
+* Normal output units:                   Output Units.         (line 15)
+* Output elements:                       Output Units.         (line  6)
 * Output file names, customizing:        Customizing Output File Names.
-                                                              (line   6)
-* Output unit directions:                Directions.          (line   6)
-* Output units, defined:                 Output Units.        (line  12)
+                                                               (line  6)
+* Output unit directions:                Directions.           (line  6)
+* Output units, defined:                 Output Units.         (line 12)
 * Overview element, customizing:         Contents and Short Table of Contents Customization.
-                                                              (line   6)
-* Overview, output unit:                 Output Units.        (line  38)
-* Percent encoding:                      Protection of URLs.  (line   6)
-* Perl namespaces, for init files:       Init File Namespace. (line   6)
-* Perl, language for init files:         Init File Basics.    (line   6)
+                                                               (line  6)
+* Overview, output unit:                 Output Units.         (line 38)
+* Percent encoding:                      Protection of URLs.   (line  6)
+* Perl namespaces, for init files:       Init File Namespace.  (line  6)
+* Perl, language for init files:         Init File Basics.     (line  6)
 * Preformatted expansion context:        Init File Expansion Contexts.
-                                                              (line  14)
-* Protecting, URL:                       Protection of URLs.  (line   6)
-* rel navigation:                        Simple Navigation Panel Customization.
-                                                              (line 118)
-* Search paths, for initialization files: Loading Init Files. (line   6)
+                                                               (line 14)
+* Protecting, URL:                       Protection of URLs.   (line  6)
+* Search paths, for initialization files: Loading Init Files.  (line  6)
+* Sectioning command relations:          Sectioning Commands Elements and Document Structure.
+                                                               (line 15)
+* Setting global directions node:        Setting Global Directions From Document Information.
+                                                               (line  6)
 * Short table of contents element, customizing: Contents and Short Table of Contents Customization.
-                                                              (line   6)
-* Short table of contents, output unit:  Output Units.        (line  38)
+                                                               (line  6)
+* Short table of contents, output unit:  Output Units.         (line 38)
 * Simple commands, customizing HTML for: Simple Output Customization for Simple Commands with Braces.
-                                                              (line   6)
+                                                               (line  6)
 * Simple Customization, of navigation panel: Simple Navigation Panel Customization.
-                                                              (line   6)
+                                                               (line  6)
 * Special Elements file names, customizing: Customizing Special Elements Output Names.
-                                                              (line   6)
+                                                               (line  6)
 * Special Elements id names, customizing: Customizing Special Elements Output Names.
-                                                              (line   6)
+                                                               (line  6)
 * Special Elements target names, customizing: Customizing Special Elements Output Names.
-                                                              (line   6)
+                                                               (line  6)
+* Special text element, _converted:      Internationalization of Strings Function.
+                                                               (line 48)
 * String expansion context:              Init File Expansion Contexts.
-                                                              (line  32)
+                                                               (line 32)
 * Style commands, customizing HTML for:  Simple Output Customization for Simple Commands with Braces.
-                                                              (line   6)
-* Table of contents, output unit:        Output Units.        (line  38)
+                                                               (line  6)
+* Table of contents, output unit:        Output Units.         (line 38)
 * Target names, customizing:             Customizing Output Target Names.
-                                                              (line   6)
-* texi2any-config.pm init files loaded:  Loading Init Files.  (line   6)
-* Texinfo tree output units:             Output Units.        (line   6)
+                                                               (line  6)
+* texi2any-config.pm init files loaded:  Loading Init Files.   (line  6)
+* Texinfo tree output units:             Output Units.         (line  6)
 * Texinfo::Convert::Converter, error reporting: Error Reporting in User Defined Functions.
-                                                              (line   6)
+                                                               (line  6)
+* Text direction, adding:                Adding Text And Global Output Units Directions.
+                                                               (line 12)
+* Text directions, determining:          Navigation Panel Button Formatting.
+                                                               (line 48)
 * Title page, customization:             HTML Title Page Customization.
-                                                              (line   6)
-* Top output unit:                       Output Units.        (line  28)
-* Translated direction strings:          Direction Strings.   (line  28)
-* Type, of direction information:        Output Unit Direction Information Type.
-                                                              (line   6)
+                                                               (line  6)
+* Top output unit:                       Output Units.         (line 28)
+* Translated direction strings:          Direction Strings.    (line 28)
+* Type, of direction information:        Navigation Panel Button Formatting.
+                                                               (line 71)
 * Unit type:                             Output Units in User Defined Functions.
-                                                              (line  23)
+                                                               (line 23)
 * unit_command element:                  Output Units in User Defined Functions.
-                                                              (line  33)
-* URL protection:                        Protection of URLs.  (line   6)
+                                                               (line 33)
+* URL protection:                        Protection of URLs.   (line  6)
 * User defined functions, registering:   User Defined Functions are Registered.
-                                                              (line   6)
+                                                               (line  6)
 
 
 Tag Table:
-Node: Top889
-Node: Overview6076
-Node: Loading Init Files7808
-Node: Init File Basics11928
-Ref: Init File Basics-Footnote-112963
-Node: Init File Namespace13105
-Node: Getting Build Constants14139
-Ref: Getting Build Constants-Footnote-115343
-Node: Managing Customization Variables15552
-Node: Setting Main Program String Variables16756
-Node: Modifying Main Program Array Variables18984
-Node: Setting Converter Variables in Main Program20328
-Node: Getting Main Program Variables Values21315
-Node: Init File Loading Error Reporting21874
-Node: Simple formatting customization22749
-Node: Init File Expansion Contexts23332
-Node: Simple Customization for Commands Without Arguments25296
-Node: Simple Customization for Simple Commands with Braces28898
-Node: Customization of Commands Converting to Uppercase29375
-Node: Simple Output Customization for Simple Commands with Braces30301
-Node: Simple Customization of Accent Commands32674
-Node: Simple Customization of Containers34630
-Ref: Simple Customization of Containers-Footnote-136275
-Node: Simple headers customizations36576
-Node: Output Units37473
-Node: Directions41587
-Ref: FirstInFile direction variant43759
-Node: Output Unit Direction Information Type44175
-Node: Direction Strings45518
-Node: Direction Strings Customization46567
-Node: Simple Navigation Panel Customization48539
-Ref: Buttons Display51503
-Ref: Accesskey and rel Navigation53659
-Node: User Defined Functions54117
-Node: User Defined Functions are Registered54652
-Node: Converter Object and Conversion Functions56295
-Node: User Defined Functions Common Tasks57224
-Node: Error Reporting in User Defined Functions57858
-Node: Conversion Customization Variables59828
-Node: Encoding and Decoding File Path Strings63418
-Node: Encoding File Path Strings63766
-Node: Decoding File Path Strings66264
-Node: Protection of URLs67387
-Node: Customizing Output-Related Names69955
-Node: Customizing Output File Names71338
-Node: Customizing Output Target Names73733
-Node: Customizing External Node Output Names76350
-Node: Customizing Special Elements Output Names78715
-Node: Init File Calling at Different Stages79649
-Node: Formatting HTML Output82534
-Node: Specific HTML Constructs Formatting Functions83913
-Node: Formatting HTML Element with Classes84441
-Node: Closing Lone HTML Element85921
-Node: Substituting Non Breaking Space86846
-Node: Converter General Information88019
-Ref: is_format_expanded88539
-Node: Getting Conversion Context93996
-Node: Conversion in String Context94486
-Node: Conversion in Preformatted Context95292
-Node: Other Dynamic Information97388
-Node: Converting Texinfo Trees100157
-Node: Texinfo Tree Conversion Functions101318
-Node: Setting the Context for Conversion103996
-Node: Conversion to Plain Text105370
-Node: Texinfo Tree Elements in User Defined Functions107870
-Node: Output Units in User Defined Functions109724
-Ref: Unit Type110852
-Node: Customization and Use of Formatting Functions112503
-Node: Registering Specific Formating Functions114216
-Node: Basic Formatting Customization115695
-Ref: Basic Formatting Customization-Footnote-1120048
-Node: Tree Element Conversion Customization120247
-Node: Command Tree Element Conversion121350
-Node: Command Tree Element Conversion Functions122015
-Ref: HTML command arguments formatting126015
-Node: Command Tree Element Opening Functions128844
-Node: Heading Commands Formatting130660
-Node: Target Tree Element Link134105
-Ref: get_element_root_command_element140557
-Node: Specific Formatting for Indices141521
-Node: Image Formatting142805
-Node: Type Tree Element Conversion144367
-Node: Type Tree Element Conversion Functions145273
-Node: Type Tree Element Opening Functions148202
-Node: Text Tree Elements Conversion149746
-Node: Inline Text Containers Formatting152564
-Node: Output Units Conversion Functions157593
-Node: Shared Conversion State160257
-Node: Define Get and Set Shared Conversion State161591
-Ref: Define Get and Set Shared Conversion State-Footnote-1165008
-Node: Shared Conversion State in Default Formatting165241
-Node: Translations in Output and Customization168030
-Node: Internationalization of Strings Function169449
-Node: Translated Strings Customization172881
-Ref: New translated strings example174166
-Node: Translation Contexts175455
-Node: Customizing Footnotes, Tables of Contents and About178035
-Ref: Special Units Varieties178869
-Node: Special Units Information Customization180510
-Node: Customizing Footnotes183129
-Node: Contents and Short Table of Contents Customization189308
-Node: About Special Output Unit Customization193971
-Node: Special Unit Body Formatting Functions194976
-Node: Customizing HTML Footers, Headers and Navigation Panels197993
-Node: Navigation Panel Button Formatting199529
-Ref: format_button199934
-Node: Navigation Panel and Navigation Header Formatting203298
-Ref: format_navigation_header203763
-Node: Element Header and Footer Formatting205373
-Node: Element Counters in Files208702
-Node: Beginning and Ending Files210247
-Node: Customizing HTML File Beginning211011
-Node: Customizing HTML File End213448
-Node: Associating Information to an Output File214544
-Node: Titlepage, CSS and Redirection Files215704
-Node: HTML Title Page Customization216058
-Node: CSS Customization217468
-Node: Customization of CSS Rules Imports and Selectors217981
-Node: Customizing the CSS Lines221460
-Node: Customizing Node Redirection Pages222729
-Node: Specific Functions for Specific Elements223576
-Node: Functions Index228548
-Node: Variables Index252070
-Node: General Index261767
+Node: Top886
+Node: Overview6788
+Node: Loading Init Files8520
+Node: Init File Basics12640
+Ref: Init File Basics-Footnote-113675
+Node: Init File Namespace13817
+Node: Getting Build Constants14851
+Ref: Getting Build Constants-Footnote-116055
+Node: Managing Customization Variables16264
+Node: Setting Main Program String Variables17208
+Node: Modifying Main Program Array Variables19436
+Node: Setting Converter Variables in Main Program20780
+Node: Getting Main Program Variables Values21767
+Node: Getting Converter Default Variables Values22387
+Node: Init File Loading Error Reporting23710
+Node: Simple formatting customization24585
+Node: Init File Expansion Contexts25168
+Node: Simple Customization for Commands Without Arguments27132
+Node: Simple Customization for Simple Commands with Braces30990
+Node: Customization of Commands Converting to Uppercase31467
+Node: Simple Output Customization for Simple Commands with Braces32393
+Node: Simple Customization of Accent Commands35688
+Node: Simple Customization of Containers37644
+Ref: Simple Customization of Containers-Footnote-139504
+Node: Simple headers customizations39805
+Node: Output Units40665
+Node: Directions44779
+Node: Default Directions45483
+Ref: FirstInFile direction variant47475
+Node: Changing Global Directions Output Units47816
+Node: Direction Strings48891
+Node: Direction Strings Customization49981
+Node: Adding Text And Global Output Units Directions51954
+Node: Simple Navigation Panel Customization54589
+Ref: Accesskey and rel Navigation55740
+Node: Navigation Panels Buttons Arrays56413
+Node: Setting The Navigation Panel Buttons57944
+Node: Modifying The Navigation Panel Buttons59276
+Node: User Defined Functions61402
+Node: User Defined Functions are Registered61937
+Node: Converter Object and Conversion Functions63580
+Node: User Defined Functions Common Tasks64509
+Node: Error Reporting in User Defined Functions65143
+Node: Conversion Customization Variables67114
+Node: Encoding and Decoding File Path Strings70993
+Node: Encoding File Path Strings71341
+Node: Decoding File Path Strings73850
+Node: Protection of URLs74948
+Node: Customizing Output-Related Names77516
+Node: Customizing Output File Names78950
+Node: Customizing Output Target Names81203
+Node: Customizing External Node Output Names83895
+Node: Customizing Special Elements Output Names86260
+Node: Customizing Node Redirection Files87237
+Node: Init File Calling at Different Stages88478
+Node: Formatting HTML Output91363
+Node: Specific HTML Constructs Formatting Functions92737
+Node: Formatting HTML Element with Classes93265
+Node: Closing Lone HTML Element94745
+Node: Substituting Non Breaking Space95670
+Node: Converter General Information96843
+Ref: is_format_expanded97363
+Node: Getting Conversion Context103169
+Node: Conversion in String Context103659
+Node: Conversion in Preformatted Context104465
+Node: Other Dynamic Information106561
+Node: Converting Texinfo Trees109665
+Node: Texinfo Tree Conversion Functions110877
+Node: Setting the Expansion Context for Conversion113791
+Node: Conversion to Plain Text117287
+Node: Texinfo Tree Elements in User Defined Functions119797
+Node: Tree Elements and Document Structure120703
+Node: Sectioning Commands Elements and Document Structure121386
+Ref: Sectioning Commands Elements and Document Structure-Footnote-1124162
+Node: Node Elements and Document Structure124339
+Ref: Node Elements and Document Structure-Footnote-1126634
+Node: Heading Elements and Document Structure126818
+Ref: Heading Elements and Document Structure-Footnote-1127911
+Node: Output Units in User Defined Functions128074
+Ref: Unit Type129191
+Node: Customization and Use of Formatting Functions130847
+Node: Registering and Getting Specific Formating Functions132572
+Node: Basic Formatting Customization134087
+Ref: Basic Formatting Customization-Footnote-1138418
+Node: Tree Element Conversion Customization138617
+Node: Command Tree Element Conversion139742
+Node: Command Tree Element Conversion Functions140492
+Ref: HTML command arguments formatting144906
+Node: Command Tree Element Opening Functions148398
+Node: Heading Commands Formatting150368
+Node: Target Tree Element Link153813
+Ref: get_element_root_command_element160956
+Node: Commands Without Arguments Formatting161920
+Node: Simple Commands with Braces Formatting163862
+Node: Specific Formatting for Indices164919
+Node: Image Formatting166217
+Node: Type Tree Element Conversion167779
+Node: Type Tree Element Conversion Functions168685
+Node: Type Tree Element Opening Functions171758
+Node: Text Tree Elements Conversion173429
+Node: Inline Text Containers Formatting176248
+Node: Output Units Conversion Functions181266
+Node: Shared Conversion State183931
+Node: Define Get and Set Shared Conversion State185265
+Ref: Define Get and Set Shared Conversion State-Footnote-1188682
+Node: Shared Conversion State in Default Formatting188915
+Node: Translations in Output and Customization191633
+Node: Internationalization of Strings Function193052
+Node: Translated Strings Customization196732
+Ref: New translated strings example198178
+Node: Translation Contexts199526
+Node: Customizing Footnotes, Tables of Contents and About202106
+Ref: Special Units Varieties202940
+Node: Special Units Information Customization204581
+Node: Customizing Footnotes207607
+Node: Contents and Short Table of Contents Customization213798
+Node: About Special Output Unit Customization218461
+Node: Special Unit Body Formatting Functions219466
+Node: Customizing HTML Footers, Headers and Navigation Panels222483
+Node: Setting Global Directions From Document Information224239
+Node: Advanced Navigation Panel Buttons Specification227179
+Ref: Buttons Display227967
+Node: Navigation Panel Button Formatting230206
+Ref: format_button230667
+Ref: Output Unit Direction Information Type233724
+Node: Navigation Panel and Navigation Header Formatting235474
+Ref: format_navigation_header235939
+Node: Element Header and Footer Formatting237655
+Node: Element Counters in Files240984
+Node: Beginning and Ending Files242529
+Node: Customizing HTML File Beginning243305
+Node: Customizing HTML File End245775
+Node: Associating Information to an Output File246871
+Node: Titlepage, CSS and Redirection Files248031
+Node: HTML Title Page Customization248385
+Node: CSS Customization250201
+Node: Customization of CSS Rules Imports and Selectors250714
+Node: Customizing the CSS Lines254201
+Node: Customizing Node Redirection Pages255470
+Node: Specific Functions for Specific Elements256317
+Node: Functions Index261344
+Node: Variables Index287965
+Node: General Index297189
 
 End Tag Table
 

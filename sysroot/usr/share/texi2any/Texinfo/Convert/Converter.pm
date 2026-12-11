@@ -1,6 +1,6 @@
 # Converter.pm: Common code for Converters.
 #
-# Copyright 2011-2024 Free Software Foundation, Inc.
+# Copyright 2011-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,9 +13,11 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
+
+# ALTIMP perl/XSTexinfo/convert/ConvertXS.xs
 
 package Texinfo::Convert::Converter;
 
@@ -36,13 +38,28 @@ use Storable;
 
 use Carp qw(cluck confess);
 
+eval { require Devel::Refcount; Devel::Refcount->import(); };
+eval { require Devel::FindRef; Devel::FindRef->import(); };
+
+my $devel_findref_loading_error = $@;
+
+eval { require Devel::Cycle; Devel::Cycle->import(); };
+
 use Texinfo::Convert::ConvertXS;
 use Texinfo::XSLoader;
 
 use Texinfo::Options;
+use Texinfo::CommandsValues;
+use Texinfo::UnicodeData;
+
+use Texinfo::TreeElement;
+
 use Texinfo::Common;
 
 use Texinfo::Report;
+
+use Texinfo::ManipulateTree;
+use Texinfo::Document;
 
 use Texinfo::Convert::Utils;
 use Texinfo::Convert::Unicode;
@@ -63,7 +80,7 @@ xml_accent
 xml_accents
 );
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
 my $XS_convert = Texinfo::XSLoader::XS_convert_enabled();
 
@@ -71,6 +88,8 @@ our $module_loaded = 0;
 
 my %XS_overrides = (
   # fully overriden for all the converters
+  "Texinfo::Convert::Converter::_XS_setup_converter_generic"
+   => "Texinfo::Convert::ConvertXS::setup_converter_generic",
   "Texinfo::Convert::Converter::_generic_converter_init",
    => "Texinfo::Convert::ConvertXS::generic_converter_init",
   "Texinfo::Convert::Converter::set_document"
@@ -83,6 +102,8 @@ my %XS_overrides = (
    => "Texinfo::Convert::ConvertXS::get_conf",
   "Texinfo::Convert::Converter::get_converter_errors"
    => "Texinfo::Convert::ConvertXS::get_converter_errors",
+  "Texinfo::Convert::Converter::merge_converter_error_messages_lists"
+   => "Texinfo::Convert::ConvertXS::merge_converter_error_messages_lists",
   "Texinfo::Convert::Converter::converter_line_error"
    => "Texinfo::Convert::ConvertXS::converter_line_error",
   "Texinfo::Convert::Converter::converter_line_warn"
@@ -97,16 +118,24 @@ my %XS_overrides = (
    => "Texinfo::Convert::ConvertXS::get_converter_indices_sorted_by_index",
   "Texinfo::Convert::Converter::set_global_document_commands"
    => "Texinfo::Convert::ConvertXS::converter_set_global_document_commands",
+  "Texinfo::Convert::Converter::converter_remove_output_units"
+   => "Texinfo::Convert::ConvertXS::converter_remove_output_units",
+  "Texinfo::Convert::Converter::destroy_converter"
+   => "Texinfo::Convert::ConvertXS::destroy_converter",
 
-  # XS only
-  "Texinfo::Convert::Converter::reset_converter"
-   => "Texinfo::Convert::ConvertXS::reset_converter",
-  "Texinfo::Convert::Converter::destroy"
-   => "Texinfo::Convert::ConvertXS::destroy",
+
+  # for debugging, to get lists normally only available in XS
+  "Texinfo::Convert::Converter::XS_get_output_units_lists"
+   => "Texinfo::Convert::ConvertXS::get_output_units_lists",
 
   "Texinfo::Convert::Converter::XS_get_unclosed_stream"
    => "Texinfo::Convert::ConvertXS::get_unclosed_stream",
 );
+
+# for XS only
+sub _XS_setup_converter_generic()
+{
+}
 
 sub import {
   if (!$module_loaded) {
@@ -114,6 +143,8 @@ sub import {
       foreach my $sub (keys %XS_overrides) {
         Texinfo::XSLoader::override ($sub, $XS_overrides{$sub});
       }
+      # initialize non format specific converter C data
+      _XS_setup_converter_generic();
     }
 
     $module_loaded = 1;
@@ -125,34 +156,34 @@ sub import {
 # values for integer and string options in code generated from
 # Texinfo/Convert/converters_defaults.txt
 my $regular_defaults
-  = Texinfo::Options::get_converter_regular_options('converter');
+  = Texinfo::Options::get_regular_options('converter_defaults');
 
 my %defaults = %$regular_defaults;
 
 # values for integer and string options in code generated from
 # Texinfo/Convert/converters_defaults.txt
-my $common_defaults = Texinfo::Options::get_converter_regular_options('common');
+# customization variables defaults for all converters that are
+# not defined elsewhere.
+# Integer and string customization variables common for all the converters
+# with values different from main program values
+my $converter_common_defaults
+  = Texinfo::Options::get_regular_options('converter_common');
 
-# defaults for all converters that are not defined elsewhere.
-# undef values in general marks information passed by the caller that
-# is valid in the initialization hash, but is not considered
-# as "configuration/customization". It is not available through get_conf()
-# but is available directly in the converter as a hash key.
-# FIXME separate the two types of information and check that those
-# items are not valid customization options?  Or make them customization
-# variables that can only be set from init files, like buttons or icons?
-# NOTE converters for now only set customization variables.
-# It would be good to keep it that way.
-my %common_converters_defaults = (
+# Non-customization variables defaults for all converters.
+# undef values in general mark information passed by the caller that
+# is valid here.  These defaults are not considered as
+# "configuration/customization" and therefore are not available through
+# get_conf(), but are available directly in the converter as a hash key.
+# TODO check that those items are not valid customization options?
+# TODO make those items customization variables that can only be set
+# from init files, like buttons or icons?
+# NOTE converters should never set those items.
+my %common_converters_non_options_defaults = (
   # Following are set in the main program
   'deprecated_config_directories' => undef,
 
   # Not set in the main program
   'translated_commands'  => {'error' => 'error@arrow{}',},
-
-# integer and string customization variables common for all the converters
-# with values different from main program values
-  %$common_defaults
 );
 
 my %all_converters_defaults
@@ -160,7 +191,8 @@ my %all_converters_defaults
     %Texinfo::Options::converter_customization_options,
     %Texinfo::Options::unique_at_command_options,
     %Texinfo::Options::multiple_at_command_options,
-    %common_converters_defaults
+    %$converter_common_defaults,
+    %common_converters_non_options_defaults
 );
 
 # For translation of in document string.
@@ -173,6 +205,7 @@ if (0) {
 our %default_args_code_style = (
   'email' => [1],
   'anchor' => [1],
+  'namedanchor' => [1],
   'uref' => [1],
   'url' => [1],
   'math' => [1],
@@ -193,47 +226,41 @@ foreach my $ref_cmd ('pxref', 'xref', 'ref') {
 # converter API
 
 # convert_tree() and convert() should be implemented in converters.
-# There is an implementation of output() below but in general
-# output() should also be implemented by Converters.  The simple
-# implementation of convert_output_unit() below is likely to be
-# ok for most converters.
+# Except for very specific converters, output() should also be
+# implemented by Converters.  The simple implementation of
+# convert_output_unit() below is likely to be ok for most converters.
 
 # Functions that should be defined in specific converters
-sub converter_defaults($$)
-{
+sub converter_defaults($;$) {
   return \%defaults;
 }
 
 # should be redefined by specific converters
-sub converter_initialize($)
-{
+sub converter_initialize($) {
 }
 
-sub conversion_initialization($;$)
-{
-  my $converter = shift;
-  my $document = shift;
+sub conversion_initialization($;$) {
+  my ($converter, $document) = @_;
 
-  if ($document) {
+  if (defined($document)) {
     $converter->set_document($document);
   }
 }
 
-sub conversion_finalization($)
-{
+sub conversion_finalization($) {
   #my $converter = shift;
 }
 
-sub output_internal_links($)
-{
+sub output_internal_links($) {
   my $self = shift;
+
   return undef;
 }
 
-sub set_document($$)
-{
-  my $converter = shift;
-  my $document = shift;
+sub set_document($$) {
+  my ($converter, $document) = @_;
+
+  confess('set_document: document undef') if (!defined($document));
 
   $converter->{'document'} = $document;
 
@@ -241,27 +268,21 @@ sub set_document($$)
 
   $converter->{'convert_text_options'}
      = Texinfo::Convert::Text::copy_options_for_convert_text($converter);
-
-  # In general, OUTPUT_PERL_ENCODING set below is needed for the output()
-  # entry point through Texinfo::Convert::Utils::output_files_open_out.  It is
-  # also sometime needed for the converter itself.  If not, in general it
-  # is not needed for the convert() entry point, so the call could also be
-  # done more finely in converters, but it is not really important.
-  Texinfo::Common::set_output_perl_encoding($converter);
 }
 
 # initialization either in generic XS converter or in Perl
-sub _generic_converter_init($$;$)
-{
-  my $converter = shift;
-  my $format_defaults = shift;
-  my $conf = shift;
+sub _generic_converter_init($$;$) {
+  my ($converter, $format_defaults, $conf) = @_;
 
   my %defaults = %all_converters_defaults;
 
-  if ($format_defaults) {
+  $converter->{'commands_init_conf'} = {};
+  if (defined($format_defaults)) {
     foreach my $key (keys(%$format_defaults)) {
       $defaults{$key} = $format_defaults->{$key};
+      if (exists($Texinfo::Common::document_settable_at_commands{$key})) {
+        $converter->{'commands_init_conf'}->{$key} = $defaults{$key};
+      }
     }
   }
   $converter->{'conf'} = {};
@@ -274,10 +295,14 @@ sub _generic_converter_init($$;$)
   }
 
   $converter->{'configured'} = {};
+  # customization options obtained from command-line for @-commands.
   if (defined($conf)) {
     foreach my $key (keys(%$conf)) {
       if (Texinfo::Common::valid_customization_option($key)) {
         $converter->{'conf'}->{$key} = $conf->{$key};
+        if (exists($Texinfo::Common::document_settable_at_commands{$key})) {
+          $converter->{'commands_init_conf'}->{$key} = $conf->{$key};
+        }
       } elsif (!exists($defaults{$key})) {
         my $class = ref($converter);
         warn "$class: $key not a possible configuration\n";
@@ -289,21 +314,22 @@ sub _generic_converter_init($$;$)
       # be reset by set_conf.
       $converter->{'configured'}->{$key} = 1;
     }
-  }
-  # set $converter->{'converter_init_conf'} to the customization
-  # options obtained after setting the defaults and applying
-  # the customization passed as argument.
-  $converter->{'converter_init_conf'} = { %{$converter->{'conf'}} };
 
+    if (exists($conf->{'documentlanguage'})) {
+      Texinfo::Convert::Utils::switch_lang_translations($converter,
+                                           $conf->{'documentlanguage'},
+                           $converter->get_conf('COMMAND_LINE_ENCODING'));
+    }
+  }
   # used for output files information, to register opened
   # and not closed files.  Accessed through output_files_information()
   $converter->{'output_files'}
     = Texinfo::Convert::Utils::output_files_initialize();
 
   # setup expanded formats as a hash.
-  my $expanded_formats = $converter->{'conf'}->{'EXPANDED_FORMATS'};
   $converter->{'expanded_formats'} = {};
-  if (defined($expanded_formats)) {
+  if (exists($converter->{'conf'}->{'EXPANDED_FORMATS'})) {
+    my $expanded_formats = $converter->{'conf'}->{'EXPANDED_FORMATS'};
     foreach my $expanded_format (@$expanded_formats) {
       $converter->{'expanded_formats'}->{$expanded_format} = 1;
     }
@@ -314,10 +340,8 @@ sub _generic_converter_init($$;$)
 
 # this function is designed so as to be used in specific Converters
 # and not redefined.
-sub converter($;$)
-{
-  my $class = shift;
-  my $conf = shift;
+sub converter($;$) {
+  my ($class, $conf) = @_;
 
   my $converter = {};
 
@@ -332,10 +356,8 @@ sub converter($;$)
   return $converter;
 }
 
-sub convert_output_unit($$)
-{
-  my $self = shift;
-  my $output_unit = shift;
+sub convert_output_unit($$) {
+  my ($self, $output_unit) = @_;
 
   my $result = '';
   foreach my $element (@{$output_unit->{'unit_contents'}}) {
@@ -345,30 +367,31 @@ sub convert_output_unit($$)
 }
 
 # should be redefined by specific converters
-sub conversion_output_begin($;$$)
-{
-  my $self = shift;
-  my $output_file = shift;
-  my $output_filename = shift;
+sub conversion_output_begin($;$$) {
+  my ($self, $output_file, $output_filename) = @_;
 
   return '';
 }
 
-sub conversion_output_end($)
-{
+sub conversion_output_end($) {
   my $self = shift;
 
   return '';
 }
 
-sub output_tree($$)
-{
-  my $self = shift;
-  my $document = shift;
+sub output_tree($$;$) {
+  my ($self, $document, $tree_handle_only) = @_;
 
   $self->conversion_initialization($document);
 
-  my $root = $document->tree();
+  # to avoid passing undef to XS
+  $tree_handle_only = 0 unless (defined($tree_handle_only));
+
+  my $root = $document->tree($tree_handle_only);
+
+  if (ref($root) eq 'HASH') {
+    confess("Converter output_tree unblessed root\n");
+  }
 
   my ($output_file, $destination_directory, $output_filename)
     = $self->determine_files_and_directory(
@@ -386,7 +409,7 @@ sub output_tree($$)
 
   my $fh;
   my $encoded_output_file;
-  if (! $output_file eq '') {
+  if ($output_file ne '') {
     my $path_encoding;
     ($encoded_output_file, $path_encoding)
       = $self->encoded_output_file_name($output_file);
@@ -394,9 +417,10 @@ sub output_tree($$)
     # the third return information, set if the file has already been used
     # in this files_information is not checked as this cannot happen.
     ($fh, $error_message) = Texinfo::Convert::Utils::output_files_open_out(
-                              $self->output_files_information(), $self,
-                              $encoded_output_file);
-    if (!$fh) {
+                              $self->output_files_information(),
+                              $encoded_output_file, undef,
+                              $self->get_conf('OUTPUT_ENCODING_NAME'));
+    if (!defined($fh)) {
       $self->converter_document_error(
            sprintf(__("could not open %s for writing: %s"),
                                     $output_file, $error_message));
@@ -416,7 +440,10 @@ sub output_tree($$)
 
   $result .= $self->write_or_return($output_end, $fh);
 
-  if ($fh and $output_file ne '-') {
+  # Do not close STDOUT now such that the file descriptor is not reused
+  # by open, which uses the lowest-numbered file descriptor not open,
+  # for another filehandle.  Closing STDOUT is handled by the caller.
+  if (defined($fh) and $output_file ne '-') {
     Texinfo::Convert::Utils::output_files_register_closed(
                   $self->output_files_information(), $encoded_output_file);
     if (!close ($fh)) {
@@ -429,24 +456,182 @@ sub output_tree($$)
   return $result;
 }
 
-# Nothing to do in Perl.  XS function resets converter
-sub reset_converter($)
-{
+# Only called by pure Perl converters.  Allows to retrieve later on the
+# output units lists and the output units.
+# No similar C/XS code needed, as in C the units are necessarily registered
+# for memory management and available from the document or converter.
+# TODO document
+sub register_output_units_lists($$) {
+  my ($self, $output_units_lists) = @_;
+
+  return unless defined($output_units_lists);
+
+  foreach my $output_unit_list (@$output_units_lists) {
+    push @{$self->{'output_units_lists'}}, $output_unit_list
+      unless(!defined($output_unit_list));
+  }
 }
 
-# Nothing to do in Perl.  XS function frees memory
-sub destroy($)
-{
+# There is no XS override. The output units lists returned are the
+# output units registered by pure Perl converters.
+#
+# There should not be any need to access output units lists for output
+# units created in C and built to Perl, as all the codes for output
+# units management are available from XS and called from there.
+# (If access to those output units is nevertheless needed, for example
+# for debugging, there is a separate function that only returns output
+# units lists of output units created in C only, XS_get_output_units_lists.)
+sub get_output_units_lists($) {
+  my $self = shift;
+
+  return $self->{'output_units_lists'};
 }
 
-sub XS_get_unclosed_stream($$)
-{
+# should be redefined by converters if needed
+sub converter_release_output_units($) {
+  my $self = shift;
+}
+
+my $output_unit_SV_target_count = 2;
+my $output_unit_object_target_count = 1;
+
+# ALTIMP convert/converter.c destroy_converter_output_units
+# Also called from C.
+sub perl_converter_remove_output_units($) {
+  my $self = shift;
+
+  # call format specific method
+  $self->converter_release_output_units();
+
+  # Pure Perl converters register the output units in converter, not
+  # C/XS converters.
+  # For a C/XS converter, we go through the C data output units lists
+  # and remove references to output units Perl data for each of the output
+  # units, in a separate code called through converter_remove_output_units
+  # XS interface.
+  my $output_units_lists = $self->get_output_units_lists();
+
+  if (defined($output_units_lists)) {
+    my $check_output_units_references = 0;
+    my $test_level = $self->get_conf('TEST');
+    $check_output_units_references = 1
+      if (defined($test_level) and $test_level > 1);
+
+    # need to go through all the output unit lists before checking
+    # reference counts, as there could be cross references, in practice
+    # associated_document_unit from associated special units
+    # to output units.
+    foreach my $output_units_list (@$output_units_lists) {
+      Texinfo::OutputUnits::release_output_units_list($output_units_list);
+
+      #find_cycle($output_units_list);
+    }
+
+    #if (1) {
+    if ($check_output_units_references) {
+      foreach my $output_units_list (@$output_units_lists) {
+        foreach my $output_unit (@$output_units_list) {
+          my $reference_count
+           = Texinfo::ManipulateTree::SvREFCNT($output_unit,
+                                               $output_unit_SV_target_count);
+          my $object_count = Devel::Refcount::refcount($output_unit);
+          # only one object count remaining corresponding to the last refcount
+          # of the output unit.
+          # Two references, the $output_unit variable and the reference in the
+          # output_units_list array
+          #if (1) {
+          if ($reference_count != $output_unit_SV_target_count
+              or $object_count != $output_unit_object_target_count) {
+            my $findref_info;
+            if ($devel_findref_loading_error) {
+              $findref_info = '';
+            } else {
+              $findref_info = Devel::FindRef::track($output_unit)."\n";
+            }
+            my $message = "Output unit refcount ($reference_count, $object_count) != ".
+               "($output_unit_SV_target_count, $output_unit_object_target_count)";
+            warn "You found a bug: $message for $output_unit\n\n".$findref_info;
+            # pass as warning to have t/*.t tests fail
+            $self->converter_document_warn($message);
+          }
+        }
+      }
+    }
+
+    # remove the output units lists to release the output units
+    @$output_units_lists = ();
+  }
+}
+
+# ALTIMP convert/texinfo.c txi_converter_remove_output_units
+sub converter_remove_output_units($) {
+  my $self = shift;
+
+  $self->perl_converter_remove_output_units();
+}
+
+# Should be redefined in converters if needed
+sub converter_destroy($) {
+  my $self = shift;
+}
+
+# ALTIMP convert/converter.c free_converter
+# Also called from C program
+sub converter_perl_release($) {
+  my $self = shift;
+
+  # output format converter specific
+  $self->converter_destroy();
+
+  # generic
+  delete $self->{'document'};
+  delete $self->{'document_units'};
+  delete $self->{'output_units_lists'};
+
+  if (exists($self->{'convert_text_options'})) {
+    delete $self->{'convert_text_options'}->{'converter'};
+    # common translations cache
+    delete $self->{'convert_text_options'}->{'translations'};
+    delete $self->{'convert_text_options'}->{'current_lang_translations'};
+  }
+
+  if (exists($self->{'index_formatting_text_options'})) {
+    delete $self->{'index_formatting_text_options'}->{'converter'};
+  }
+
+  # common translations cache
+  delete $self->{'translations'};
+  delete $self->{'current_lang_translations'};
+}
+
+# ALTIMP convert/texinfo.c txi_destroy_converter
+#        convert/converter.c destroy_converter
+# Has an XS override, that calls the converter_perl_release Perl function
+# in addition to C code.
+sub destroy_converter($) {
+  my $self = shift;
+
+  $self->converter_perl_release();
+  #find_cycle($self);
+}
+
+sub XS_get_unclosed_stream($$) {
   return undef;
 }
 
-sub output_files_information($)
-{
+# returns main output units list, special output units list and associated
+# output units lists, for output units managed in C/XS only.  Not generally
+# needed, as all the computations are done through XS, but can be useful
+# for debugging.
+# (Access of pure Perl converters output units lists should be through
+# get_output_units_lists)
+sub XS_get_output_units_lists($) {
+  return (undef, undef, undef);
+}
+
+sub output_files_information($) {
   my $self = shift;
+
   return $self->{'output_files'};
 }
 
@@ -455,29 +640,26 @@ sub output_files_information($)
 
 # translations
 
-sub cdt($$;$$)
-{
+sub cdt($$;$$) {
   my ($self, $string, $replaced_substrings, $translation_context) = @_;
 
   return Texinfo::Translations::gdt($string,
-                                    $self->get_conf('documentlanguage'),
+                                    $self->{'current_lang_translations'},
                                     $replaced_substrings,
                                     $self->get_conf('DEBUG'),
                                     $translation_context);
 }
 
-sub cdt_string($$;$$)
-{
+sub cdt_string($$;$$) {
   my ($self, $string, $replaced_substrings, $translation_context) = @_;
 
   return Texinfo::Translations::gdt_string($string,
-                                    $self->get_conf('documentlanguage'),
+                                    $self->{'current_lang_translations'},
                                     $replaced_substrings,
                                     $translation_context);
 }
 
-sub pcdt($$;$$)
-{
+sub pcdt($$;$$) {
   my ($self, $translation_context, $string, $replaced_substrings) = @_;
 
   return $self->cdt($string, $replaced_substrings, $translation_context);
@@ -487,12 +669,8 @@ sub pcdt($$;$$)
 
 # errors and warnings
 
-sub converter_line_error($$$;$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $error_location_info = shift;
-  my $continuation = shift;
+sub converter_line_error($$$;$) {
+  my ($self, $text, $error_location_info, $continuation) = @_;
 
   my $message = Texinfo::Report::format_line_message('error', $text,
                                  $error_location_info, $continuation,
@@ -500,12 +678,8 @@ sub converter_line_error($$$;$)
   push @{$self->{'error_warning_messages'}}, $message;
 }
 
-sub converter_line_warn($$$;$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $error_location_info = shift;
-  my $continuation = shift;
+sub converter_line_warn($$$;$) {
+  my ($self, $text, $error_location_info, $continuation) = @_;
 
   my $message = Texinfo::Report::format_line_message('warning', $text,
                                    $error_location_info, $continuation,
@@ -513,11 +687,8 @@ sub converter_line_warn($$$;$)
   push @{$self->{'error_warning_messages'}}, $message;
 }
 
-sub converter_document_error($$;$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $continuation = shift;
+sub converter_document_error($$;$) {
+  my ($self, $text, $continuation) = @_;
 
   my $program_name;
 
@@ -531,11 +702,8 @@ sub converter_document_error($$;$)
   push @{$self->{'error_warning_messages'}}, $message;
 }
 
-sub converter_document_warn($$;$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $continuation = shift;
+sub converter_document_warn($$;$) {
+  my ($self, $text, $continuation) = @_;
 
   my $program_name;
 
@@ -549,10 +717,30 @@ sub converter_document_warn($$;$)
   push @{$self->{'error_warning_messages'}}, $message;
 }
 
-sub get_converter_errors($)
-{
+sub get_converter_errors($) {
   my $self = shift;
-  return $self->{'error_warning_messages'};
+
+  my $errors = $self->{'error_warning_messages'};
+
+  $self->{'error_warning_messages'} = [];
+  return $errors;
+}
+
+sub merge_converter_error_messages_lists_noxs($$) {
+  my ($dst, $src) = @_;
+
+  if (!defined($src) or !exists($src->{'error_warning_messages'})) {
+    return;
+  }
+
+  push @{$dst->{'error_warning_messages'}},
+       splice(@{$src->{'error_warning_messages'}});
+}
+
+sub merge_converter_error_messages_lists($$) {
+  my ($dst, $src) = @_;
+
+  merge_converter_error_messages_lists_noxs($dst, $src);
 }
 
 
@@ -564,10 +752,8 @@ sub get_converter_errors($)
 # Unknown variables can only happen when called from init files.  From
 # command-line checks are done before.
 
-sub get_conf($$)
-{
-  my $self = shift;
-  my $var_name = shift;
+sub get_conf($$) {
+  my ($self, $var_name) = @_;
 
   if (!Texinfo::Common::valid_customization_option($var_name)) {
     $self->converter_document_error(sprintf(__(
@@ -582,11 +768,8 @@ sub get_conf($$)
   return $self->{'conf'}->{$var_name};
 }
 
-sub set_conf($$$)
-{
-  my $self = shift;
-  my $var_name = shift;
-  my $value = shift;
+sub set_conf($$$) {
+  my ($self, $var_name, $value) = @_;
 
   if (!Texinfo::Common::valid_customization_option($var_name)) {
     $self->converter_document_error(sprintf(__(
@@ -606,11 +789,8 @@ sub set_conf($$$)
   }
 }
 
-sub force_conf($$$)
-{
-  my $self = shift;
-  my $var_name = shift;
-  my $value = shift;
+sub force_conf($$$) {
+  my ($self, $var_name, $value) = @_;
 
   if (!Texinfo::Common::valid_customization_option($var_name)) {
     $self->converter_document_error(sprintf(__(
@@ -636,10 +816,9 @@ sub force_conf($$$)
 # - set_output_units_files, which uses both default file names setting
 #   and output units files API
 
-sub _id_to_filename($$)
-{
-  my $self = shift;
-  my $id = shift;
+sub _id_to_filename($$) {
+  my ($self, $id) = @_;
+
   my $basefilename_length = $self->get_conf('BASEFILENAME_LENGTH');
   if (defined($basefilename_length) and $basefilename_length >= 0) {
     return substr($id, 0, $basefilename_length);
@@ -648,19 +827,36 @@ sub _id_to_filename($$)
   }
 }
 
-sub normalized_sectioning_command_filename($$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $no_unidecode;
+sub normalized_sectioning_command_filename($$) {
+  my ($self, $command, $no_unidecode) = @_;
 
   $no_unidecode = 1 if (defined($self->get_conf('USE_UNIDECODE'))
                         and !$self->get_conf('USE_UNIDECODE'));
+  my $in_test;
+  $in_test = 1 if ($self->get_conf('TEST'));
 
-  my $normalized_name
+  my $label_element;
+  if ($Texinfo::Commands::root_commands{$command->{'cmdname'}}) {
+    # for root level sectioning commands, the first element is the
+    # arguments_line element, it contains the label element
+    $label_element = $command->{'contents'}->[0]->{'contents'}->[0];
+  } else {
+    # @*heading commands
+    $label_element = $command->{'contents'}->[0];
+  }
+  my $normalized_name;
+  if ($self->get_conf('TRANSLITERATE_FILE_NAMES')) {
+    $normalized_name
     = Texinfo::Convert::NodeNameNormalization::normalize_transliterate_texinfo(
-         {'contents' => $command->{'args'}->[0]->{'contents'}},
+        Texinfo::TreeElement::new(
+         {'contents' => $label_element->{'contents'}}), $in_test,
                   $no_unidecode);
+  } else {
+    $normalized_name
+     = Texinfo::Convert::NodeNameNormalization::convert_to_identifier(
+           Texinfo::TreeElement::new(
+             { 'contents' => $label_element->{'contents'} }));
+  }
 
   my $filename = $self->_id_to_filename($normalized_name);
   $filename .= '.'.$self->get_conf('EXTENSION')
@@ -669,29 +865,31 @@ sub normalized_sectioning_command_filename($$)
   return ($normalized_name, $filename);
 }
 
-sub node_information_filename($$$)
-{
-  my $self = shift;
-  my $normalized = shift;
-  my $label_element = shift;
+sub node_information_filename($$$) {
+  my ($self, $normalized, $label_element) = @_;
 
   my $no_unidecode;
   $no_unidecode = 1 if (defined($self->get_conf('USE_UNIDECODE'))
                         and !$self->get_conf('USE_UNIDECODE'));
+  my $in_test;
+  $in_test = 1 if ($self->get_conf('TEST'));
 
   my $filename;
   if (defined($normalized)) {
     if ($self->get_conf('TRANSLITERATE_FILE_NAMES')) {
       $filename
   = Texinfo::Convert::NodeNameNormalization::normalize_transliterate_texinfo(
-       {'contents' => $label_element->{'contents'}},
+     Texinfo::TreeElement::new(
+       {'contents' => $label_element->{'contents'}}), $in_test,
             $no_unidecode);
     } else {
       $filename = $normalized;
     }
   } elsif (defined($label_element)) {
-    $filename = Texinfo::Convert::NodeNameNormalization::convert_to_identifier(
-             { 'contents' => $label_element->{'contents'} });
+    $filename
+     = Texinfo::Convert::NodeNameNormalization::convert_to_node_identifier(
+           Texinfo::TreeElement::new(
+             { 'contents' => $label_element->{'contents'} }));
   } else {
     $filename = '';
   }
@@ -699,10 +897,8 @@ sub node_information_filename($$$)
   return $filename;
 }
 
-sub top_node_filename($$)
-{
-  my $self = shift;
-  my $document_name = shift;
+sub top_node_filename($$) {
+  my ($self, $document_name) = @_;
 
   if (defined($self->get_conf('TOP_FILE'))
       and $self->get_conf('TOP_FILE') ne '') {
@@ -718,8 +914,7 @@ sub top_node_filename($$)
   return undef;
 }
 
-sub initialize_output_units_files($)
-{
+sub initialize_output_units_files($) {
   my $self = shift;
 
   $self->{'out_filepaths'} = {};
@@ -729,10 +924,8 @@ sub initialize_output_units_files($)
 
 # If CASE_INSENSITIVE_FILENAMES is set, reuse the first
 # filename with the same name insensitive to the case.
-sub register_normalize_case_filename($$)
-{
-  my $self = shift;
-  my $filename = shift;
+sub register_normalize_case_filename($$) {
+  my ($self, $filename) = @_;
 
   if ($self->get_conf('CASE_INSENSITIVE_FILENAMES')) {
     if (exists($self->{'filenames'}->{lc($filename)})) {
@@ -757,31 +950,9 @@ sub register_normalize_case_filename($$)
   return $filename;
 }
 
-# return the registered filename if there is one, else return undef.
-# Note that it only tells that a file name has been its name considered,
-# not that the corresponding file is created.
-# currently unused.
-sub registered_filename($$)
-{
-  my $self = shift;
-  my $filename = shift;
-
-  if ($self->get_conf('CASE_INSENSITIVE_FILENAMES')) {
-    if (exists($self->{'filenames'}->{lc($filename)})) {
-      return $self->{'filenames'}->{lc($filename)};
-    }
-  } elsif (exists($self->{'filenames'}->{$filename})) {
-    return $self->{'filenames'}->{$filename};
-  }
-  return undef;
-}
-
 # Sets $output_unit->{'unit_filename'}.
-sub set_output_unit_file($$$)
-{
-  my $self = shift;
-  my $output_unit = shift;
-  my $filename = shift;
+sub set_output_unit_file($$$) {
+  my ($self, $output_unit, $filename) = @_;
 
   if (!defined($filename)) {
     cluck("set_output_unit_file: filename not defined\n");
@@ -799,7 +970,7 @@ sub set_output_unit_file($$$)
       print STDERR "set_output_unit_file: already set: $filename\n"
          if ($self->get_conf('DEBUG'));
     } else {
-      print STDERR  "set_output_unit_file: unit_filename reset: "
+      print STDERR "set_output_unit_file: unit_filename reset: "
         .$output_unit->{'unit_filename'}.", $filename\n"
            if ($self->get_conf('DEBUG'));
     }
@@ -811,12 +982,8 @@ sub set_output_unit_file($$$)
 # to a file path.
 # $FILEPATH can be given explicitly, otherwise it is based on $FILENAME
 # and $DESTINATION_DIRECTORY
-sub set_file_path($$$;$)
-{
-  my $self = shift;
-  my $filename = shift;
-  my $destination_directory = shift;
-  my $filepath = shift;
+sub set_file_path($$$;$) {
+  my ($self, $filename, $destination_directory, $filepath) = @_;
 
   if (!defined($filename)) {
     cluck("set_file_path: filename not defined\n");
@@ -847,18 +1014,16 @@ sub set_file_path($$$;$)
   $self->{'out_filepaths'}->{$filename} = $filepath;
 }
 
-sub _get_root_element($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub _get_root_element($$) {
+  my ($self, $command) = @_;
 
   my $current = $command;
 
   while (1) {
-    if ($current->{'associated_unit'}) {
+    if (exists($current->{'associated_unit'})) {
       return $current->{'associated_unit'};
     }
-    if ($current->{'parent'}) {
+    if (exists($current->{'parent'})) {
       $current = $current->{'parent'};
     } else {
       return undef;
@@ -866,19 +1031,16 @@ sub _get_root_element($$)
   }
 }
 
-# TODO document
+# TODO document?
+# Called in Texinfo::Converter::Plaintext.  The HTML converter defines its
+# own version.
 # set file_counters converter state
-sub set_output_units_files($$$$$$)
-{
-  my $self = shift;
-  my $output_units = shift;
-  my $output_file = shift;
-  my $destination_directory = shift;
-  my $output_filename = shift;
-  my $document_name = shift;
+sub set_output_units_files($$$$$$) {
+  my ($self, $output_units, $output_file, $destination_directory,
+      $output_filename, $document_name) = @_;
 
   # Ensure that the document has pages
-  return undef if (!defined($output_units) or !@$output_units);
+  return undef if (!defined($output_units) or !scalar(@$output_units));
 
   $self->initialize_output_units_files();
 
@@ -896,17 +1058,17 @@ sub set_output_units_files($$$$$$)
     my $node_top;
 
     my $identifiers_target;
-    if ($self->{'document'}) {
+    if (exists($self->{'document'})) {
       $identifiers_target = $self->{'document'}->labels_information();
     }
 
     $node_top = $identifiers_target->{'Top'}
-                            if ($identifiers_target);
+                            if (defined($identifiers_target));
 
     my $top_node_filename = $self->top_node_filename($document_name);
     # first determine the top node file name.
-    if ($node_top and defined($top_node_filename)) {
-      my ($node_top_unit) = $self->_get_root_element($node_top);
+    if (defined($node_top) and defined($top_node_filename)) {
+      my $node_top_unit = $self->_get_root_element($node_top);
       if (!defined($node_top_unit)) {
         print STDERR "No element for top node (".scalar(@$output_units)." units)\n"
          if ($self->get_conf('DEBUG'));
@@ -926,7 +1088,7 @@ sub set_output_units_files($$$$$$)
       }
       if (!defined($file_output_unit->{'unit_filename'})) {
         foreach my $root_command (@{$file_output_unit->{'unit_contents'}}) {
-          if ($root_command->{'cmdname'}
+          if (exists($root_command->{'cmdname'})
               and $root_command->{'cmdname'} eq 'node') {
             my $node_filename;
             # double node are not normalized, they are handled here
@@ -935,10 +1097,14 @@ sub set_output_units_files($$$$$$)
                                $root_command->{'extra'}->{'normalized'}})) {
               $node_filename = 'unknown_node';
             } else {
+              # arguments_line type element
+              my $arguments_line = $root_command->{'contents'}->[0];
               $node_filename
                = $self->node_information_filename(
                                $root_command->{'extra'}->{'normalized'},
-                               $root_command->{'args'}->[0]);
+                        # node label is the first arguments_line content,
+                        # the first argument on the line
+                                  $arguments_line->{'contents'}->[0]);
             }
             $node_filename .= $extension;
             $self->set_file_path($node_filename,$destination_directory);
@@ -948,21 +1114,24 @@ sub set_output_units_files($$$$$$)
         }
         if (!defined($file_output_unit->{'unit_filename'})) {
           # use section to do the file name if there is no node
-          my $command = $file_output_unit->{'unit_command'};
+          my $command = $file_output_unit->{'unit_section'};
           if ($command) {
-            if ($command->{'cmdname'} eq 'top' and !$node_top
+            if ($command->{'element'}->{'cmdname'} eq 'top'
+                and !defined($node_top)
                 and defined($top_node_filename)) {
               $self->set_file_path($top_node_filename, $destination_directory);
               $self->set_output_unit_file($file_output_unit, $top_node_filename);
             } else {
               my ($normalized_name, $filename)
-                 = $self->normalized_sectioning_command_filename($command);
+                 = $self->normalized_sectioning_command_filename(
+                                       $command->{'element'});
               $self->set_file_path($filename, $destination_directory);
               $self->set_output_unit_file($file_output_unit, $filename);
             }
           } else {
             # when everything else has failed
-            if ($file_nr == 0 and !$node_top and defined($top_node_filename)) {
+            if ($file_nr == 0 and !defined($node_top)
+                and defined($top_node_filename)) {
               $self->set_file_path($top_node_filename, $destination_directory);
               $self->set_output_unit_file($file_output_unit, $top_node_filename);
             } else {
@@ -1002,11 +1171,8 @@ sub set_output_units_files($$$$$$)
 
 # Generic/overall document methods
 
-sub create_destination_directory($$$)
-{
-  my $self = shift;
-  my $destination_directory_path = shift;
-  my $destination_directory_name = shift;
+sub create_destination_directory($$$) {
+  my ($self, $destination_directory_path, $destination_directory_name) = @_;
 
   if (defined($destination_directory_path)
       and ! -d $destination_directory_path) {
@@ -1021,12 +1187,10 @@ sub create_destination_directory($$$)
 }
 
 # output fo $fh if defined, otherwise return the text.
-sub write_or_return($$$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $fh = shift;
-  if ($fh) {
+sub write_or_return($$$) {
+  my ($self, $text, $fh) = @_;
+
+  if (defined($fh)) {
     print $fh $text;
     return '';
   } else {
@@ -1037,39 +1201,32 @@ sub write_or_return($$$)
 my $STDIN_DOCU_NAME = 'stdin';
 
 # this requires a document, and is, in general, used in output(), therefore
-# a document need to be associated to the converter, not only a tree.
-sub determine_files_and_directory($$)
-{
-  my $self = shift;
-  my $output_format = shift;
+# a document need to be associated with the converter, not only a tree.
+sub determine_files_and_directory($$) {
+  my ($self, $output_format) = @_;
 
   # determine input file base name
   my $input_basefile;
   my $document_info;
 
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $document_info = $self->{'document'}->global_information();
   }
 
-  if ($document_info and defined($document_info->{'input_file_name'})) {
+  if (defined($document_info) and exists($document_info->{'input_file_name'})) {
     # 'input_file_name' is not decoded, as it is derived from input
     # file which is not decoded either.  We want to return only
     # decoded character strings such that they can easily be mixed
     # with other character strings, so we decode here.
     my $input_file_name_bytes = $document_info->{'input_file_name'};
     my $encoding = $self->get_conf('COMMAND_LINE_ENCODING');
-    my $input_file_name;
     if (defined($encoding)) {
-      $input_file_name = decode($encoding, $input_file_name_bytes, sub { '?' });
+      $input_basefile = decode($encoding, $input_file_name_bytes, sub { '?' });
       # use '?' as replacement character rather than U+FFFD in case it
       # is re-encoded to an encoding without this character
     } else {
-      $input_file_name = $input_file_name_bytes;
+      $input_basefile = $input_file_name_bytes;
     }
-    # FIXME $input_file_name is already the base file name.  Not clear how
-    # this is useful.
-    my ($directories, $suffix);
-    ($input_basefile, $directories, $suffix) = fileparse($input_file_name);
   } else {
     # This could happen if called on a piece of Texinfo and not a full manual.
     $input_basefile = '';
@@ -1086,7 +1243,8 @@ sub determine_files_and_directory($$)
   my $setfilename;
   if (defined($self->get_conf('setfilename'))) {
     $setfilename = $self->get_conf('setfilename');
-  } elsif ($document_info and defined($document_info->{'setfilename'})) {
+  } elsif (defined($document_info)
+           and exists($document_info->{'setfilename'})) {
     $setfilename = $document_info->{'setfilename'};
   }
 
@@ -1126,7 +1284,8 @@ sub determine_files_and_directory($$)
       $document_path = $output_file;
     }
     if (defined($self->get_conf('SUBDIR')) and $output_file ne '') {
-      my $dir = File::Spec->canonpath($self->get_conf('SUBDIR'));
+      my $dir
+        = Texinfo::Common::file_separator_canonpath($self->get_conf('SUBDIR'));
       $output_file = join('/', ($dir, $output_file));
     }
   } else {
@@ -1180,26 +1339,155 @@ sub determine_files_and_directory($$)
     $destination_directory = $output_dir;
   }
   if ($destination_directory ne '') {
-    $destination_directory = File::Spec->canonpath($destination_directory);
+    $destination_directory
+      = Texinfo::Common::file_separator_canonpath($destination_directory);
   }
   return ($output_file, $destination_directory, $output_filename,
           $document_name, $input_basefile);
 }
 
+# ALTIMP partial in structuring_transfo/structuring.c
+# For user-defined HTML customization, documented in the specific manual.
+# The bulk of the function could be better in Texinfo::Structuring, but since
+# it is not used internally, it is kept here.
+sub converter_node_relations_of_node($$) {
+  my ($self, $node_element) = @_;
+
+  if (!exists($self->{'document'})) {
+    return undef;
+  }
+  if (!exists($node_element->{'extra'})
+      or not $node_element->{'extra'}->{'node_number'}) {
+    return undef;
+  }
+
+  my $nodes_list = $self->{'document'}->nodes_list();
+
+  return $nodes_list->[$node_element->{'extra'}->{'node_number'} -1];
+}
+
+# No equivalent in C.
+# For user-defined HTML customization, documented in the specific manual.
+sub converter_section_relations_of_section($$) {
+  my ($self, $element) = @_;
+
+  if (!exists($self->{'document'})) {
+    return undef;
+  }
+  # Note that this cannot happen if the element is actually a sectioning
+  # command tree element.
+  if (!exists($element->{'extra'})
+      or not $element->{'extra'}->{'section_number'}) {
+    return undef;
+  }
+
+  my $sections_list = $self->{'document'}->sections_list();
+
+  return $sections_list->[$element->{'extra'}->{'section_number'} -1];
+}
+
+# No equivalent in C.
+# For user-defined HTML customization, documented in the specific manual.
+sub converter_heading_relations_of_heading($$) {
+  my ($self, $element) = @_;
+
+  if (!exists($self->{'document'})) {
+    return undef;
+  }
+  # Note that this cannot happen if the element is actually a heading
+  # command tree element.
+  if (!exists($element->{'extra'})
+      or not $element->{'extra'}->{'heading_number'}) {
+    return undef;
+  }
+
+  my $headings_list = $self->{'document'}->headings_list();
+
+  return $headings_list->[$element->{'extra'}->{'heading_number'} -1];
+}
+
+# Reverse the decoding of the file name from the input encoding.
+# A wrapper around Texinfo::Utils::encoded_input_file_name().
+sub encoded_input_file_name($$;$) {
+  my ($self, $file_name, $input_file_encoding) = @_;
+
+  my $input_file_name_encoding = $self->get_conf('INPUT_FILE_NAME_ENCODING');
+  my $doc_encoding_for_input_file_name
+    = $self->get_conf('DOC_ENCODING_FOR_INPUT_FILE_NAME');
+  my $locale_encoding = $self->get_conf('LOCALE_ENCODING');
+
+  return Texinfo::Convert::Utils::encoded_input_file_name($file_name,
+                 $input_file_name_encoding,
+                 $doc_encoding_for_input_file_name, $locale_encoding,
+                 $self->{'document'}, $input_file_encoding);
+}
+
+# A wrapper around Texinfo::Utils::encoded_output_file_name().
+sub encoded_output_file_name($$) {
+  my ($self, $file_name) = @_;
+
+  my $output_file_name_encoding = $self->get_conf('OUTPUT_FILE_NAME_ENCODING');
+  my $doc_encoding_for_output_file_name
+    = $self->get_conf('DOC_ENCODING_FOR_OUTPUT_FILE_NAME');
+  my $locale_encoding = $self->get_conf('LOCALE_ENCODING');
+
+  return Texinfo::Convert::Utils::encoded_output_file_name($file_name,
+                 $output_file_name_encoding,
+                 $doc_encoding_for_output_file_name, $locale_encoding,
+                 $self->{'document'});
+}
+
+sub translated_command_tree($$) {
+  my ($converter, $cmdname) = @_;
+
+  return Texinfo::Convert::Utils::translated_command_tree(
+                                  $converter->{'translated_commands'},
+                                  $cmdname, undef, undef, $converter);
+}
+
+# wrapper around Texinfo::Utils::expand_verbatiminclude.
+sub expand_verbatiminclude($$) {
+  my ($converter, $current) = @_;
+
+  my $input_file_name_encoding
+    = $converter->get_conf('INPUT_FILE_NAME_ENCODING');
+  my $doc_encoding_for_input_file_name
+    = $converter->get_conf('DOC_ENCODING_FOR_INPUT_FILE_NAME');
+  my $locale_encoding = $converter->get_conf('LOCALE_ENCODING');
+
+  my $include_directories
+    = $converter->get_conf('INCLUDE_DIRECTORIES');
+
+  my $document = $converter->{'document'};
+
+  return Texinfo::Convert::Utils::expand_verbatiminclude($current,
+              $include_directories,
+              $input_file_name_encoding,
+              $doc_encoding_for_input_file_name, $locale_encoding,
+              $document, $converter);
+}
+
+sub expand_today($) {
+  my $converter = shift;
+
+  my $test = $converter->get_conf('TEST');
+  return Texinfo::Convert::Utils::expand_today($test, undef, undef,
+                                               $converter);
+}
+
 # determine the default, with $INIT_CONF if set, or the default common
 # to all the converters
-sub _command_init($$)
-{
-  my $global_command = shift;
-  my $init_conf = shift;
-  if (exists($Texinfo::Common::document_settable_at_commands{$global_command})) {
-    if (defined($init_conf->{$global_command})) {
-      return $init_conf->{$global_command};
-    } elsif (defined($Texinfo::Common::document_settable_at_commands{$global_command})) {
-      return $Texinfo::Common::document_settable_at_commands{$global_command};
-    }
+sub get_command_init($$) {
+  my ($global_command, $init_conf) = @_;
+
+  # Where init_conf values are set, It should be made sure that there are only
+  # Texinfo::Common::document_settable_at_commands, we do not check here.
+  # If it is not the case, it should not make a difference anyway, as this
+  # function should only be called with those commands in argument.
+  if (exists($init_conf->{$global_command})) {
+    return $init_conf->{$global_command};
   }
-  return undef;
+  return $Texinfo::Common::document_settable_at_commands{$global_command};
 }
 
 # $COMMANDS_LOCATION is 'before', 'last', 'preamble' or 'preamble_or_first'
@@ -1214,39 +1502,34 @@ sub _command_init($$)
 # Notice that the only effect is to use set_conf (directly or through
 # set_global_document_command), no @-commands setting side effects are done
 # and associated customization variables are not set/reset either.
-sub set_global_document_commands($$$)
-{
-  my $self = shift;
-  my $commands_location = shift;
-  my $selected_commands = shift;
+sub set_global_document_commands($$$) {
+  my ($self, $commands_location, $selected_commands) = @_;
 
-  my $init_conf;
-  if (defined($self->{'output_init_conf'})) {
-    # use in priority the initial customization per output
-    $init_conf = $self->{'output_init_conf'};
-  } else {
-    $init_conf = $self->{'converter_init_conf'};
-  }
+  my $init_conf = $self->{'commands_init_conf'};
 
   if (not defined($selected_commands)) {
     die "set_global_document_commands: requires selected commands";
   }
   if ($commands_location eq 'before') {
     foreach my $global_command (@{$selected_commands}) {
-      # for commands not appearing in the document, this should set the
-      # same value, the converter initialization value
-      $self->set_conf($global_command, _command_init($global_command, $init_conf));
+      # for commands not appearing in the document, this should set to
+      # the converter initialization value, which is in init_conf,
+      # or generic default
+      my $conf_value = get_command_init($global_command, $init_conf);
+      $self->set_conf($global_command, $conf_value);
       # NOTE if the variable is set from an handler, or in the converter after
-      # $init_conf was set, but before starting the conversion, it is ignored here
-      # and the $init_conf value is set.  The previously set value could be
-      # in $self->get_conf(), but what is available from $self->get_conf() could
-      # also be a value set by a previous call of set_global_document_commands.
-      # There is no easy way to deal with this issue, other than making sure that
-      # a customization value that is expected to be set early is set in $init_conf.
+      # $init_conf was set, but before starting the conversion, it is ignored
+      # here and the $init_conf value is set.  The previously set value
+      # could be in $self->get_conf(), but what is available from
+      # $self->get_conf() could also be a value set by a previous call of
+      # set_global_document_commands.
+      # There is no easy way to deal with this issue, other than making sure
+      # that a customization value that is expected to be set early is set in
+      # $init_conf.
     }
   } else {
     my $global_commands;
-    if ($self->{'document'}) {
+    if (exists($self->{'document'})) {
       $global_commands = $self->{'document'}->global_commands_information();
     }
     foreach my $global_command (@{$selected_commands}) {
@@ -1255,31 +1538,29 @@ sub set_global_document_commands($$$)
       }
 
       my $element;
-      if ($global_commands) {
+      if (defined($global_commands)) {
         $element = Texinfo::Common::set_global_document_command($self,
                   $global_commands, $global_command, $commands_location);
       }
       if (not defined($element)) {
-        # commands not appearing in the document, this should set the
-        # same value, the converter initialization value
+        # for commands not appearing in the document, this should set to
+        # the converter initialization value, which is in init_conf,
+        # or generic default
         # the NOTE above in 'before' holds here too.
         $self->set_conf($global_command,
-                        _command_init($global_command, $init_conf));
+                        get_command_init($global_command, $init_conf));
       }
     }
   }
 }
 
-sub present_bug_message($$;$)
-{
-  my $self = shift;
-  my $message = shift;
-  my $current = shift;
+sub present_bug_message($$;$) {
+  my ($self, $message, $current) = @_;
 
   my $line_message = '';
   my $current_element_message = '';
-  if ($current) {
-    if ($current->{'source_info'}) {
+  if (defined($current)) {
+    if (exists($current->{'source_info'})) {
       my $source_info = $current->{'source_info'};
       my $file = $source_info->{'file_name'};
       $line_message
@@ -1289,10 +1570,8 @@ sub present_bug_message($$;$)
       }
       $line_message .= "\n";
     }
-    if ($current) {
-      $current_element_message = "current: ".
-        Texinfo::Common::debug_print_element($current, 1);
-    }
+    $current_element_message = "current: ".
+      Texinfo::Common::debug_print_element($current, 1);
   }
   my $additional_information = '';
   if ($line_message.$current_element_message ne '') {
@@ -1302,63 +1581,34 @@ sub present_bug_message($$;$)
   warn "You found a bug: $message\n\n".$additional_information;
 }
 
-# Reverse the decoding of the file name from the input encoding.
-# A wrapper around Texinfo::Utils::encoded_input_file_name() that
-# can be called in converters through an objet oriented syntax.
-sub encoded_input_file_name($$;$)
-{
-  my $self = shift;
-  my $file_name = shift;
-  my $input_file_encoding = shift;
-
-  return Texinfo::Convert::Utils::encoded_input_file_name($self, $file_name,
-                                                          $input_file_encoding);
-}
-
-# A wrapper around Texinfo::Utils::encoded_output_file_name() that
-# can be called in converters through an objet oriented syntax.
-sub encoded_output_file_name($$)
-{
-  my $self = shift;
-  my $file_name = shift;
-  return Texinfo::Convert::Utils::encoded_output_file_name($self, $file_name);
-}
-
+# ALTIMP main/convert_utils.c
 # This is used when the formatted text has no comment nor new line, but
 # one want to add the comment or new line from the original arg
-sub format_comment_or_return_end_line($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub comment_or_end_line($$) {
+  my ($self, $element) = @_;
 
-  my $end_line;
-
-  my $comment = $element->{'args'}->[-1]->{'info'}->{'comment_at_end'}
-    if $element->{'args'} and $element->{'args'}->[-1]->{'info'};
-
-  if ($comment) {
-    $end_line = $self->convert_tree($comment);
-  } elsif ($element->{'args'} and $element->{'args'}->[-1]->{'info'}
-      and $element->{'args'}->[-1]->{'info'}->{'spaces_after_argument'}) {
-    my $text = $element->{'args'}->[-1]
-                   ->{'info'}->{'spaces_after_argument'}->{'text'};
-    if (chomp($text)) {
-      $end_line = "\n";
-    } else {
-      $end_line = '';
+  if (exists($element->{'contents'})) {
+    my $last_arg = $element->{'contents'}->[-1];
+    if (exists($last_arg->{'info'})) {
+      if (exists($last_arg->{'info'}->{'comment_at_end'})) {
+        return ($last_arg->{'info'}->{'comment_at_end'}, undef);
+      } elsif (exists($last_arg->{'info'}->{'spaces_after_argument'})) {
+        my $text = $last_arg
+                       ->{'info'}->{'spaces_after_argument'}->{'text'};
+        if (chomp($text)) {
+          return (undef, "\n");
+        }
+      }
     }
-  } else {
-    $end_line = '';
   }
-  return $end_line;
+  return (undef, '');
 }
 
 
 
 # Specific elements formatting helper functions
 
-sub txt_image_text($$$)
-{
+sub txt_image_text($$$) {
   my ($self, $element, $basefile) = @_;
 
   my ($text_file_name, $file_name_encoding)
@@ -1372,7 +1622,7 @@ sub txt_image_text($$$)
     my $filehandle = do { local *FH };
     if (open($filehandle, $txt_file)) {
       my $encoding
-          = Texinfo::Common::element_associated_processing_encoding($element);
+          = Texinfo::Common::associated_processing_encoding($element);
       if (defined($encoding)) {
         binmode($filehandle, ":encoding($encoding)");
       }
@@ -1400,73 +1650,80 @@ sub txt_image_text($$$)
         if (defined($file_name_encoding));
       $self->converter_line_warn(
                sprintf(__("\@image file `%s' unreadable: %s"),
-                          $decoded_file_name, $!), $element->{'source_info'});
+                          $decoded_file_name, $!), $element->source_info());
     }
   }
   return undef, undef;
 }
 
-sub float_type_number($$)
-{
-  my $self = shift;
-  my $float = shift;
+sub float_type_number($$) {
+  my ($self, $float) = @_;
 
   my $type_element;
   if ($float->{'extra'}->{'float_type'} ne '') {
-    $type_element = $float->{'args'}->[0];
+    # first content of arguments_line type element
+    $type_element = $float->{'contents'}->[0]->{'contents'}->[0];
   }
   my $float_number = $float->{'extra'}->{'float_number'};
 
   my $tree;
-  if ($type_element) {
+  if (defined($type_element)) {
     if (defined($float_number)) {
       $tree = $self->cdt("{float_type} {float_number}",
                          {'float_type' => $type_element,
-                          'float_number' => {'text' => $float_number}});
+                          'float_number' =>
+                      Texinfo::TreeElement::new({'text' => $float_number})});
     } else {
       $tree = $self->cdt("{float_type}",
                          {'float_type' => $type_element});
     }
   } elsif (defined($float_number)) {
     $tree = $self->cdt("{float_number}",
-                       {'float_number' => {'text' => $float_number}});
+                       {'float_number' =>
+                    Texinfo::TreeElement::new({'text' => $float_number})});
   }
   return $tree;
 }
 
-sub float_name_caption($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub float_name_caption($$) {
+  my ($self, $element) = @_;
 
   my $caption_element;
-  if ($element->{'extra'} and $element->{'extra'}->{'caption'}) {
-    $caption_element = $element->{'extra'}->{'caption'};
-  } elsif ($element->{'extra'} and $element->{'extra'}->{'shortcaption'}) {
-    $caption_element = $element->{'extra'}->{'shortcaption'};
+  my ($caption, $shortcaption)
+    = Texinfo::Common::find_float_caption_shortcaption($element);
+
+  if (defined($caption)) {
+    $caption_element = $caption;
+  } elsif (defined($shortcaption)) {
+    $caption_element = $shortcaption;
   }
   #if ($self->get_conf('DEBUG')) {
   #  my $caption_texi =
   #    Texinfo::Convert::Texinfo::convert_to_texinfo(
-  #       { 'contents' => $caption_element->{'contents'}});
+  #    Texinfo::TreeElement::new(
+  #       { 'contents' => $caption_element->{'contents'}}));
   #  print STDERR "  CAPTION: $caption_texi\n";
   #}
 
   my $substrings = {};
 
   my $float_number_element;
-  if ($element->{'extra'}
+  if (exists($element->{'extra'})
       and defined($element->{'extra'}->{'float_number'})) {
-    $float_number_element = {'text' => $element->{'extra'}->{'float_number'}};
+    $float_number_element = Texinfo::TreeElement::new(
+       {'text' => $element->{'extra'}->{'float_number'}});
     $substrings->{'float_number'} = $float_number_element;
   }
 
   my $prepended;
-  if ($element->{'extra'} and defined($element->{'extra'}->{'float_type'})
+  if (exists($element->{'extra'})
+      and exists($element->{'extra'}->{'float_type'})
       and $element->{'extra'}->{'float_type'} ne '') {
-    $substrings->{'float_type'} = $element->{'args'}->[0];
-    if ($caption_element) {
-      if ($float_number_element) {
+    # first content of arguments_line type element.
+    $substrings->{'float_type'}
+       = $element->{'contents'}->[0]->{'contents'}->[0];
+    if (defined($caption_element)) {
+      if (defined($float_number_element)) {
         # TRANSLATORS: added before caption
         $prepended = $self->cdt('{float_type} {float_number}: ', $substrings);
       } else {
@@ -1474,14 +1731,14 @@ sub float_name_caption($$)
         $prepended = $self->cdt('{float_type}: ', $substrings);
       }
     } else {
-      if ($float_number_element) {
+      if (defined($float_number_element)) {
         $prepended = $self->cdt("{float_type} {float_number}", $substrings);
       } else {
         $prepended = $self->cdt("{float_type}", $substrings);
       }
     }
-  } elsif ($float_number_element) {
-    if ($caption_element) {
+  } elsif (defined($float_number_element)) {
+    if (defined($caption_element)) {
       # TRANSLATORS: added before caption, no float type
       $prepended = $self->cdt('{float_number}: ', $substrings);
     } else {
@@ -1491,30 +1748,44 @@ sub float_name_caption($$)
   return ($caption_element, $prepended);
 }
 
-sub table_item_content_tree($$)
-{
-  my $self = shift;
-  my $element = shift;
+# $ELEMENT should be an item, itemx or headitem command element
+# No parent is set in this parallel tree, such that there is no
+# cycle and Perl can release the elements as soon as they are out of scope.
+sub table_item_content_tree_noxs($$) {
+  my ($self, $element) = @_;
 
+  # not in a @*table item/itemx.  Exemple in test with @itemx in @itemize
+  # in @table
+  if (!exists($element->{'parent'}->{'type'})
+      or $element->{'parent'}->{'type'} ne 'table_term') {
+    return undef;
+  }
   my $table_command = $element->{'parent'}->{'parent'}->{'parent'};
-  if ($element->{'args'}
-      and $table_command->{'extra'}
-      and $table_command->{'extra'}->{'command_as_argument'}) {
-    my $command_as_argument
-      = $table_command->{'extra'}->{'command_as_argument'};
+
+  # arguments_line type element
+  my $arguments_line = $table_command->{'contents'}->[0];
+  my $block_line_arg = $arguments_line->{'contents'}->[0];
+
+  my $command_as_argument
+    = Texinfo::Common::block_item_line_command($block_line_arg);
+
+  if (defined($command_as_argument)) {
     my $command_as_argument_cmdname = $command_as_argument->{'cmdname'};
-    my $command = {'cmdname' => $command_as_argument_cmdname,
-                   'source_info' => $element->{'source_info'},};
-    if ($table_command->{'extra'}->{'command_as_argument_kbd_code'}) {
+    my $command = Texinfo::TreeElement::new(
+                  {'cmdname' => $command_as_argument_cmdname,
+                   'source_info' => $element->{'source_info'},});
+    if (exists($table_command->{'extra'})
+        and $table_command->{'extra'}->{'command_as_argument_kbd_code'}) {
       $command->{'extra'} = {'code' => 1};
     }
     # command name for the Texinfo::Commands hashes tests
     my $builtin_cmdname;
-    if ($command_as_argument->{'type'}
+    if (exists($command_as_argument->{'type'})
         and $command_as_argument->{'type'} eq 'definfoenclose_command') {
       $command->{'type'} = $command_as_argument->{'type'};
-      $command->{'extra'} = {} if (!$command->{'extra'});
-      $command->{'extra'}->{'begin'} = $command_as_argument->{'extra'}->{'begin'};
+      $command->{'extra'} = {} if (!exists($command->{'extra'}));
+      $command->{'extra'}->{'begin'}
+        = $command_as_argument->{'extra'}->{'begin'};
       $command->{'extra'}->{'end'} = $command_as_argument->{'extra'}->{'end'};
       $builtin_cmdname = 'definfoenclose_command';
     } else {
@@ -1526,49 +1797,38 @@ sub table_item_content_tree($$)
       # or @math.  We do not really care about the formatting of the result
       # but we want to avoid debug messages, so we setup expected trees
       # for those @-commands.
-      $arg = {'type' => 'brace_command_context',
-              'parent' => $command,};
+      $arg = Texinfo::TreeElement::new({'type' => 'brace_command_context',});
       if ($Texinfo::Commands::math_commands{$builtin_cmdname}) {
-        $arg->{'contents'} = [$element->{'args'}->[0]];
+        $arg->{'contents'} = [$element->{'contents'}->[0]];
       } else {
-        my $paragraph = {'type' => 'paragraph',
-                         'contents' => [$element->{'args'}->[0]],
-                         'parent' => $arg};
+        my $paragraph
+         = Texinfo::TreeElement::new({'type' => 'paragraph',
+                            'contents' => [$element->{'contents'}->[0]],});
         $arg->{'contents'} = [$paragraph];
       }
     } elsif ($Texinfo::Commands::brace_commands{$builtin_cmdname}
                                                    eq 'arguments') {
-      $arg = {'type' => 'brace_arg',
-              'contents' => [$element->{'args'}->[0]],
-              'parent' => $command,};
+      $arg = Texinfo::TreeElement::new({'type' => 'brace_arg',
+                      'contents' => [$element->{'contents'}->[0]],});
     } else {
-      $arg = {'type' => 'brace_container',
-              'contents' => [$element->{'args'}->[0]],
-              'parent' => $command,};
+      $arg = Texinfo::TreeElement::new({'type' => 'brace_container',
+                         'contents' => [$element->{'contents'}->[0]],});
     }
-    $command->{'args'} = [$arg];
+    $command->{'contents'} = [$arg];
     return $command;
   }
   return undef;
 }
 
-sub convert_accents($$$;$$)
-{
-  my $self = shift;
-  my $accent = shift;
-  my $format_accents = shift;
-  my $output_encoded_characters = shift;
-  my $in_upper_case = shift;
+sub convert_accents($$$;$$) {
+  my ($self, $accent, $format_accents, $output_encoded_characters,
+      $in_upper_case) = @_;
 
   my ($contents_element, $stack)
-      = Texinfo::Convert::Utils::find_innermost_accent_contents($accent);
+    = Texinfo::Common::find_innermost_accent_contents($accent);
   my $arg_text = '';
   if (defined($contents_element)) {
-    # NOTE the explanation argument is HTML specific, it may theoretically
-    # be used for something else in other formats.  The type (string) should
-    # be fixed to the type used in C/XS.
-    $arg_text = $self->convert_tree($contents_element,
-                                    "ACCENT ARG ".$accent->{'cmdname'});
+    $arg_text = $self->convert_tree($contents_element);
   }
 
   if ($output_encoded_characters) {
@@ -1582,39 +1842,22 @@ sub convert_accents($$$;$$)
     }
   }
   my $result = $arg_text;
-  foreach my $accent_command (reverse(@$stack)) {
-    $result = &$format_accents ($self, $result, $accent_command,
-                                $in_upper_case);
+  for (my $i = scalar(@$stack) -1; $i >= 0; $i--) {
+    my $accent_command = $stack->[$i];
+    $result = &$format_accents($self, $result, $accent_command, $i,
+                               $stack, $in_upper_case);
   }
   return $result;
 }
 
-# index sub-entries specified with @subentry, separated by commas, or by
-# $SEPARATOR, if set
-sub comma_index_subentries_tree {
-  my ($self, $current_entry, $separator) = @_;
-
-  $separator = ', ' if (!defined($separator));
-  my @contents;
-  while ($current_entry->{'extra'} and $current_entry->{'extra'}->{'subentry'}) {
-    $current_entry = $current_entry->{'extra'}->{'subentry'};
-    push @contents, {'text' => $separator}, $current_entry->{'args'}->[0];
-  }
-  if (scalar(@contents)) {
-    return {'contents' => \@contents};
-  }
-  return undef;
-}
-
-sub get_converter_indices_sorted_by_letter($)
-{
+sub get_converter_indices_sorted_by_letter($) {
   my $self = shift;
 
   my $indices_information;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $indices_information = $self->{'document'}->indices_information();
 
-    if ($indices_information) {
+    if (defined($indices_information)) {
       my $use_unicode_collation
         = $self->get_conf('USE_UNICODE_COLLATION');
       my $locale_lang;
@@ -1633,15 +1876,14 @@ sub get_converter_indices_sorted_by_letter($)
   return undef;
 }
 
-sub get_converter_indices_sorted_by_index($)
-{
+sub get_converter_indices_sorted_by_index($) {
   my $self = shift;
 
   my $indices_information;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $indices_information = $self->{'document'}->indices_information();
 
-    if ($indices_information) {
+    if (defined($indices_information)) {
       my $use_unicode_collation
         = $self->get_conf('USE_UNICODE_COLLATION');
       my $locale_lang;
@@ -1664,10 +1906,9 @@ sub get_converter_indices_sorted_by_index($)
 
 # sort_element_counts code
 
-sub _count_converted_text($$)
-{
-  my $converted_text = shift;
-  my $count_words = shift;
+sub _count_converted_text($$) {
+  my ($converted_text, $count_words) = @_;
+
   if ($count_words) {
     my @res = split /\W+/, $converted_text;
     return scalar(@res);
@@ -1679,12 +1920,8 @@ sub _count_converted_text($$)
 
 # This method allows to count words in elements and returns an array
 # and a text already formatted.
-sub sort_element_counts($$;$$)
-{
-  my $converter =  shift;
-  my $document = shift;
-  my $use_sections = shift;
-  my $count_words = shift;
+sub sort_element_counts($$;$$) {
+  my ($converter, $document, $use_sections, $count_words) = @_;
 
   $converter->conversion_initialization($document);
 
@@ -1694,20 +1931,29 @@ sub sort_element_counts($$;$$)
   } else {
     $output_units = Texinfo::OutputUnits::split_by_node($document);
   }
+  $converter->register_output_units_lists([$output_units]);
 
   my $max_count = 0;
   my @name_counts_array;
 
   foreach my $output_unit (@$output_units) {
     my $name;
-    if ($output_unit->{'unit_command'}) {
-      my $command = $output_unit->{'unit_command'};
-      if ($command->{'args'}
-          and $command->{'args'}->[0]->{'contents'}) {
+    my $command_relations;
+    if ($use_sections) {
+      $command_relations = $output_unit->{'unit_section'};
+    } else {
+      $command_relations = $output_unit->{'unit_node'};
+    }
+    if (defined($command_relations)) {
+      my $command = $command_relations->{'element'};
+      # arguments_line type element
+      my $arguments_line = $command->{'contents'}->[0];
+      my $line_arg = $arguments_line->{'contents'}->[0];
+      if (exists($line_arg->{'contents'})) {
         # convert contents to avoid outputting end of lines
         $name = "\@$command->{'cmdname'} "
-          .Texinfo::Convert::Texinfo::convert_to_texinfo(
-               {'contents' => $command->{'args'}->[0]->{'contents'}});
+         .Texinfo::Convert::Texinfo::convert_to_texinfo(
+           Texinfo::TreeElement::new({'contents' => $line_arg->{'contents'}}));
       }
     }
     $name = 'UNNAMED output unit' if (!defined($name));
@@ -1745,10 +1991,8 @@ my $xml_numeric_entity_rdquo = '&#'.hex('201D').';'; #8221
 my $xml_numeric_entity_lsquo = '&#'.hex('2018').';'; #8216
 my $xml_numeric_entity_rsquo = '&#'.hex('2019').';'; #8217
 
-sub xml_format_text_with_numeric_entities($$)
-{
-  my $self = shift;
-  my $text = shift;
+sub xml_format_text_with_numeric_entities($$) {
+  my ($self, $text) = @_;
 
   $text =~ s/``/$xml_numeric_entity_ldquo/g;
   $text =~ s/\'\'/$xml_numeric_entity_rdquo/g;
@@ -1760,13 +2004,13 @@ sub xml_format_text_with_numeric_entities($$)
   return $text;
 }
 
-sub xml_protect_text($$)
-{
-  my $self = shift;
-  my $text = shift;
+sub xml_protect_text($$) {
+  my ($self, $text) = @_;
+
   if (!defined($text)) {
-    cluck;
+    confess('xml_protect_text: undef text in');
   }
+
   $text =~ s/&/&amp;/g;
   $text =~ s/</&lt;/g;
   $text =~ s/>/&gt;/g;
@@ -1774,110 +2018,32 @@ sub xml_protect_text($$)
   return $text;
 }
 
-# 'today' is not set here.
-our %xml_text_entity_no_arg_commands = (
-               # nobrace_symbol_text
-               '&'             => '&amp;',
-
-# commands taken from %Texinfo::Common::text_brace_no_arg_commands
-# are kept in comments to ease visual comparisons.
-               # characters
-               #'atchar'        => '@',
-               'ampchar'       => '&amp;',
-               #'backslashchar' => '\\',
-               #'comma'         => ',',
-               #'hashchar'      => '#',
-               #'lbracechar'    => '{',
-               #'rbracechar'    => '}',
-
-               # symbols
-               'arrow'             => '&rarr;',
-               'bullet'            => '&bull;',
-               'copyright'         => '&copy;',
-               'dots'              => '&hellip;',
-               #'enddots'           => '...',
-               'equiv'             => '&equiv;',
-               'euro'              => '&euro;',
-               'exclamdown'        => '&iexcl;',
-               'expansion'         => '&rarr;',
-               'geq'               => '&ge;',
-               #'LaTeX'             => 'LaTeX',
-               'leq'               => '&le;',
-               'minus'             => '&minus;',
-               'ordf'              => '&ordf;',
-               'ordm'              => '&ordm;',
-               'point'             => '&lowast;',
-               'pounds'            => '&pound;',
-               #'print'             => '-|',
-               'questiondown'      => '&iquest;',
-               'registeredsymbol'  => '&reg;',
-               'result'            => '&rArr;',
-               #'TeX'               => 'TeX',
-               'textdegree'        => '&deg;',
-
-               # quotes
-               'guillemetleft'     => '&laquo;',
-               'guillemetright'    => '&raquo;',
-               'guillemotleft'     => '&laquo;',
-               'guillemotright'    => '&raquo;',
-               'guilsinglleft'     => '&lsaquo;',
-               'guilsinglright'    => '&rsaquo;',
-               'quotedblbase'      => '&bdquo;',
-               'quotedblleft'      => '&ldquo;',
-               'quotedblright'     => '&rdquo;',
-               'quoteleft'         => '&lsquo;',
-               'quoteright'        => '&rsquo;',
-               'quotesinglbase'    => '&sbquo;',
-
-               # letters
-               'AA'           => '&Aring;',
-               'aa'           => '&aring;',
-               'AE'           => '&AElig;',
-               'ae'           => '&aelig;',
-               'DH'           => '&ETH;',
-               'dh'           => '&eth;',
-               'L'            => '&#321;',
-               'l'            => '&#322;',
-               'OE'           => '&OElig;', # &OElig; not in html 3.2
-               'oe'           => '&oelig;', # &oelig; not in html 3.2
-               'O'            => '&Oslash;',
-               'o'            => '&oslash;',
-               'ss'           => '&szlig;',
-               'TH'           => '&THORN;',
-               'th'           => '&thorn;',
-
-               # other
-               'click'        => '&rarr;',
-               # in general the following is not used since error
-               # appears in 'translated_commands'
-               'error'        => 'error--&gt;',
-               'tie'          => '&nbsp;',
-);
-
 our %xml_text_entity_no_arg_commands_formatting
-  = %xml_text_entity_no_arg_commands;
+  = %Texinfo::CommandsValues::xml_text_entity_no_arg_commands;
 
 foreach my $brace_no_arg_command
-     (keys(%Texinfo::Common::text_brace_no_arg_commands)) {
-  if (!defined($xml_text_entity_no_arg_commands_formatting{
+     (keys(%Texinfo::CommandsValues::text_brace_no_arg_commands)) {
+  if (!exists($xml_text_entity_no_arg_commands_formatting{
                                                 $brace_no_arg_command})) {
     $xml_text_entity_no_arg_commands_formatting{$brace_no_arg_command}
-      = $Texinfo::Common::text_brace_no_arg_commands{$brace_no_arg_command};
+      = $Texinfo::CommandsValues::text_brace_no_arg_commands{
+                                                $brace_no_arg_command};
   }
 }
 
-foreach my $no_brace_command (keys(%Texinfo::Common::nobrace_symbol_text)) {
-  if (!defined($xml_text_entity_no_arg_commands_formatting{
+foreach my $no_brace_command
+                (keys(%Texinfo::CommandsValues::nobrace_symbol_text)) {
+  if (!exists($xml_text_entity_no_arg_commands_formatting{
                                                 $no_brace_command})) {
+    # some values are empty strings
     $xml_text_entity_no_arg_commands_formatting{$no_brace_command}
-      = $Texinfo::Common::nobrace_symbol_text{$no_brace_command};
+      = $Texinfo::CommandsValues::nobrace_symbol_text{$no_brace_command};
   }
 }
 
-sub xml_comment($$)
-{
-  my $self = shift;
-  my $text = shift;
+sub xml_comment($$) {
+  my ($self, $text) = @_;
+
   chomp $text;
   $text =~ s/--+/-/go;
   return '<!--' . $text . ' -->' . "\n";
@@ -1893,8 +2059,20 @@ our %xml_accent_entities = (
           'ringaccent', 'ring',
           'ogonek', 'ogon',
           'dotless', 'nodot',
+          # HTML 5
+          'dotaccent', 'dot',
+          '=', 'macr',
+          'u', 'breve',
+          'v', 'caron',
+          'H', 'dblac',
          );
 
+# There are more in HTML 5.0, and letters associated with other accent
+# entities.  We stick to HTML 4 entities to keep compatibility as
+# there is no clear gain to have more accent entities, numeric
+# entities used instead work well.
+# https://en.wikipedia.org/wiki/List_of_XML_and_HTML_character_entity_references
+# https://html.spec.whatwg.org/multipage/named-characters.html#named-character-references
 our %xml_accent_text_with_entities = (
       'ringaccent' => 'aA',
       "'"          => 'aeiouyAEIOUY',
@@ -1904,24 +2082,21 @@ our %xml_accent_text_with_entities = (
       '~'          => 'nNaoAO',
       '"'          => 'aeiouyAEIOU',
       'dotless'    => 'i',
-# according to http://www2.lib.virginia.edu/small/vhp/download/ISO.txt
-# however this doesn't seems to work in firefox
+# HTML 5
 #      'ogonek'     => 'aeiuAEIU',
 );
 
-sub xml_numeric_entity_accent($$)
-{
-  my $accent = shift;
-  my $text = shift;
+sub xml_numeric_entity_accent($$) {
+  my ($accent, $text) = @_;
 
-  if (exists($Texinfo::Convert::Unicode::unicode_accented_letters{$accent})
-      and exists($Texinfo::Convert::Unicode::unicode_accented_letters{$accent}->{$text})) {
+  if (exists($Texinfo::UnicodeData::unicode_accented_letters{$accent})
+      and exists($Texinfo::UnicodeData::unicode_accented_letters{$accent}->{$text})) {
     return '&#' .
-      hex($Texinfo::Convert::Unicode::unicode_accented_letters{$accent}->{$text}). ';';
+      hex($Texinfo::UnicodeData::unicode_accented_letters{$accent}->{$text}). ';';
   }
-  if (exists($Texinfo::Convert::Unicode::unicode_diacritics{$accent})) {
+  if (exists($Texinfo::CommandsValues::unicode_diacritics{$accent})) {
     my $diacritic = '&#'
-       .hex($Texinfo::Convert::Unicode::unicode_diacritics{$accent}). ';';
+       .hex($Texinfo::CommandsValues::unicode_diacritics{$accent}). ';';
     if ($accent ne 'tieaccent') {
       return $text . $diacritic;
     } else {
@@ -1939,31 +2114,25 @@ sub xml_numeric_entity_accent($$)
   return undef;
 }
 
-sub xml_accent($$$;$$$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $command = shift;
-  my $in_upper_case = shift;
-  my $use_numeric_entities = shift;
+sub xml_accent($$$;$$$$) {
+  my ($self, $text, $command, $index_in_stack, $accents_stack,
+      $in_upper_case, $use_numeric_entities) = @_;
+
   my $accent = $command->{'cmdname'};
 
   if ($in_upper_case and $text =~ /^\w$/) {
-    $text = uc ($text);
+    $text = uc($text);
   }
 
   # do not return a dotless i or j as such if it is further composed
   # with an accented letter, return the letter as is
-  if ($accent eq 'dotless') {
-    if ($Texinfo::Convert::Unicode::unicode_accented_letters{$accent}
-        and exists($Texinfo::Convert::Unicode::unicode_accented_letters{$accent}->{$text})
-        and ($command->{'parent'}
-             and $command->{'parent'}->{'parent'}
-             and $command->{'parent'}->{'parent'}->{'cmdname'}
-             and $Texinfo::Convert::Unicode::unicode_accented_letters{$command->{'parent'}
-                                        ->{'parent'}->{'cmdname'}})) {
-      return $text;
-    }
+  if ($accent eq 'dotless'
+      and exists($Texinfo::UnicodeData::unicode_accented_letters{$accent})
+      and exists($Texinfo::UnicodeData::unicode_accented_letters{$accent}->{$text})
+      and ($index_in_stack > 0
+           and $Texinfo::UnicodeData::unicode_accented_letters{
+                         $accents_stack->[$index_in_stack-1]->{'cmdname'}})) {
+    return $text;
   }
 
   if ($use_numeric_entities) {
@@ -1987,21 +2156,16 @@ sub xml_accent($$$;$$$)
   return $text;
 }
 
-sub _xml_numeric_entities_accent($$$;$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $command = shift;
-  my $in_upper_case = shift;
+sub _xml_numeric_entities_accent($$$;$$$) {
+  my ($self, $text, $command, $index_in_stack, $accents_stack,
+      $in_upper_case) = @_;
 
-  return xml_accent($self, $text, $command, $in_upper_case, 1);
+  return xml_accent($self, $text, $command, $index_in_stack,
+                    $accents_stack, $in_upper_case, 1);
 }
 
-sub xml_accents($$;$)
-{
-  my $self = shift;
-  my $accent = shift;
-  my $in_upper_case = shift;
+sub xml_accents($$;$) {
+  my ($self, $accent, $in_upper_case) = @_;
 
   my $format_accents;
   if ($self->get_conf('USE_NUMERIC_ENTITY')) {
@@ -2030,7 +2194,7 @@ Texinfo::Convert::Converter - Parent class for Texinfo tree converters
   use Texinfo::Convert::Converter;
   @ISA = qw(Texinfo::Convert::Converter);
 
-  sub converter_defaults ($$) {
+  sub converter_defaults ($;$) {
     return \%myconverter_defaults;
   }
   sub converter_initialize($) {
@@ -2045,6 +2209,9 @@ Texinfo::Convert::Converter - Parent class for Texinfo tree converters
     if ($document) {
       $self->set_document($document);
     }
+
+    $self->set_global_document_commands('before', \@global_commands);
+    ...
 
     $self->{'document_context'} = [{}];
     ...
@@ -2079,6 +2246,13 @@ Texinfo::Convert::Converter - Parent class for Texinfo tree converters
     ...
   }
 
+  # if some data needs to be released explicitly
+  sub converter_destroy($) {
+    my $self = shift;
+
+    ...
+  }
+
   # end of Texinfo::Convert::MyConverter
 
   my $converter = Texinfo::Convert::MyConverter->converter();
@@ -2105,6 +2279,10 @@ X<C<convert_tree>>
 The C<convert_tree> method is mandatory and should convert portions of Texinfo
 tree. Takes a I<$converter> and Texinfo tree I<$tree> in arguments.  Returns
 the converted output.
+
+This method should not perform converter initialization, as it should only
+be called with converter setup for immediate conversion, in general when
+conversion is already ongoing.
 
 =item $result = $converter->output($document)
 
@@ -2146,18 +2324,6 @@ format, without the headers usually done when outputting to a file.  C<convert>
 takes a I<$converter> and a Texinfo parsed document C<Texinfo::Document>
 I<$document> as arguments.  Returns the output as a character string.  Not
 mandatory, not called from C<texi2any>, but used in the C<texi2any> test suite.
-
-=item $result = $converter->convert_output_unit($output_unit)
-X<C<convert_output_unit>>
-
-Can be used for the conversion of output units by converters.
-C<convert_output_unit> takes a I<$converter> and an output unit
-I<$output_unit> as argument.  The implementation of
-C<convert_output_unit> of C<Texinfo::Convert::Converter> could be suitable in
-many cases.  Output units are typically returned by L<C<Texinfo::OutputUnits>
-C<split_by_section>|Texinfo::OutputUnits/$output_units = split_by_section($document)>
-or L<C<Texinfo::OutputUnits> C<split_by_node>|Texinfo::OutputUnits/$output_units =
-split_by_node($document)>.
 
 =back
 
@@ -2210,6 +2376,7 @@ C<Texinfo::Convert::Converter>.
 =over
 
 =item $converter = MyConverter->converter($options)
+X<C<converter>>
 
 The I<$options> hash reference holds options for the converter.
 These options should be Texinfo customization options.  The
@@ -2230,12 +2397,12 @@ can define two methods:
 X<C<converter_defaults>>
 
 Returns a reference on a hash with defaults for the converter module
-customization options or C<undef>.  The I<$options> hash reference holds
-options for the converter.  This method is called through a converter by L<<<
-C<converter>|/$converter = MyConverter->converter($options) >>>, but it may also
-be called through a converter module class.
+customization options or C<undef>.  The optional I<$options> hash reference
+holds options for the converter.  This method is called through a converter
+by L<<< C<converter>|/$converter = MyConverter->converter($options) >>>,
+but it may also be called through a converter module class.
 
-=item converter_initialize
+=item $converter->converter_initialize()
 X<C<converter_initialize>>
 
 This method is called at the end of the C<Texinfo::Convert::Converter>
@@ -2246,7 +2413,7 @@ converter initialization.
 =head2 Conversion
 
 For conversion with C<output> and C<convert> a document to convert should be
-associated to the converter, in general the document passed in argument of
+associated with the converter, in general the document passed in argument of
 C<output> or C<convert>.  The C<set_document> function associates a
 C<Texinfo::Document> to a converter.  This function is used in the default
 implementations.
@@ -2287,6 +2454,15 @@ document passed in argument to the converter.  A subclass converter redefining
 C<conversion_initialization> should in general call C<set_document> in the
 redefined function too to associate the converted document to the converter.
 
+For a converter to be reusable for multiple documents conversion, variables
+values corresponding to @-commands that can be set in the document
+and influence formatting should be reset at conversion initialization.
+This can be done with L<< C<set_global_document_commands>|/$converter->set_global_document_commands($commands_location, $selected_commands) >>.  If the list
+of such @-commands is C<@global_commands>, the following call would reset them
+to the values they had before starting the conversion:
+
+  $self->set_global_document_commands('before', \@global_commands);
+
 =item $beginning = $converter->conversion_output_begin($output_file, $output_filename)
 
 =item $end = $converter->conversion_output_end()
@@ -2315,7 +2491,91 @@ C<Texinfo::Convert::Converter> C<conversion_initialization> implementation is
 also recommended to avoid having to explictely call C<set_document>.
 If C<conversion_initialization> is defined in a converter subclass it is
 recommended to call C<set_document> at the very beginning of the function to
-have the document associated to the converter.
+have the document associated with the converter.
+
+If a converter uses output units, the C<convert_output_unit> method can
+be used and can be redefined if needed:
+
+=over
+
+=item $result = $converter->convert_output_unit($output_unit)
+X<C<convert_output_unit>>
+
+Can be used for the conversion of output units by converters.
+C<convert_output_unit> takes a I<$converter> and an output unit
+I<$output_unit> as argument.  This method is not needed for all the converters.
+The implementation of
+C<convert_output_unit> of C<Texinfo::Convert::Converter> could be suitable in
+many cases.  Output units are typically returned by L<C<Texinfo::OutputUnits>
+C<split_by_section>|Texinfo::OutputUnits/$output_units = split_by_section($document)>
+or L<C<Texinfo::OutputUnits> C<split_by_node>|Texinfo::OutputUnits/$output_units =
+split_by_node($document)>.
+
+=back
+
+=head2 Output units and converter destruction
+
+Removing output units and destroying the converter is only needed if one
+want to be sure that the memory held is released or reused.  It is optional,
+and in general takes longer than having the memory be released at the
+end of a script.
+
+Output units associated with a converter are removed by calling
+the C<converter_remove_output_units> method that should be inherited from
+C<Texinfo::Convert::Converter>.
+
+=over
+
+=item $converter->converter_remove_output_units()
+X<C<destroy_converter>>
+
+Release the output units associated with a converter.  It does not necessarily
+means that the output units are explicitly undefined, it could be that cycles
+in output units are removed such that Perl can release or reuse the memory.
+
+=back
+
+To help with the output units release, the modules subclassing
+C<Texinfo::Convert::Converter> can define the method:
+
+=over
+
+=item $converter->converter_release_output_units()
+X<C<converter_release_output_units>>
+
+This method is called at the beginning of the C<Texinfo::Convert::Converter>
+converter output units removal.
+
+=back
+
+A module subclassing C<Texinfo::Convert::Converter> is destroyed by calling
+the C<destroy_converter> method that should be inherited from
+C<Texinfo::Convert::Converter>.
+
+=over
+
+=item $converter->destroy_converter()
+X<C<destroy_converter>>
+
+Destroy converter data.
+
+=back
+
+To help with the destruction, the modules subclassing
+C<Texinfo::Convert::Converter> can define the method:
+
+=over
+
+=item $converter->converter_destroy()
+X<C<converter_destroy>>
+
+This method is called at the beginning of the C<Texinfo::Convert::Converter>
+converter destruction.
+
+=back
+
+The default C<converter_release_output_units> and C<converter_destroy>
+methods do nothing.
 
 
 =head2 Getting and setting customization variables
@@ -2359,9 +2619,8 @@ was not set.
 =head2 Registering error and warning messages
 
 C<Texinfo::Convert::Converter> implements an interface to register error and
-warning messages in the converter, that can be retrieved later on, in general
-to be given to C<Texinfo::Report::add_formatted_message>.  Underneath,
-C<Texinfo::Report> is used to setup the messages data structure.
+warning messages in the converter, that can be retrieved later on.
+Underneath, C<Texinfo::Report> is used to setup the messages data structure.
 
 =over
 
@@ -2397,10 +2656,8 @@ X<C<get_converter_errors>>
 
 Return a reference on an array containing the error or warning messages
 registered in the converter.  Error and warning messages are hash references as
-described in L<Texinfo::Report::errors|Texinfo::Report/($error_warnings_list,
-$error_count) = errors($registrar)> and can be used in input of L<<
-Texinfo::Report::add_formatted_message|Texinfo::Report/$registrar->add_formatted_message
-($msg) >>.
+described in L<Texinfo::Report::count_errors|Texinfo::Report/$error_count
+ = count_errors ($error_messages)>.
 
 =back
 
@@ -2474,11 +2731,50 @@ the best to use for output.
 When simply sorting, the array of the sorted index entries is associated
 with the index name.
 
-The functions call L<< C<Texinfo::Document::sorted_indices_by_letter>|Texinfo::Document/$sorted_indices = $document->sorted_indices_by_letter($customization_information, $use_unicode_collation, $locale_lang) >>
-or L<< C<Texinfo::Document::sorted_indices_by_index>|Texinfo::Document/$sorted_indices = $document->sorted_indices_by_index($customization_information, $use_unicode_collation, $locale_lang) >>
+The functions call L<< C<Texinfo::Document::sorted_indices_by_letter>|Texinfo::Document/$sorted_indices = sorted_indices_by_letter($document, $converter, $use_unicode_collation, $locale_lang) >>
+or L<< C<Texinfo::Document::sorted_indices_by_index>|Texinfo::Document/$sorted_indices = sorted_indices_by_index($document, $converter, $use_unicode_collation, $locale_lang) >>
 with arguments based on C<USE_UNICODE_COLLATION>, C<COLLATION_LANGUAGE> and
 C<DOCUMENTLANGUAGE_COLLATION> customization options, and, if relevant, current
 C<@documentlanguage>.
+
+=back
+
+=head2 Accents conversion
+
+Accent @-commands that take arguments can be nested in Texinfo code, as in
+C<@'{@^a}>.  To handle this situation, a user defined function can be called
+for each of the accent commands, starting by the innermost accent command.  For
+this the user-defined function and the outermost accent command tree elements
+should be given to the C<convert_accents> function:
+
+=over
+
+=item $result = $converter->convert_accents($accent_command, \&format_accents, $output_encoded_characters, $in_upper_case)
+X<C<convert_accents>>
+
+I<$accent_command> is an accent command tree elements, which may have other
+accent commands tree elements nested inside.  The function returns the accents
+formatted either as encoded letters if I<$output_encoded_characters> is set, or
+formatted by calling I<\&format_accents> repeatedly starting from the innermost
+accent command tree element within I<$accent_command>.  The innermost accent
+command argument (usually a letter), is also converted, by calling
+L<< C<< $converter->convert_tree >>|/$result = $converter->convert_tree($tree) >>. If I<$in_upper_case> is
+set, the result should be uppercased.
+
+=item $result = &$format_accents($self, $text, $accent_command, $index_in_stack, $accents_stack, $in_upper_case)
+
+I<$self> is the converter in the call to C<convert_accents>.
+For the innermost accent command, I<$text> is the text appearing within
+the accent command converted.  For the other accent commands,
+I<$text> is the result of the previously converted
+accent command.  I<$accent_command> the Texinfo tree element corresponding
+to the accent command being converted.  I<$index_in_stack> is the position
+in the I<$accents_stack> of the accent command being converted.  The
+I<$accents_stack> is an array holding the nested accent command
+Texinfo tree elements.  The innermost tree element command is last.
+I<$in_upper_case> is optional, and, if set, the text should be put
+in upper case.  The function should return the converted accent argument
+to be processed by the following accent command.
 
 =back
 
@@ -2506,17 +2802,25 @@ X<C<xml_comment>>
 
 Returns an XML comment for I<$text>.
 
-=item $result = xml_accent($text, $accent_command, $in_upper_case, $use_numeric_entities)
+=item $result = xml_accent($self, $text, $accent_command, $index_in_stack, $accents_stack, $in_upper_case, $use_numeric_entities)
 X<C<xml_accent>>
 
+I<$self> is an object, in general a converter.
 I<$text> is the text appearing within an accent command.  I<$accent_command>
 should be a Texinfo tree element corresponding to an accent command taking
-an argument.  I<$in_upper_case> is optional, and, if set, the text is put
+an argument.  I<$index_in_stack> is the position in the I<$accents_stack>
+of the accent command being converted.  It is optional, but if not present
+the formatting cannot take into account the position of the accent in
+the current accents group being converted.
+I<$in_upper_case> is optional, and, if set, the text is put
 in upper case.  The function returns the accented letter as XML named entity
 if possible, falling back to numeric entities if there is no named entity
 and returns the argument as last resort.  I<$use_numeric_entities>
 is optional.  If set, numerical entities are used instead of named entities
 if possible.
+
+This function is similar to the accent formatting function passed
+to C<convert_accents> for L<Accents conversion>.
 
 =item $result = $converter->xml_accents($accent_command, $in_upper_case)
 X<C<xml_accents>>
@@ -2534,6 +2838,20 @@ entity, or C<undef> is there is no such entity.
 
 =back
 
+The following hashes, defined as C<our> variable are also available:
+
+=over
+
+=item %xml_text_entity_no_arg_commands_formatting
+X<C<%xml_text_entity_no_arg_commands_formatting>>
+
+Values are entities or, if not available, ASCII representation of
+single character non-alphabetical commands without brace such as C<*> or C<:>
+and of commands with empty braces such as C<atchar>, C<LaTeX>, C<arrow>,
+C<quoteleft> or C<AA>.
+
+=back
+
 =head2 Helper methods
 
 The module provides methods that may be useful for converter.
@@ -2545,24 +2863,6 @@ used in converters that do not inherit from C<Texinfo::Convert::Converter>, see
 L<Texinfo::Convert::Utils>.
 
 =over
-
-=item $contents_element = $converter->comma_index_subentries_tree($entry, $separator)
-X<C<comma_index_subentries_tree>>
-
-I<$entry> is a Texinfo tree index entry element. The function sets up
-an array with the C<@subentry> contents.  The result is returned as
-C<contents> in the I<$contents_element> element, or C<undef> if there is no
-such content.  I<$separator> is an optional separator argument used, if given,
-instead of the default: a comma followed by a space.
-
-=item $result = $converter->convert_accents($accent_command, \&format_accents, $output_encoded_characters, $in_upper_case)
-X<C<convert_accents>>
-
-I<$accent_command> is an accent command, which may have other accent
-commands nested.  The function returns the accents formatted either
-as encoded letters if I<$output_encoded_characters> is set, or formatted
-using I<\&format_accents>.  If I<$in_upper_case> is set, the result should be
-uppercased.
 
 =item $succeeded = $converter->create_destination_directory($destination_directory_path, $destination_directory_name)
 X<C<create_destination_directory>>
@@ -2612,10 +2912,12 @@ The I<$input_file_encoding> argument is optional.  If set, it is used for
 the input file encoding.  It is useful if there is more precise information
 on the input file encoding where the file name appeared.
 
-Note that C<encoded_output_file_name> is a wrapper around the
-function with the same name in L<<< C<Texinfo::Convert::Utils::encoded_output_file_name>|Texinfo::Convert::Utils/($encoded_name, $encoding) = $converter->encoded_output_file_name($character_string_name) >>>,
-and C<encoded_input_file_name> is a wrapper around the
-function with the same name in L<<< C<Texinfo::Convert::Utils::encoded_input_file_name>|Texinfo::Convert::Utils/($encoded_name, $encoding) = $converter->encoded_input_file_name($character_string_name, $input_file_encoding) >>>.
+Note that these functions are wrappers around functions from
+L<Texinfo::Convert::Utils> with the same names.
+
+=item $tree = $converter->expand_today()
+
+Expand today's date, as a Texinfo tree with translations.
 
 =item ($caption, $prepended) = $converter->float_name_caption($float)
 X<C<float_name_caption>>
@@ -2632,16 +2934,7 @@ I<$float> is a Texinfo tree C<@float> element.  This function
 returns the type and number of the float as a Texinfo tree with
 translations.
 
-=item $end_line = $converter->format_comment_or_return_end_line($element)
-X<C<format_comment_or_return_end_line>>
-
-Format comment at end of line or return the end of line associated with
-the element.  In many cases, converters ignore comments and output is
-better formatted with new lines added independently of the presence
-of newline or comment in the initial Texinfo line, so most converters
-are better off not using this method.
-
-=item $filename = sub $converter->node_information_filename($normalized, $label_element)
+=item $filename = $converter->node_information_filename($normalized, $label_element)
 X<C<node_information_filename>>
 
 Returns the normalized file name corresponding to the I<$normalized>
@@ -2713,6 +3006,13 @@ X<C<top_node_filename>>
 Returns a file name for the Top node file using either C<TOP_FILE>
 customization value, or C<EXTENSION> customization value and I<$document_name>.
 
+=item $tree = $converter->expand_verbatiminclude($verbatiminclude)
+X<C<expand_verbatiminclude>>
+
+I<$verbatiminclude> is a C<@verbatiminclude> tree element.  This function
+returns a C<@verbatim> tree elements after finding the included file and
+reading it.
+
 =back
 
 Finally, there is:
@@ -2735,7 +3035,7 @@ L<Texinfo::Translations>, L<Texinfo::Convert::Utils> and L<Texinfo::Parser>.
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 COPYRIGHT AND LICENSE
 

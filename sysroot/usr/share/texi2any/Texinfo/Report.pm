@@ -1,6 +1,6 @@
 # Report.pm: prepare error messages.
 #
-# Copyright 2010-2024 Free Software Foundation, Inc.
+# Copyright 2010-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,9 +13,12 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
+#
+# ALTIMP C/parsetexi/errors_parser.c
+# ALTIMP C/main/errors.c
 
 package Texinfo::Report;
 
@@ -38,56 +41,31 @@ my $messages_textdomain = 'texinfo';
 # obtain those functions, they are defined here
 sub __($) {
   my $msgid = shift;
+
   return Locale::Messages::dgettext($messages_textdomain, $msgid);
 }
 
 sub __p($$) {
-  my $context = shift;
-  my $msgid = shift;
+  my ($context, $msgid) = @_;
+
   return Locale::Messages::dpgettext($messages_textdomain, $context, $msgid);
 }
 
-sub new()
-{
-  my $self = {'errors_warnings' => [],
-               'error_nrs' => 0,};
-  bless $self;
-  return $self;
+sub count_errors($) {
+  my $error_messages_list = shift;
+
+  my $error_nr = 0;
+  foreach my $message (@$error_messages_list) {
+    if ($message->{'type'} eq 'error' and !$message->{'continuation'}) {
+      $error_nr++;
+    }
+  }
+  return $error_nr;
 }
 
-# return the errors and warnings
-sub errors($)
-{
-  my $self = shift;
-  return ($self->{'errors_warnings'}, $self->{'error_nrs'});
-}
-
-sub clear($)
-{
-  my $self = shift;
-  $self->{'errors_warnings'} = [];
-  $self->{'error_nrs'} = 0;
-}
-
-# add an already formatted/setup message
-sub add_formatted_message($$)
-{
-  my $self = shift;
-  my $message = shift;
-
-  $self->{'error_nrs'}++ if ($message->{'type'} eq 'error'
-                             and !$message->{'continuation'});
-  push @{$self->{'errors_warnings'}}, $message;
-}
-
-# TODO document?  Or consider that this method is internal?
-sub format_line_message($$$$;$)
-{
-  my $type = shift;
-  my $text = shift;
-  my $error_location_info = shift;
-  my $continuation = shift;
-  my $warn = shift;
+# Used in generic converter API.
+sub format_line_message($$$$;$) {
+  my ($type, $text, $error_location_info, $continuation, $warn) = @_;
 
   if (!defined($error_location_info)) {
     cluck("BUG: format_line_message: error_location_info undef");
@@ -96,7 +74,7 @@ sub format_line_message($$$$;$)
 
   my $message_line;
 
-  if (defined($error_location_info->{'macro'})) {
+  if (exists($error_location_info->{'macro'})) {
     if ($type eq 'warning') {
       $message_line = sprintf(__p("Texinfo source file warning in macro",
                                "warning: %s (possibly involving \@%s)")."\n",
@@ -117,25 +95,17 @@ sub format_line_message($$$$;$)
   }
   warn $message_line if ($warn);
   my %location_info = %{$error_location_info};
-  delete $location_info{'file_name'} if (exists ($location_info{'file_name'})
-                                  and not defined($location_info{'file_name'}));
   my $result
     = { 'type' => $type, 'text' => $text, 'error_line' => $message_line,
          %location_info };
-  $result->{'continuation'} = $continuation if ($continuation);
+  $result->{'continuation'} = $continuation if (defined($continuation));
   return $result;
 }
 
 
 # format a line warning
-sub line_warn($$$;$$$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $error_location_info = shift;
-  my $continuation = shift;
-  my $debug = shift;
-  my $silent = shift;
+sub line_warn($$;$$$) {
+  my ($text, $error_location_info, $continuation, $debug, $silent) = @_;
 
   if (!defined($error_location_info)) {
     cluck("BUG: line_warn: error_location_info undef");
@@ -146,17 +116,12 @@ sub line_warn($$$;$$$)
 
   my $warning = format_line_message('warning', $text, $error_location_info,
                                     $continuation, $warn);
-  $self->add_formatted_message($warning);
+
+  return $warning;
 }
 
-sub line_error($$$;$$$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $error_location_info = shift;
-  my $continuation = shift;
-  my $debug = shift;
-  my $silent = shift;
+sub line_error($$;$$$) {
+  my ($text, $error_location_info, $continuation, $debug, $silent) = @_;
 
   if (!defined($error_location_info)) {
     cluck("BUG: line_error: error_location_info undef");
@@ -167,15 +132,11 @@ sub line_error($$$;$$$)
 
   my $error = format_line_message('error', $text, $error_location_info,
                                   $continuation, $warn);
-  $self->add_formatted_message($error);
+  return $error;
 }
 
-sub format_document_message($$;$$)
-{
-  my $type = shift;
-  my $text = shift;
-  my $program_name = shift;
-  my $continuation = shift;
+sub format_document_message($$;$$) {
+  my ($type, $text, $program_name, $continuation) = @_;
 
   my $message_line;
   if (defined($program_name)) {
@@ -194,33 +155,90 @@ sub format_document_message($$;$$)
       $message_line = "$text\n";
     }
   }
-  my $result = { 'type' => $type, 'text' => $text, 'error_line' => $message_line };
+  my $result = { 'type' => $type, 'text' => $text,
+                  'error_line' => $message_line };
   $result->{'continuation'} = $continuation if ($continuation);
   return $result;
 }
 
-sub document_warn($$$;$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $program_name = shift;
-  my $continuation = shift;
+sub document_warn($;$$) {
+  my ($text, $program_name, $continuation) = @_;
 
   my $warning = format_document_message('warning', $text, $program_name,
                                         $continuation);
-  $self->add_formatted_message($warning);
+  return $warning;
 }
 
-sub document_error($$$;$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $program_name = shift;
-  my $continuation = shift;
+sub document_error($;$$) {
+  my ($text, $program_name, $continuation) = @_;
 
   my $error = format_document_message('error', $text, $program_name,
                                       $continuation);
-  $self->add_formatted_message($error);
+  return $error;
+}
+
+# TODO document?
+# used in tests
+sub print_source_info_details($;$$) {
+  my ($source_info, $fname_encoding, $use_filename) = @_;
+
+  return '' if (!defined($source_info));
+
+  my $result = '';
+
+  my $line_nr = $source_info->{'line_nr'};
+  my $macro = $source_info->{'macro'};
+  if (exists($source_info->{'file_name'})) {
+    my $file_name = $source_info->{'file_name'};
+    if ($use_filename) {
+      my ($directories, $suffix);
+      ($file_name, $directories, $suffix) = fileparse($file_name);
+    }
+    if (defined($fname_encoding)) {
+      $file_name = Encode::decode($fname_encoding, $file_name);
+    }
+    $result .= $file_name;
+    $result .= ':' if ($line_nr or defined($macro));
+  }
+
+  if ($line_nr) {
+    $result .= "l$line_nr";
+    $result .= ':' if (defined($macro));
+  }
+
+  if (defined($macro)) {
+    $result .= '@'.$macro;
+  }
+
+  return $result;
+}
+
+sub _print_error_details($;$$) {
+  my ($error, $fname_encoding, $use_filename) = @_;
+
+  my $result = '* ';
+  if ($error->{'type'} eq 'warning') {
+    $result .= 'W';
+  } else {
+    $result .= 'E';
+  }
+  $result .= 'C' if ($error->{'continuation'});
+  $result .= ' '.print_source_info_details($error,
+                                        $fname_encoding, $use_filename)
+             . '|'.$error->{'text'}."\n ".$error->{'error_line'};
+  return $result;
+}
+
+# used in tests
+sub errors_print_details($;$$) {
+  my ($error_messages_list, $fname_encoding, $use_filename) = @_;
+
+  my $result = '';
+  foreach my $error_msg (@$error_messages_list) {
+    $result .= _print_error_details($error_msg, $fname_encoding,
+                                    $use_filename)."\n";
+  }
+  return $result;
 }
 
 1;
@@ -235,19 +253,18 @@ Texinfo::Report - Error storing for Texinfo modules
 
   use Texinfo::Report;
 
-  my $registrar = Texinfo::Report::new();
+  my $error_messages = [];
 
   if ($warning_happened) {
-    $registrar->line_warn($converter, sprintf(__("\@%s is wrongly used"),
-                       $current->{'cmdname'}), $current->{'source_info'});
+    push @$error_messages, Texinfo::Report::line_warn(
+                       sprintf(__("\@%s is wrongly used"),
+                       $current->{'cmdname'}), $current->{'source_info'},
+                       0, $converter->get_conf('DEBUG'));
   }
 
-  my ($errors, $errors_count) = $registrar->errors();
-  foreach my $error_message (@$errors) {
+  foreach my $error_message (@$error_messages) {
     warn $error_message->{'error_line'};
   }
-
-  $registrar->clear();
 
 =head1 NOTES
 
@@ -258,31 +275,23 @@ Texinfo to other formats.  There is no promise of API stability.
 
 The C<Texinfo::Report> module helps with error handling.  Errors
 and warnings can be setup, stored and retrieved later on.
-This module is used by the Texinfo modules L<Texinfo::Parser> and
-L<Texinfo::Convert::Converter>.
+This module methods are used by the L<Texinfo::Parser> and
+L<Texinfo::Convert::Converter> modules.
 
 =head1 METHODS
 
 No method is exported in the default case.
 
-The C<new> method initializes a C<Texinfo::Report> object.
-The errors collected are available through the C<errors> method, the other
-methods allow registering errors and warnings.
+The methods allow registering errors and warnings.
 
 =over
 
-=item my $registrar = Texinfo::Report::new()
-X<C<Texinfo::Report::new>>
+=item $error_count = count_errors ($error_messages)
 
-Return an initialized  C<Texinfo::Report> object.
-
-=item ($error_warnings_list, $error_count) = errors($registrar)
-X<C<errors>>
-
-This function returns as I<$error_count> the count of errors since
-calling C<new>.  The I<$error_warnings_list> is an array of hash references
-one for each error, warning or error line continuation.  Each of these has
-the following keys:
+This function returns as I<$error_count> the count of errors in the error
+messages list (as opposed to warnings).  The I<$error_warnings_list> is an
+array of hash references one for each error, warning or error line
+continuation.  Each of these has the following keys:
 
 =over
 
@@ -317,31 +326,19 @@ May be C<warning>, or C<error>.
 
 =back
 
-=item $registrar->clear ()
-X<C<clear>>
+=item $message = line_warn ($text, $error_location_info, $continuation, $debug, $silent)
 
-Clear the previously registered messages.
-
-=item $registrar->add_formatted_message ($msg)
-X<C<add_formatted_message>>
-
-Register the I<$msg> hash reference corresponding to an error, warning or error line
-continuation.  The I<$msg> hash reference should correspond to the structure returned
-by C<errors>.
-
-=item $registrar->line_warn($text, $error_location_info, $continuation, $debug, $silent)
-
-=item $registrar->line_error($text, $error_location_info, $continuation, $debug, $silent)
+=item $message = line_error ($text, $error_location_info, $continuation, $debug, $silent)
 X<C<line_warn>>
 X<C<line_error>>
 
-Register a warning or an error.  The I<$text> is the text of the
-error or warning.  The mandatory I<$error_location_info> holds the information
-on the error or warning location.  The I<$error_location_info> reference on
-hash may be obtained from Texinfo elements I<source_info> keys.   It may also
-be setup to point to a file name, using the C<file_name> key and to a line
-number, using the C<line_nr> key.  The C<file_name> key value should be a
-binary string.
+Register a warning or an error message structure.  The I<$text> is the text of
+the error or warning.  The mandatory I<$error_location_info> holds the
+information on the error or warning location.  The I<$error_location_info>
+reference on hash may be obtained from Texinfo elements I<source_info> keys.
+It may also be setup to point to a file name, using the C<file_name> key and to
+a line number, using the C<line_nr> key.  The C<file_name> key value should be
+a binary string.
 
 The I<$continuation> optional arguments, if true, conveys that
 the line is a continuation line of a message.
@@ -354,22 +351,22 @@ a message that is output immediatly if debugging is set.
 The I<source_info> key of Texinfo tree elements is described
 in more details in L<Texinfo::Parser/source_info>.
 
-=item $registrar->document_warn($text, $program_name, $continuation)
+=item $message = document_warn ($text, $program_name, $continuation)
 
-=item $registrar->document_error($text, $program_name, $continuation)
+=item $message = document_error ($text, $program_name, $continuation)
 X<C<document_warn>>
 X<C<document_error>>
 
-Register a document-wide error or warning.  I<$text> is the error or
-warning message.  The I<$program_name> is prepended to the
-message, if defined.  The I<$continuation> optional arguments, if true, conveys
-that the line is a continuation line of a message.
+Returns a document-wide error or warning message structure.  I<$text> is the
+error or warning message.  The I<$program_name> is prepended to the message, if
+defined.  The I<$continuation> optional arguments, if true, conveys that the
+line is a continuation line of a message.
 
 =back
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 COPYRIGHT AND LICENSE
 

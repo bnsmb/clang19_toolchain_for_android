@@ -1,6 +1,6 @@
 # A style that tries to be analogous with a book, in HTML.
 #
-# Copyright 2004-2024 Free Software Foundation, Inc.
+# Copyright 2004-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,7 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Originally written by Patrice Dumas in 2004.
 #
@@ -40,11 +40,15 @@ texinfo_set_from_init_file('NO_TOP_NODE_OUTPUT', 1);
 
 # Following Rudolf Adamkovič idea, have Contents button for regular output
 # units link to the section in table of contents.
-sub book_in_contents_button {
+sub book_in_contents_button($$$) {
   my ($self, $direction, $element) = @_;
 
-  if ($element->{'extra'}->{'associated_section'}) {
-    $element = $element->{'extra'}->{'associated_section'};
+  if (exists($element->{'cmdname'}) and $element->{'cmdname'} eq 'node') {
+    my $node_relations = $self->converter_node_relations_of_node($element);
+    if (defined($node_relations)
+        and exists($node_relations->{'associated_section'})) {
+      $element = $node_relations->{'associated_section'}->{'element'};
+    }
   }
 
   my $href = $self->command_contents_href($element, 'contents');
@@ -54,13 +58,13 @@ sub book_in_contents_button {
            $self->direction_string('Contents', 'text')."</a>]", 0);
 }
 
-my @book_contents_buttons = ('Back', 'Forward', ' ', 'Contents', 'Index', 'About');
+my @book_contents_buttons = ('Back', 'Forward', 'Space', 'Contents', 'Index', 'About');
 
 foreach my $buttons ('TOP_BUTTONS') {
   texinfo_set_from_init_file($buttons, \@book_contents_buttons);
 }
 
-my @book_output_unit_buttons = ('Back', 'Forward', ' ',
+my @book_output_unit_buttons = ('Back', 'Forward', 'Space',
                                 ['This', \&book_in_contents_button],
                                 'Index', 'About');
 
@@ -75,7 +79,8 @@ foreach my $buttons ('MISC_BUTTONS', 'SECTION_FOOTER_BUTTONS',
 }
 
 texinfo_set_from_init_file('NODE_FOOTER_BUTTONS', ['Back', 'Forward']);
-texinfo_set_from_init_file('LINKS_BUTTONS',
+
+texinfo_set_from_init_file('LINKS_DIRECTIONS',
     ['Top', 'Index', 'Contents', 'About', 'Up', 'NextFile', 'PrevFile']);
 
 texinfo_set_from_init_file('WORDS_IN_PAGE', undef);
@@ -89,8 +94,7 @@ my $toc_numbered_mark_class = 'toc-numbered-mark';
 my ($book_previous_default_filename, $book_previous_file_name,
     $book_unumbered_nr);
 
-sub book_init($)
-{
+sub book_init($) {
   my $converter = shift;
 
   $book_previous_default_filename = undef;
@@ -101,26 +105,25 @@ sub book_init($)
 
 texinfo_register_handler('init', \&book_init);
 
-sub book_print_up_toc($$)
-{
-  my $converter = shift;
-  my $command = shift;
+sub book_print_up_toc($$) {
+  my ($converter, $command) = @_;
+
+  my $current_relations
+    = $converter->converter_section_relations_of_section($command);
+  return '' if (!defined($current_relations));
 
   my $result = '';
-  my $current_command = $command;
+
   my @up_commands;
-  while ($current_command->{'extra'}->{'section_directions'}
-         and defined($current_command->{'extra'}->{'section_directions'}->{'up'})
-         and ($current_command->{'extra'}->{'section_directions'}->{'up'}
-                                                           ne $current_command)
-         and defined($current_command->{'extra'}->{'section_directions'}->{'up'}
-                                                                ->{'cmdname'})) {
-    unshift (@up_commands,
-                $current_command->{'extra'}->{'section_directions'}->{'up'});
-    $current_command = $current_command->{'extra'}->{'section_directions'}->{'up'};
+  while (exists($current_relations->{'section_directions'})
+         and exists($current_relations->{'section_directions'}->{'up'})
+         and ($current_relations->{'section_directions'}->{'up'}
+                                                      ne $current_relations)) {
+    $current_relations = $current_relations->{'section_directions'}->{'up'};
+    unshift @up_commands, $current_relations->{'element'};
   }
   # this happens for example for top tree unit
-  return '' if !(@up_commands);
+  return '' if (! scalar(@up_commands));
   my $up = shift @up_commands;
   #print STDERR "$up ".Texinfo::Convert::Texinfo::root_heading_command_to_texinfo($up)."\n";
   $result .= $converter->html_attribute_class('ul', [$toc_numbered_mark_class])."><li>"
@@ -139,23 +142,16 @@ sub book_print_up_toc($$)
   return $result;
 }
 
-sub book_format_navigation_header($$$$)
-{
-  my $self = shift;
-  my $buttons = shift;
-  my $cmdname = shift;
-  my $element = shift;
+sub book_format_navigation_header($$$$) {
+  my ($self, $buttons, $cmdname, $element) = @_;
 
   my $output_unit = $element->{'associated_unit'};
-  if ($output_unit and $output_unit->{'unit_command'}
-      and not $output_unit->{'unit_command'}->{'cmdname'} eq 'node'
-      and ($output_unit->{'unit_contents'}->[0] eq $element
-          or (!$output_unit->{'unit_contents'}->[0]->{'cmdname'}
-              and $output_unit->{'unit_contents'}->[1] eq $element))
-      and defined($output_unit->{'unit_filename'})
+  if (defined($output_unit) and exists($output_unit->{'unit_section'})
+      and exists($output_unit->{'unit_filename'})
       and $self->count_elements_in_filename('current',
                          $output_unit->{'unit_filename'}) == 1) {
-    return book_print_up_toc($self, $output_unit->{'unit_command'}) .
+    return book_print_up_toc($self,
+                             $output_unit->{'unit_section'}->{'element'}) .
        &{$self->default_formatting_function('format_navigation_header')}($self,
                                  $buttons, $cmdname, $element);
 
@@ -168,31 +164,30 @@ sub book_format_navigation_header($$$$)
 texinfo_register_formatting_function('format_navigation_header',
                                      \&book_format_navigation_header);
 
-sub book_print_sub_toc($$$);
+sub book_print_sub_toc($$);
 
-sub book_print_sub_toc($$$)
-{
-  my $converter = shift;
-  my $parent_command = shift;
-  my $command = shift;
+sub book_print_sub_toc($$) {
+  my ($converter, $section_relations) = @_;
 
   my $result = '';
+  my $command = $section_relations->{'element'};
   my $content_href = $converter->command_href($command);
   my $heading = $converter->command_text($command);
-  if ($content_href) {
+  if (defined($content_href)) {
     $result .= "<li> "."<a href=\"$content_href\">$heading</a>" . " </li>\n";
   }
-  if ($command->{'extra'}->{'section_childs'}
-      and @{$command->{'extra'}->{'section_childs'}}) {
-    $result .= '<li>'.$converter->html_attribute_class('ul', [$toc_numbered_mark_class])
-     .">\n". book_print_sub_toc($converter, $parent_command,
-                                $command->{'extra'}->{'section_childs'}->[0])
+  my $section_children = $section_relations->{'section_children'};
+  if (defined($section_children) and scalar(@{$section_children})) {
+    $result .= '<li>'.$converter->html_attribute_class('ul',
+                                             [$toc_numbered_mark_class])
+     .">\n". book_print_sub_toc($converter,
+                                $section_children->[0])
      ."</ul></li>\n";
   }
-  if ($command->{'extra'}->{'section_directions'}
-      and exists($command->{'extra'}->{'section_directions'}->{'next'})) {
-    $result .= book_print_sub_toc($converter, $parent_command,
-                  $command->{'extra'}->{'section_directions'}->{'next'});
+  if (exists($section_relations->{'section_directions'})
+      and exists($section_relations->{'section_directions'}->{'next'})) {
+    $result .= book_print_sub_toc($converter,
+                  $section_relations->{'section_directions'}->{'next'});
   }
   return $result;
 }
@@ -200,13 +195,8 @@ sub book_print_sub_toc($$$)
 # this function is very similar with the default function, but there is
 # an additional sub toc before the content.  It should be synced with
 # the default function.
-sub book_convert_heading_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $element = shift;
-  my $args = shift;
-  my $content = shift;
+sub book_convert_heading_command($$$$$) {
+  my ($self, $cmdname, $element, $args, $content) = @_;
 
   my $result = '';
 
@@ -225,29 +215,47 @@ sub book_convert_heading_command($$$$$)
         #."$element "
         .Texinfo::Convert::Texinfo::root_heading_command_to_texinfo($element)."\n"
           if ($self->get_conf('DEBUG'));
-  my $output_unit;
-  # All the root commands are associated to an output unit, the condition
-  # on associated_unit is always true.
-  if ($Texinfo::Commands::root_commands{$element->{'cmdname'}}
-      and $element->{'associated_unit'}) {
-    $output_unit = $element->{'associated_unit'};
+
+  my $document = $self->get_info('document');
+  my $sections_list;
+  my $nodes_list;
+  if (defined($document)) {
+    $sections_list = $document->sections_list();
+    $nodes_list = $document->nodes_list();
   }
+
+  my $output_unit;
+  my $section_relations;
+  my $node_relations;
+
+  if (exists($Texinfo::Commands::root_commands{$cmdname})) {
+    if ($cmdname eq 'node') {
+      if (defined($nodes_list) and exists($element->{'extra'})
+        and $element->{'extra'}->{'node_number'}) {
+        $node_relations
+          = $nodes_list->[$element->{'extra'}->{'node_number'} -1];
+      }
+    } elsif (defined($sections_list)) {
+      $section_relations
+        = $sections_list->[$element->{'extra'}->{'section_number'} -1];
+    }
+    # All the root commands are associated to an output unit, the condition
+    # on associated_unit is always true.
+    if (exists($element->{'associated_unit'})) {
+      $output_unit = $element->{'associated_unit'};
+    }
+  }
+
   my $element_header = '';
   if ($output_unit) {
     $element_header = &{$self->formatting_function('format_element_header')}(
                                         $self, $cmdname, $element, $output_unit);
   }
 
-  my $document = $self->get_info('document');
-  my $sections_list;
-  if ($document) {
-    $sections_list = $document->sections_list();
-  }
-
   my $toc_or_mini_toc_or_auto_menu = '';
   if ($self->get_conf('CONTENTS_OUTPUT_LOCATION') eq 'after_top'
       and $cmdname eq 'top'
-      and $sections_list
+      and defined($sections_list)
       and scalar(@{$sections_list}) > 1) {
     foreach my $content_command_name ('shortcontents', 'contents') {
       if ($self->get_conf($content_command_name)) {
@@ -260,23 +268,22 @@ sub book_convert_heading_command($$$$$)
     }
   }
 
-  if ($toc_or_mini_toc_or_auto_menu eq ''
-      and $element->{'extra'}
-      and $element->{'extra'}->{'section_childs'}
-      and scalar(@{$element->{'extra'}->{'section_childs'}})
+  if ($toc_or_mini_toc_or_auto_menu eq '' and $section_relations
       # avoid a double of contents if already after title
       and ($cmdname ne 'top'
-           or $self->get_conf('CONTENTS_OUTPUT_LOCATION') ne 'after_title')
-      and $Texinfo::Commands::sectioning_heading_commands{$cmdname}) {
-    $toc_or_mini_toc_or_auto_menu
-      .= $self->html_attribute_class('ul', [$toc_numbered_mark_class]).">\n";
-    $toc_or_mini_toc_or_auto_menu .= book_print_sub_toc($self, $element,
-                                 $element->{'extra'}->{'section_childs'}->[0]);
-    $toc_or_mini_toc_or_auto_menu .= "</ul>\n";
+           or $self->get_conf('CONTENTS_OUTPUT_LOCATION') ne 'after_title')) {
+    my $section_children = $section_relations->{'section_children'};
+    if (defined($section_children) and scalar(@{$section_children})) {
+      $toc_or_mini_toc_or_auto_menu
+        .= $self->html_attribute_class('ul', [$toc_numbered_mark_class]).">\n";
+      $toc_or_mini_toc_or_auto_menu .= book_print_sub_toc($self,
+                                                   $section_children->[0]);
+      $toc_or_mini_toc_or_auto_menu .= "</ul>\n";
+    }
   }
 
   if ($self->get_conf('NO_TOP_NODE_OUTPUT')
-      and $Texinfo::Commands::root_commands{$cmdname}) {
+      and exists($Texinfo::Commands::root_commands{$cmdname})) {
     my $in_skipped_node_top
       = $self->get_shared_conversion_state('top', 'in_skipped_node_top');
     $in_skipped_node_top = 0 if (!defined($in_skipped_node_top));
@@ -292,8 +299,8 @@ sub book_convert_heading_command($$$$$)
 
   my $level_corrected_cmdname = $cmdname;
   my $level_set_class;
-  if ($element->{'extra'}
-      and defined $element->{'extra'}->{'section_level'}) {
+  if (exists($element->{'extra'})
+      and exists($element->{'extra'}->{'section_level'})) {
     # if the level was changed, use a consistent command name
     $level_corrected_cmdname
       = Texinfo::Structuring::section_level_adjusted_command_name($element);
@@ -306,20 +313,16 @@ sub book_convert_heading_command($$$$$)
   # preceding the section, or the section itself
   my $opening_section;
   my $level_corrected_opening_section_cmdname;
-  if ($cmdname eq 'node'
-      and $element->{'extra'}
-      and $element->{'extra'}->{'associated_section'}) {
-    $opening_section = $element->{'extra'}->{'associated_section'};
+  if (defined($node_relations)
+      and exists($node_relations->{'associated_section'})) {
+    $opening_section = $node_relations->{'associated_section'}->{'element'};
     $level_corrected_opening_section_cmdname
-     = Texinfo::Structuring::section_level_adjusted_command_name(
+          = Texinfo::Structuring::section_level_adjusted_command_name(
                                                              $opening_section);
-  } elsif ($cmdname ne 'node'
-           # if there is an associated node, it is not a section opening
-           # the section was opened before when the node was encountered
-           and (not $element->{'extra'}
-                or not $element->{'extra'}->{'associated_node'})
-           # to avoid *heading* @-commands
-           and $Texinfo::Commands::root_commands{$cmdname}) {
+  # if there is an associated node, it is not a section opening
+  # the section was opened before when the node was encountered
+  } elsif (defined($section_relations)
+           and !exists($section_relations->{'associated_node'})) {
     $opening_section = $element;
     $level_corrected_opening_section_cmdname = $level_corrected_cmdname;
   }
@@ -332,35 +335,19 @@ sub book_convert_heading_command($$$$$)
   my $heading = $self->command_text($element);
   my $heading_level;
   # node is used as heading if there is nothing else.
-  if ($cmdname eq 'node') {
-    # NOTE: if USE_NODES = 0 and there are no sectioning commands,
-    # $output_unit->{'unit_command'} does not exist.
-    if ($output_unit->{'unit_command'}
-        and $output_unit->{'unit_command'} eq $element
-        and $element->{'extra'}
-        and not $element->{'extra'}->{'associated_section'}
-        and defined($element->{'extra'}->{'normalized'})) {
+  if (defined($node_relations)) {
+    if (defined($output_unit) and exists($output_unit->{'unit_node'})
+        and $output_unit->{'unit_node'} eq $node_relations
+        and !exists($node_relations->{'associated_title_command'})) {
       if ($element->{'extra'}->{'normalized'} eq 'Top') {
         $heading_level = 0;
       } else {
-        my $use_next_heading = 0;
-        if ($self->get_conf('USE_NEXT_HEADING_FOR_LONE_NODE')) {
-          my $next_heading
-            = Texinfo::Convert::Utils::find_root_command_next_heading_command(
-                     $element, $self->get_info('expanded_formats'),
-                     ($self->get_conf('CONTENTS_OUTPUT_LOCATION') eq 'inline'));
-          if ($next_heading) {
-            $use_next_heading = 1;
-          }
-        }
-        if (!$use_next_heading) {
-          # use node
-          $heading_level = 3;
-        }
+        # use node
+        $heading_level = 3;
       }
     }
-  } elsif ($element->{'extra'}
-           and defined($element->{'extra'}->{'section_level'})) {
+  } elsif (exists($element->{'extra'})
+           and exists($element->{'extra'}->{'section_level'})) {
     $heading_level = $element->{'extra'}->{'section_level'};
   } else {
     # for *heading* @-commands which do not have a level
@@ -376,8 +363,8 @@ sub book_convert_heading_command($$$$$)
   my $heading_id;
   if ($opening_section) {
     my $level;
-    if ($opening_section->{'extra'}
-        and defined($opening_section->{'extra'}->{'section_level'})) {
+    if (exists($opening_section->{'extra'})
+        and exists($opening_section->{'extra'}->{'section_level'})) {
       $level = $opening_section->{'extra'}->{'section_level'};
     } else {
       # if Structuring sectioning_structure was not called on the
@@ -418,8 +405,8 @@ sub book_convert_heading_command($$$$$)
 
   if ($do_heading) {
     if ($self->get_conf('TOC_LINKS')
-        and $Texinfo::Commands::root_commands{$cmdname}
-        and $sectioning_heading_commands{$cmdname}) {
+        and exists($Texinfo::Commands::root_commands{$cmdname})
+        and exists($sectioning_heading_commands{$cmdname})) {
       my $content_href = $self->command_contents_href($element, 'contents');
       if (defined($content_href)) {
         $heading = "<a href=\"$content_href\">$heading</a>";
@@ -463,12 +450,8 @@ foreach my $command (keys(%Texinfo::Commands::sectioning_heading_commands),
                                 \&book_convert_heading_command);
 }
 
-sub book_unit_file_name($$$$)
-{
-  my $converter = shift;
-  my $output_unit = shift;
-  my $filename = shift;
-  my $filepath = shift;
+sub book_unit_file_name($$$$) {
+  my ($converter, $output_unit, $filename, $filepath) = @_;
 
   return (undef, undef) if (!$converter->get_conf('SPLIT'));
 
@@ -484,20 +467,16 @@ sub book_unit_file_name($$$$)
   my $prefix = $converter->get_info('document_name');
   my $new_file_name;
   my $command;
-  if ($output_unit->{'unit_command'}) {
-    if ($output_unit->{'unit_command'}->{'cmdname'} ne 'node') {
-      $command = $output_unit->{'unit_command'};
-    } elsif ($output_unit->{'unit_command'}->{'extra'}
-             and $output_unit->{'unit_command'}->{'extra'}->{'associated_section'}) {
-      $command = $output_unit->{'unit_command'}->{'extra'}->{'associated_section'};
-    }
+  if (exists($output_unit->{'unit_section'})) {
+    $command = $output_unit->{'unit_section'}->{'element'};
   }
-  return undef unless ($command);
+  return (undef, undef) unless (defined($command));
+
   if ($converter->unit_is_top_output_unit($output_unit)) {
     $new_file_name = "${prefix}_top.html";
-  } elsif (defined($command->{'extra'}->{'section_number'})
-           and ($command->{'extra'}->{'section_number'} ne '')) {
-    my $number = $command->{'extra'}->{'section_number'};
+  } elsif (exists($command->{'extra'}->{'section_heading_number'})
+           and ($command->{'extra'}->{'section_heading_number'} ne '')) {
+    my $number = $command->{'extra'}->{'section_heading_number'};
     $number .= '.' unless ($number =~ /\.$/);
     $new_file_name = "${prefix}_$number" . 'html';
   } else {

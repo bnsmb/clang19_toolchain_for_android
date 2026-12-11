@@ -1,6 +1,6 @@
 # TexinfoMarkup.pm: output tree keeping Texinfo code information
 #
-# Copyright 2011-2024 Free Software Foundation, Inc.
+# Copyright 2011-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,7 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
 #
@@ -32,11 +32,18 @@ package Texinfo::Convert::TexinfoMarkup;
 use 5.006;
 use strict;
 
+# have :alpha: match only ASCII
+use if $] >= 5.014, re => '/a';
+
 # To check if there is no erroneous autovivification
 #no autovivification qw(fetch delete exists store strict);
 
 use Texinfo::Commands;
+
+use Texinfo::TreeElement;
+
 use Texinfo::Common;
+
 # for section_level_adjusted_command_name
 use Texinfo::Structuring;
 use Texinfo::Convert::Converter;
@@ -48,7 +55,7 @@ use Carp qw(cluck);
 
 our @ISA = qw(Texinfo::Convert::Converter);
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
 
 # our because it is used in the xml to texi translator and subclasses.
@@ -82,7 +89,7 @@ our %no_arg_commands_formatting = (
            'error'        => 'errorglyph',
            'expansion'     => 'expansion',
            'arrow'        => 'rarr',
-           'click'        => ['click', ['command', 'arrow']],
+           'click'        => 'click',
            'minus'        => 'minus',
            'point'        => 'point',
            'print'        => 'printglyph',
@@ -130,23 +137,15 @@ foreach my $command (keys(%default_xml_no_arg_commands_formatting)) {
 # following is not format specific.  Some infos are taken from generic
 # XML, but XML specific formatting is stripped.
 
-my %accents = (
- '=' => 'macr',
-# following are not entities
- 'H' => 'doubleacute',
- 'u' => 'breve',
- 'v' => 'caron',
-);
-
 # our because it is used in the xml to texi translator
-our %accent_types = (%Texinfo::Convert::Converter::xml_accent_entities, %accents);
+our %accent_types = %Texinfo::Convert::Converter::xml_accent_entities;
 
 # do not treat @dotless as an accent command but
 # together with brace commands.
 delete $accent_types{'dotless'};
 
 # no entity
-my @other_accents = ('dotaccent', 'tieaccent', 'ubaraccent', 'udotaccent');
+my @other_accents = ('tieaccent', 'ubaraccent', 'udotaccent');
 foreach my $accent (@other_accents) {
   $accent_types{$accent} = $accent;
 }
@@ -181,6 +180,7 @@ my %default_args_code_style
 
 # our because it is used in the xml to texi translator
 our %commands_args_elements = (
+  'namedanchor' => ['anchoridentifier', 'anchorname'],
   'email' => ['emailaddress', 'emailname'],
   'uref' => ['urefurl', 'urefdesc', 'urefreplacement'],
   'url' => ['urefurl', 'urefdesc', 'urefreplacement'],
@@ -272,13 +272,11 @@ my %default_context_block_commands = (
 );
 
 # converter_defaults() should be implemented by subclasses.
-sub converter_defaults($$)
-{
+sub converter_defaults($;$) {
   return undef;
 }
 
-sub converter_initialize($)
-{
+sub converter_initialize($) {
   my $self = shift;
 
   $self->{'context_block_commands'} = {%default_context_block_commands};
@@ -289,10 +287,8 @@ sub converter_initialize($)
   }
 }
 
-sub conversion_initialization($;$)
-{
-  my $self = shift;
-  my $document = shift;
+sub conversion_initialization($;$) {
+  my ($self, $document) = @_;
 
   if ($document) {
     $self->set_document($document);
@@ -301,12 +297,8 @@ sub conversion_initialization($;$)
   $self->{'document_context'} = [{'monospace' => [0]}];
 }
 
-sub conversion_output_begin($;$$)
-{
-  my $self = shift;
-  my $output_file = shift;
-  my $output_filename = shift;
-
+sub conversion_output_begin($;$$) {
+  my ($self, $output_file, $output_filename) = @_;
 
   my $result = $self->txi_markup_header();
   $result .= $self->txi_markup_open_element('texinfo')."\n";
@@ -319,35 +311,29 @@ sub conversion_output_begin($;$$)
   return $result;
 }
 
-sub conversion_output_end($)
-{
+sub conversion_output_end($) {
   my $self = shift;
 
-  # FIXME add txi_markup_footer() to format a footer for the file?
   return $self->txi_markup_close_element('texinfo')."\n";
 }
 
 # Main output function for the Texinfo language markup output files.
-sub output($$)
-{
-  my $self = shift;
-  my $document = shift;
+sub output($$) {
+  my ($self, $document) = @_;
 
   return $self->output_tree($document);
 }
 
 # API for markup formatting subclasses
-sub in_monospace($)
-{
+sub in_monospace($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'monospace'}->[-1];
 }
 # end of API
 
-sub _format_command($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub _format_command($$) {
+  my ($self, $command) = @_;
 
   if (ref($no_arg_commands_formatting{$command}) eq '') {
     return $self->txi_markup_atom($command);
@@ -358,10 +344,9 @@ sub _format_command($$)
   }
 }
 
-sub _index_entry($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _index_entry($$) {
+  my ($self, $element) = @_;
+
   if ($element->{'extra'} and $element->{'extra'}->{'index_entry'}) {
     my $indices_information;
     if ($self->{'document'}) {
@@ -398,8 +383,8 @@ sub _index_entry($$)
 }
 
 sub _infoenclose_attribute($$) {
-  my $self = shift;
-  my $element = shift;
+  my ($self, $element) = @_;
+
   my @attribute = ();
   return @attribute if (!$element->{'extra'});
   push @attribute, ['begin', $element->{'extra'}->{'begin'}]
@@ -409,13 +394,10 @@ sub _infoenclose_attribute($$) {
   return @attribute;
 }
 
-sub _accent($$;$$$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $element = shift;
-  my $in_upper_case = shift;
-  my $attributes = shift;
+sub _accent($$$;$$$$) {
+  my ($self, $text, $element, $index_in_stack, $accents_stack,
+      $in_upper_case, $attributes) = @_;
+
   $attributes = [] if (!defined($attributes));
 
   unshift @$attributes, ['type', $accent_types{$element->{'cmdname'}}];
@@ -425,10 +407,8 @@ sub _accent($$;$$$)
   return $result;
 }
 
-sub convert($$)
-{
-  my $self = shift;
-  my $document = shift;
+sub convert($$) {
+  my ($self, $document) = @_;
 
   $self->conversion_initialization($document);
 
@@ -437,17 +417,15 @@ sub convert($$)
   return $self->convert_tree($root);
 }
 
-sub convert_tree($$)
-{
-  my $self = shift;
-  my $root = shift;
+sub convert_tree($$) {
+  my ($self, $root) = @_;
 
   return $self->_convert($root);
 }
 
-sub _leading_spaces_arg($)
-{
+sub _leading_spaces_arg($) {
   my $element = shift;
+
   if ($element->{'info'} and $element->{'info'}->{'spaces_before_argument'}
       and $element->{'info'}->{'spaces_before_argument'}->{'text'} ne '') {
     return ['spaces', $element->{'info'}->{'spaces_before_argument'}->{'text'}];
@@ -457,44 +435,63 @@ sub _leading_spaces_arg($)
 }
 
 # return spaces only, end of line is gathered by calling
-# format_comment_or_return_end_line
-sub _end_line_spaces
-{
-  my $self = shift;
-  my $element = shift;
+# _format_comment_or_end_line
+sub _end_line_spaces($$) {
+  my ($self, $element) = @_;
 
-  my $end_spaces = '';
-  if ($element->{'args'}->[-1]
-      and $element->{'args'}->[-1]->{'info'}
-      and $element->{'args'}->[-1]->{'info'}->{'spaces_after_argument'}) {
+  my $last_arg = $element->{'contents'}->[-1];
+
+  if ($last_arg and $last_arg->{'info'}
+      and $last_arg->{'info'}->{'spaces_after_argument'}) {
     # spaces and form feeds only, protection is needed for form feeds
     my $spaces
-      = $element->{'args'}->[-1]->{'info'}->{'spaces_after_argument'}->{'text'};
+      = $last_arg->{'info'}->{'spaces_after_argument'}->{'text'};
     chomp $spaces;
-    $end_spaces = $self->txi_markup_protect_text($spaces);
+    my $end_spaces = $self->txi_markup_protect_text($spaces);
+    return $end_spaces;
   }
-  return $end_spaces;
+  return '';
 }
 
-# no end of line
-sub _arg_line($)
-{
-  my $self = shift;
-  my $element = shift;
-  if ($element->{'info'} and defined($element->{'info'}->{'arg_line'})) {
-    my $line = $element->{'info'}->{'arg_line'};
-    chomp($line);
-    if ($line ne '') {
-      return ['line', $line];
+sub _format_comment($$) {
+  my ($self, $element) = @_;
+
+  my $command_text = '';
+  if (defined($element->{'info'})
+      and defined($element->{'info'}->{'spaces_before_argument'})) {
+    $command_text .= $element->{'info'}->{'spaces_before_argument'}->{'text'};
+  }
+  if ($element->{'contents'}) {
+    my $line_arg = $element->{'contents'}->[0];
+    if ($line_arg->{'contents'}) {
+      $command_text .= $line_arg->{'contents'}->[0]->{'text'};
+    }
+    if (defined($line_arg->{'info'})
+        and defined($line_arg->{'info'}->{'spaces_after_argument'})) {
+      $command_text
+        .= $line_arg->{'info'}->{'spaces_after_argument'}->{'text'};
     }
   }
-  return ();
+  return $self->txi_markup_comment(" $element->{'cmdname'}" .$command_text);
 }
 
+sub _format_comment_or_end_line($$) {
+  my ($self, $element) = @_;
+
+  my ($comment, $end_line)
+   = $self->comment_or_end_line($element);
+
+  if ($comment) {
+    return _format_comment($self, $comment);
+  } else {
+    return $end_line;
+  }
+}
+
+
 # without the end of line.  The end of line is usually returned by
-# format_comment_or_return_end_line
-sub _trailing_spaces_arg($)
-{
+# _format_comment_or_end_line
+sub _trailing_spaces_arg($) {
   my $element = shift;
 
   if ($element->{'info'} and
@@ -508,8 +505,7 @@ sub _trailing_spaces_arg($)
   return ();
 }
 
-sub _leading_trailing_spaces_arg($)
-{
+sub _leading_trailing_spaces_arg($) {
   my $element = shift;
 
   my @result;
@@ -518,25 +514,21 @@ sub _leading_trailing_spaces_arg($)
   return @result;
 }
 
-sub _texinfo_line($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _texinfo_line($$) {
+  my ($self, $element) = @_;
 
-  if ($element->{'args'}) {
-    my $line = Texinfo::Convert::Texinfo::convert_to_texinfo($element->{'args'}->[-1]);
-    chomp($line);
-    if ($line ne '') {
-      return ['line', $line];
-    }
+  my $line
+   = Texinfo::Convert::Texinfo::convert_to_texinfo(
+                                         $element->{'contents'}->[-1]);
+  chomp($line);
+  if ($line ne '') {
+    return ['line', $line];
   }
   return ();
 }
 
-sub _format_columnfractions($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _format_columnfractions($$) {
+  my ($self, $element) = @_;
 
   my $attribute = [_leading_spaces_arg($element),
                    $self->_texinfo_line($element)];
@@ -552,28 +544,15 @@ sub _format_columnfractions($$)
     }
   }
   $result .= $self->txi_markup_close_element('columnfractions');
-  $result .= $self->format_comment_or_return_end_line($element);
+  $result .= _format_comment_or_end_line($self, $element);
   return $result;
-}
-
-sub _convert_argument_and_end_line($$)
-{
-  my $self = shift;
-  my $element = shift;
-
-  my $converted = $self->convert_tree($element->{'args'}->[-1]);
-  my $end_space = _end_line_spaces($self, $element);
-  my $end_line = $self->format_comment_or_return_end_line($element);
-  return ($converted, $end_space, $end_line);
 }
 
 # used in brace commands
 # NOTE not really needed now that comment_at_end are not generated
 # for brace commands.
-sub _convert_comment_at_end
-{
-  my $self = shift;
-  my $element = shift;
+sub _convert_comment_at_end {
+  my ($self, $element) = @_;
 
   my $comment = $element->{'info'}->{'comment_at_end'}
     if $element->{'info'};
@@ -584,10 +563,8 @@ sub _convert_comment_at_end
   return '';
 }
 
-sub _convert_def_line($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _convert_def_line($$) {
+  my ($self, $element) = @_;
 
   my $result = '';
 
@@ -602,8 +579,8 @@ sub _convert_def_line($$)
   $result .= $self->_index_entry($element);
   push @{$self->{'document_context'}->[-1]->{'monospace'}}, 1;
   my $def_command = $element->{'extra'}->{'def_command'};
-  if ($element->{'args'} and @{$element->{'args'}}
-      and $element->{'args'}->[0]->{'contents'}) {
+  if ($element->{'contents'}
+      and $element->{'contents'}->[0]->{'contents'}) {
     my $main_command;
     my $alias;
     if ($Texinfo::Common::def_aliases{$def_command}) {
@@ -614,7 +591,7 @@ sub _convert_def_line($$)
       $main_command = $def_command;
       $alias = 0;
     }
-    foreach my $arg (@{$element->{'args'}->[0]->{'contents'}}) {
+    foreach my $arg (@{$element->{'contents'}->[0]->{'contents'}}) {
       my $type = $arg->{'type'};
       # should only happen for dubious trees in which the def line
       # was not split in def roles
@@ -676,10 +653,8 @@ foreach my $direction (@node_directions) {
 
 sub _convert($$;$);
 
-sub _convert($$;$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _convert($$;$) {
+  my ($self, $element, $unused) = @_;
 
   if (0) {
   #if (1) { #}
@@ -712,79 +687,84 @@ sub _convert($$;$)
   # for @-commands with contents, to accumulate conversion results
   my $result = '';
   if ($element->{'cmdname'}) {
-    if (defined($no_arg_commands_formatting{$element->{'cmdname'}})) {
-      if ($element->{'cmdname'} eq 'click'
-          and $element->{'extra'}
-          and defined($element->{'extra'}->{'clickstyle'})) {
-        return $self->txi_markup_element('click',
-                        [['command', $element->{'extra'}->{'clickstyle'}]]);
-      }
+    my $cmdname = $element->{'cmdname'};
+    if (defined($no_arg_commands_formatting{$cmdname})) {
       if ($self->{'itemize_command_as_argument'}
-          and $element eq $self->{'itemize_command_as_argument'}
-          and !$element->{'args'}) {
-        my $arguments = [['command', $element->{'cmdname'}]];
-        push @$arguments, ['automatic', 'on']
-          if ($element->{'info'} and $element->{'info'}->{'inserted'});
+          and $element eq $self->{'itemize_command_as_argument'}) {
+        # the element was determined to be an element without braces
+        # when going through @itemize, reuse this information to output
+        # a specific element.
+        my $arguments = [['command', $cmdname]];
         return $self->txi_markup_element('formattingcommand', $arguments);
       }
-      return $self->_format_command($element->{'cmdname'});
-    } elsif ($accent_types{$element->{'cmdname'}}) {
+
+      return $self->_format_command($cmdname);
+    } elsif ($accent_types{$cmdname}) {
       if ($self->get_conf('OUTPUT_CHARACTERS')) {
         return $self->convert_accents($element, \&_accent, 1);
       } else {
         my $attributes = [];
         my $arg;
-        if (!$element->{'args'}) {
+        if (!exists($element->{'contents'})) {
           $arg = '';
         } else {
-          $arg = $self->_convert($element->{'args'}->[0]);
-          if ($element->{'info'}
-              and $element->{'info'}->{'spaces_after_cmd_before_arg'}) {
+          $arg = $self->_convert($element->{'contents'}->[0]);
+          if (exists($element->{'info'})
+              and exists($element->{'info'}->{'spaces_after_cmd_before_arg'})) {
             push @$attributes, ['spacesaftercmd',
                $element->{'info'}->{'spaces_after_cmd_before_arg'}->{'text'}];
           }
-          if ($element->{'args'}->[0]->{'type'} ne 'brace_container'
-              and $element->{'args'}->[0]->{'type'} ne 'brace_arg') {
+          if ($element->{'contents'}->[0]->{'type'} ne 'brace_container'
+              and $element->{'contents'}->[0]->{'type'} ne 'brace_arg') {
             push @$attributes, ['bracketed', 'off'];
           }
         }
-        return $self->_accent($arg, $element, undef, $attributes);
+        return $self->_accent($arg, $element, undef, undef, undef,
+                              $attributes);
       }
-    } elsif ($element->{'cmdname'} eq 'item'
-             or $element->{'cmdname'} eq 'itemx'
-             or $element->{'cmdname'} eq 'headitem'
-             or $element->{'cmdname'} eq 'tab') {
-      if ($element->{'cmdname'} eq 'item'
+    } elsif ($cmdname eq 'item'
+             or $cmdname eq 'itemx'
+             or $cmdname eq 'headitem'
+             or $cmdname eq 'tab') {
+      if ($cmdname eq 'item'
           and $element->{'parent'}->{'cmdname'}
           and ($element->{'parent'}->{'cmdname'} eq 'itemize'
                or $element->{'parent'}->{'cmdname'} eq 'enumerate')) {
         $result .= $self->txi_markup_open_element('listitem',
                                 [_leading_spaces_arg($element)]);
-        if ($element->{'parent'}->{'cmdname'} eq 'itemize'
-            and $element->{'parent'}->{'args'}
-            and @{$element->{'parent'}->{'args'}}) {
+        if ($element->{'parent'}->{'cmdname'} eq 'itemize') {
+          my $prepended_element
+           = Texinfo::Common::item_itemize_prepended($element);
           $result .= $self->txi_markup_open_element('prepend')
-            .$self->_convert($element->{'parent'}->{'args'}->[0])
+            .$self->_convert($prepended_element)
             .$self->txi_markup_close_element('prepend');
         }
         unshift @close_format_elements, 'listitem';
-      } elsif (($element->{'cmdname'} eq 'item'
-                or $element->{'cmdname'} eq 'itemx')
-               and $element->{'parent'}->{'type'}
-               and $element->{'parent'}->{'type'} eq 'table_term') {
+      } elsif (($cmdname eq 'item'
+                or $cmdname eq 'itemx')
+               and $element->{'contents'}
+               and $element->{'contents'}->[0]->{'type'}
+               and $element->{'contents'}->[0]->{'type'} eq 'line_arg') {
         my $table_command = $element->{'parent'}->{'parent'}->{'parent'};
         my $format_item_command;
         my $attribute = [];
-        if ($table_command->{'extra'}
-            and $table_command->{'extra'}->{'command_as_argument'}) {
-          $format_item_command
-            = $table_command->{'extra'}->{'command_as_argument'}->{'cmdname'};
-          $attribute
-           = [$self->_infoenclose_attribute(
-                $table_command->{'extra'}->{'command_as_argument'})];
+        if ($table_command->{'cmdname'}
+            and $Texinfo::Commands::block_commands{$table_command->{'cmdname'}}
+                                                              eq 'item_line') {
+          # arguments_line type element
+          my $arguments_line = $table_command->{'contents'}->[0];
+          my $block_line_arg = $arguments_line->{'contents'}->[0];
+
+          my $prepended_element
+            = Texinfo::Common::block_item_line_command($block_line_arg);
+
+          if ($prepended_element) {
+            $format_item_command = $prepended_element->{'cmdname'};
+            $attribute = [$self->_infoenclose_attribute($prepended_element)];
+          }
         }
         my $line_item_result
-          = $self->txi_markup_open_element($element->{'cmdname'},
+          = $self->txi_markup_open_element($cmdname,
                                             [_leading_spaces_arg($element)]);
         if ($format_item_command) {
           $line_item_result .= $self->txi_markup_open_element('itemformat',
@@ -810,8 +790,8 @@ sub _convert($$;$)
           $in_monospace_not_normal
             if (defined($in_monospace_not_normal));
 
-        my ($arg, $end_space, $end_line)
-             = $self->_convert_argument_and_end_line($element);
+        my $arg = $self->convert_tree($element->{'contents'}->[0]);
+        my $end_space = _end_line_spaces($self, $element);
 
         pop @{$self->{'document_context'}->[-1]->{'monospace'}}
           if (defined($in_monospace_not_normal));
@@ -820,16 +800,17 @@ sub _convert($$;$)
         if ($format_item_command) {
           $line_item_result .= $self->txi_markup_close_element('itemformat');
         }
+        my $end_line = _format_comment_or_end_line($self, $element);
         $line_item_result
-           .= $self->txi_markup_close_element($element->{'cmdname'}).$end_line;
+           .= $self->txi_markup_close_element($cmdname).$end_line;
         return $line_item_result;
-      } elsif (($element->{'cmdname'} eq 'item'
-                or $element->{'cmdname'} eq 'headitem'
-                or $element->{'cmdname'} eq 'tab')
+      } elsif (($cmdname eq 'item'
+                or $cmdname eq 'headitem'
+                or $cmdname eq 'tab')
                and $element->{'parent'}->{'type'}
                and $element->{'parent'}->{'type'} eq 'row') {
         $result .= $self->txi_markup_open_element('entry',
-                                          [['command', $element->{'cmdname'}],
+                                          [['command', $cmdname],
                                                 _leading_spaces_arg($element)]);
         unshift @close_format_elements, 'entry';
       } # otherwise we have an incorrect construct, for instance
@@ -846,11 +827,11 @@ sub _convert($$;$)
                                               $indices_information);
       my $format_element;
       my $attribute = [];
-      if (exists $line_commands{$element->{'cmdname'}}) {
-        $format_element = $element->{'cmdname'};
+      if (exists $line_commands{$cmdname}) {
+        $format_element = $cmdname;
       } else {
         $format_element = 'indexcommand';
-        $attribute = [['command', $element->{'cmdname'}]];
+        $attribute = [['command', $cmdname]];
       }
       push @$attribute, ['index',
                          $index_entry->{'index_name'}];
@@ -858,14 +839,13 @@ sub _convert($$;$)
 
       # this is important to get the spaces before a @subentry
       my $end_line_spaces = _end_line_spaces($self, $element);
-      my $end_line = $self->format_comment_or_return_end_line($element);
+      my $end_line = _format_comment_or_end_line($self, $element);
 
       return $self->txi_markup_open_element($format_element, $attribute)
           .$self->_index_entry($element)
           .$self->txi_markup_close_element($format_element).$end_line_spaces
           .${end_line};
-    } elsif (exists($line_commands{$element->{'cmdname'}})) {
-      my $cmdname = $element->{'cmdname'};
+    } elsif (exists($line_commands{$cmdname})) {
       my $type = $line_commands{$cmdname};
       if ($type eq 'text') {
         return '' if ($cmdname eq 'end');
@@ -877,8 +857,9 @@ sub _convert($$;$)
                   $element->{'extra'}->{'text_arg'}];
           }
         }
-        my ($arg, $end_space, $end_line)
-              = $self->_convert_argument_and_end_line($element);
+        my $arg = $self->convert_tree($element->{'contents'}->[0]);
+        my $end_space = _end_line_spaces($self, $element);
+        my $end_line = _format_comment_or_end_line($self, $element);
         push @$attribute, _leading_spaces_arg($element);
         return $self->txi_markup_open_element($cmdname, $attribute)
                 .$arg.$end_space
@@ -886,52 +867,65 @@ sub _convert($$;$)
       } elsif ($type eq 'line') {
         if ($cmdname eq 'node') {
           my $nodename;
+          my $node_relations;
           if ($element->{'extra'} and $element->{'extra'}->{'is_target'}) {
             $nodename = $element->{'extra'}->{'normalized'};
+            my $nodes_list = $self->{'document'}->nodes_list();
+            $node_relations
+              = $nodes_list->[$element->{'extra'}->{'node_number'} -1];
           } else {
             $nodename = '';
           }
           $result .= $self->txi_markup_open_element('node',
-                          [['name', $nodename], _leading_spaces_arg($element)]);
+                    [['identifier', $nodename], _leading_spaces_arg($element)]);
           push @{$self->{'document_context'}->[-1]->{'monospace'}}, 1;
+          # arguments_line type element
+          my $arguments_line = $element->{'contents'}->[0];
+          my $line_arg = $arguments_line->{'contents'}->[0];
           $result .= $self->txi_markup_open_element('nodename',
-                               [_trailing_spaces_arg($element->{'args'}->[0])]);
+                               [_trailing_spaces_arg($line_arg)]);
           $result .= $self->_convert({'contents'
-                                  => $element->{'args'}->[0]->{'contents'}})
+                                  => $line_arg->{'contents'}})
             if ($nodename ne '');
           $result .= $self->txi_markup_close_element('nodename');
           # first arg is the node name, directions start at 1.
           my $direction_index = 1;
           my $pending_empty_directions = '';
-          foreach my $direction(@node_directions) {
+          foreach my $direction (@node_directions) {
             my $format_element = 'node'.lc($direction);
-            if ($element->{'extra'} and $element->{'extra'}->{'node_directions'}
-                and $element->{'extra'}->{'node_directions'}->{lc($direction)}) {
+            if ($node_relations and $node_relations->{'node_directions'}
+                and $node_relations->{'node_directions'}->{lc($direction)}) {
               my $node_direction
-                  = $element->{'extra'}->{'node_directions'}->{lc($direction)};
+                  = $node_relations->{'node_directions'}->{lc($direction)};
               my $node_name = '';
               my $attributes = [];
-              if ($element->{'args'} and $element->{'args'}->[$direction_index]) {
+              if ($arguments_line->{'contents'}->[$direction_index]) {
                 push @$attributes, _leading_trailing_spaces_arg(
-                                 $element->{'args'}->[$direction_index]);
+                          $arguments_line->{'contents'}->[$direction_index]);
               }
-              if (!$element->{'args'}
-                  or scalar(@{$element->{'args'}}) < $direction_index +1
-                  or !defined($element->{'args'}->[$direction_index]->{'extra'})
-                  or !(defined($element->{'args'}->[$direction_index]
+              if (scalar(@{$arguments_line->{'contents'}}) < $direction_index +1
+                  or !defined($arguments_line->{'contents'}->[$direction_index]->{'extra'})
+                  or !(defined($arguments_line->{'contents'}->[$direction_index]
                                                     ->{'extra'}->{'manual_node'}
-                       or defined($element->{'args'}->[$direction_index]
+                       or defined($arguments_line->{'contents'}->[$direction_index]
                                                      ->{'extra'}->{'normalized'})))) {
                 push @$attributes, ['automatic', 'on'];
 
+                # TODO since we call get_label_element, we only use internal
+                # nodes for directions, external nodes could be used too.
                 if (defined($node_direction->{'extra'}->{'normalized'})) {
-                  $node_name .= Texinfo::Common::normalize_top_node_name(
-                    $self->_convert({'contents'
-                             => $node_direction->{'args'}->[0]->{'contents'}}));
+                  my $label_element
+                    = Texinfo::Common::get_label_element($node_direction);
+                  if (defined($label_element)) {
+                    $node_name .= Texinfo::Common::normalize_top_node_name(
+                      $self->_convert({'contents'
+                               => $label_element->{'contents'}}));
+                  }
                 }
               } else {
                 $node_name
-                  = $self->_convert($element->{'args'}->[$direction_index]);
+                  = $self->_convert(
+                          $arguments_line->{'contents'}->[$direction_index]);
               }
               $result .= "$pending_empty_directions".
                 $self->txi_markup_open_element($format_element, $attributes)
@@ -939,11 +933,11 @@ sub _convert($$;$)
                 $self->txi_markup_close_element($format_element);
               $pending_empty_directions = '';
             } else {
-              if ($element->{'args'}->[$direction_index]) {
+              if ($arguments_line->{'contents'}->[$direction_index]) {
                 $pending_empty_directions .=
                   $self->txi_markup_open_element($format_element,
                     [_leading_trailing_spaces_arg(
-                                 $element->{'args'}->[$direction_index])])
+                          $arguments_line->{'contents'}->[$direction_index])])
                             .$self->txi_markup_close_element($format_element);
               }
             }
@@ -952,7 +946,7 @@ sub _convert($$;$)
           if (! $self->get_conf('TXI_MARKUP_NO_SECTION_EXTENT')) {
             $result .= $self->txi_markup_close_element('node');
           }
-          $result .= $self->format_comment_or_return_end_line($element);
+          $result .= _format_comment_or_end_line($self, $arguments_line);
           pop @{$self->{'document_context'}->[-1]->{'monospace'}};
         } elsif ($Texinfo::Commands::root_commands{$cmdname}) {
           my $attribute = [_leading_spaces_arg($element)];
@@ -971,93 +965,75 @@ sub _convert($$;$)
             $closed_section_element = '';
           }
 
-          if ($element->{'args'} and $element->{'args'}->[0]) {
-            my ($arg, $end_space, $end_line)
-               = $self->_convert_argument_and_end_line($element);
-            $result .= $self->txi_markup_open_element('sectiontitle')
-                      .$arg.$end_space
-                      .$self->txi_markup_close_element('sectiontitle')
-                      .$closed_section_element.$end_line;
-          } else {
-            $result .= $closed_section_element;
-          }
+          # arguments_line type
+          my $arguments_line = $element->{'contents'}->[0];
+          my $arg = $self->convert_tree($arguments_line->{'contents'}->[0]);
+          my $end_space = _end_line_spaces($self, $arguments_line);
+          my $end_line
+            = _format_comment_or_end_line($self, $arguments_line);
+
+          $result .= $self->txi_markup_open_element('sectiontitle')
+                    .$arg.$end_space
+                    .$self->txi_markup_close_element('sectiontitle')
+                    .$closed_section_element.$end_line;
         } elsif ($Texinfo::Commands::def_commands{$cmdname}) {
           $result .= _convert_def_line($self, $element);
+          return $result;
         } else {
           my $attribute = [_leading_spaces_arg($element)];
           if ($cmdname eq 'listoffloats') {
             unshift @$attribute, ['type',
                                   $element->{'extra'}->{'float_type'}];
           }
-          my ($arg, $end_space, $end_line)
-                = $self->_convert_argument_and_end_line($element);
+          my $arg = $self->convert_tree($element->{'contents'}->[0]);
+          my $end_space = _end_line_spaces($self, $element);
+          my $end_line = _format_comment_or_end_line($self, $element);
           return $self->txi_markup_open_element($cmdname, $attribute)
                .$arg.$end_space
                .$self->txi_markup_close_element($cmdname).$end_line;
         }
       } elsif ($type eq 'lineraw') {
         if ($cmdname eq 'c' or $cmdname eq 'comment') {
-          return $self->txi_markup_comment(
-                         " $cmdname".$element->{'args'}->[0]->{'text'})
-        } elsif ($cmdname eq 'clear' or $cmdname eq 'set') {
-          my $attribute = [];
-          if ($element->{'args'} and $element->{'args'}->[0]
-              and defined($element->{'args'}->[0]->{'text'})) {
-            push @$attribute, ['name', $element->{'args'}->[0]->{'text'}];
+          return _format_comment($self, $element);
+        } elsif ($cmdname eq 'clear' or $cmdname eq 'set'
+                 or $cmdname eq 'clickstyle' or $cmdname eq 'unmacro') {
+          my $attribute = [_leading_spaces_arg($element)];
+          my $misc_args;
+          if (defined($element->{'extra'})
+              and defined($element->{'extra'}->{'misc_args'})) {
+            $misc_args = $element->{'extra'}->{'misc_args'};
           }
-          my $value = '';
-          if ($cmdname eq 'set' and $element->{'args'}
-              and $element->{'args'}->[1]
-              and defined($element->{'args'}->[1]->{'text'})) {
-            $value
-              = $self->txi_markup_protect_text($element->{'args'}->[1]->{'text'});
+          if (defined($misc_args) and scalar(@$misc_args)) {
+            if ($cmdname eq 'clear' or $cmdname eq 'set'
+                or $cmdname eq 'unmacro') {
+              unshift @$attribute, ['name', $misc_args->[0]];
+            } elsif ($cmdname eq 'clickstyle') {
+              my $click_command = $misc_args->[0];
+              $click_command =~ s/^\@//;
+              unshift @$attribute, ['command', $click_command];
+            } elsif ($cmdname eq 'unmacro') {
+            }
           }
-          push @$attribute, $self->_arg_line($element);
+          my $arg = $self->convert_tree($element->{'contents'}->[0]);
+          my $end_space = _end_line_spaces($self, $element);
+          my $end_line = _format_comment_or_end_line($self, $element);
           return $self->txi_markup_open_element($cmdname, $attribute)
-                      .$value.$self->txi_markup_close_element($cmdname)."\n";
-        } elsif ($cmdname eq 'clickstyle') {
-          my $attribute = [$self->_arg_line($element)];
-          my $value = '';
-          if ($element->{'args'} and $element->{'args'}->[0]
-              and defined($element->{'args'}->[0]->{'text'})) {
-            my $click_command = $element->{'args'}->[0]->{'text'};
-            $click_command =~ s/^\@//;
-            unshift @$attribute, ['command', $click_command];
-            $value
-              = $self->txi_markup_protect_text($element->{'args'}->[0]->{'text'});
-          };
-          return $self->txi_markup_open_element($cmdname, $attribute)
-                         .$value.$self->txi_markup_close_element($cmdname)."\n";
-        } elsif ($cmdname eq 'unmacro') {
-          my $attribute = [$self->_arg_line($element)];
-          if ($element->{'args'} and $element->{'args'}->[0]
-              and defined($element->{'args'}->[0]->{'text'})) {
-            unshift @$attribute, ['name', $element->{'args'}->[0]->{'text'}];
-          }
-          return $self->txi_markup_open_element($cmdname, $attribute)
-                    .$self->txi_markup_close_element($cmdname)."\n";
-        } elsif ($Texinfo::Commands::commands_args_number{$cmdname}) {
-          my $value = '';
-          if ($element->{'args'} and $element->{'args'}->[0]
-              and defined($element->{'args'}->[0]->{'text'})) {
-            $value
-             = $self->txi_markup_protect_text($element->{'args'}->[0]->{'text'});
-          }
-          chomp ($value);
-          return $self->txi_markup_open_element($cmdname).$value
-                    .$self->txi_markup_close_element($cmdname)."\n";
+               .$arg.$end_space
+               .$self->txi_markup_close_element($cmdname).$end_line;
         } else {
-          my $attribute = [];
-          if ($element->{'args'} and $element->{'args'}->[0]
-              and defined($element->{'args'}->[0]->{'text'})) {
-            my $line = $element->{'args'}->[0]->{'text'};
-            chomp($line);
-            $attribute = [['line', $line]]
-               if ($line ne '');
+          my $attribute = [_leading_spaces_arg($element)];
+          my $arg;
+          if ($element->{'contents'}->[0]->{'contents'}) {
+            $arg = $self->txi_markup_protect_text(
+              $element->{'contents'}->[0]->{'contents'}->[0]->{'text'})
+          } else {
+            $arg = '';
           }
-          my $result = $self->txi_markup_open_element($cmdname, $attribute)
-                   .$self->txi_markup_close_element($cmdname)."\n";
-          return $result;
+          my $end_space = _end_line_spaces($self, $element);
+          my $end_line = _format_comment_or_end_line($self, $element);
+          return $self->txi_markup_open_element($cmdname, $attribute)
+               .$arg.$end_space
+               .$self->txi_markup_close_element($cmdname).$end_line;
         }
       } else {
         print STDERR "BUG: unknown line_command style $type\n"
@@ -1083,17 +1059,16 @@ sub _convert($$;$)
             $arg_index++;
           }
         }
-        my $end_line = $self->format_comment_or_return_end_line($element);
+        my $end_line = _format_comment_or_end_line($self, $element);
         # not sure if it may happen
         $end_line = "\n" if ($end_line eq '');
         push @$attribute, $self->_texinfo_line($element);
         return $self->txi_markup_open_element($cmdname, $attribute)
                     .$self->txi_markup_close_element($cmdname).$end_line;
       }
-    } elsif (exists($nobrace_commands{$element->{'cmdname'}})) {
+    } elsif (exists($nobrace_commands{$cmdname})) {
       # other or skipspace, symbol commands should be selected above
       # as being in no_arg_commands_formatting
-      my $cmdname = $element->{'cmdname'};
       my $spaces = '';
       $spaces = $element->{'extra'}->{'spaces_after_command'}
         if ($element->{'extra'} and $element->{'extra'}->{'spaces_after_command'}
@@ -1103,48 +1078,48 @@ sub _convert($$;$)
     } elsif ($element->{'type'}
              and $element->{'type'} eq 'definfoenclose_command') {
       my $in_monospace_not_normal;
-      if (defined($default_args_code_style{$element->{'cmdname'}})
-          and $default_args_code_style{$element->{'cmdname'}}->[0]) {
+      if (defined($default_args_code_style{$cmdname})
+          and $default_args_code_style{$cmdname}->[0]) {
         $in_monospace_not_normal = 1;
-      } elsif ($brace_commands{$element->{'cmdname'}}
-               and $brace_commands{$element->{'cmdname'}} eq 'style_no_code') {
+      } elsif ($brace_commands{$cmdname}
+               and $brace_commands{$cmdname} eq 'style_no_code') {
         $in_monospace_not_normal = 0;
       }
       push @{$self->{'document_context'}->[-1]->{'monospace'}},
         $in_monospace_not_normal
           if (defined($in_monospace_not_normal));
-      my $arg = $self->_convert($element->{'args'}->[0]);
+      my $arg = $self->_convert($element->{'contents'}->[0]);
       pop @{$self->{'document_context'}->[-1]->{'monospace'}}
         if (defined($in_monospace_not_normal));
       my $command_result = $self->txi_markup_open_element('infoenclose',
-                                          [['command', $element->{'cmdname'}],
+                                          [['command', $cmdname],
                                        $self->_infoenclose_attribute($element)])
-                 .$arg.$self->_convert_comment_at_end($element->{'args'}->[0]).
+             .$arg.$self->_convert_comment_at_end($element->{'contents'}->[0]).
                  $self->txi_markup_close_element('infoenclose');
       return $command_result;
-    } elsif ($element->{'args'}
-             and exists($brace_commands{$element->{'cmdname'}})) {
+    } elsif ($element->{'contents'}
+             and exists($brace_commands{$cmdname})) {
 
-      if ($Texinfo::Commands::inline_format_commands{$element->{'cmdname'}}
+      if ($Texinfo::Commands::inline_format_commands{$cmdname}
           and $element->{'extra'} and $element->{'extra'}->{'format'}
           and $self->{'expanded_formats'}->{$element->{'extra'}->{'format'}}) {
-        if ($element->{'cmdname'} eq 'inlineraw') {
+        if ($cmdname eq 'inlineraw') {
           push @{$self->{'document_context'}}, {'monospace' => [0]};
           $self->{'document_context'}->[-1]->{'raw'} = 1;
         }
         my $command_result = '';
-        if (scalar(@{$element->{'args'}}) >= 2
-              and defined($element->{'args'}->[1])
-              and $element->{'args'}->[1]->{'contents'}
-              and scalar(@{$element->{'args'}->[1]->{'contents'}})) {
+        if (scalar(@{$element->{'contents'}}) >= 2
+              and defined($element->{'contents'}->[1])
+              and $element->{'contents'}->[1]->{'contents'}
+              and scalar(@{$element->{'contents'}->[1]->{'contents'}})) {
           $command_result = $self->_convert({'contents'
-                                         => [$element->{'args'}->[1]]});
+                                         => [$element->{'contents'}->[1]]});
         }
-        if ($element->{'cmdname'} eq 'inlineraw') {
+        if ($cmdname eq 'inlineraw') {
           pop @{$self->{'document_context'}};
         }
         return $command_result;
-      } elsif ($element->{'cmdname'} eq 'value') {
+      } elsif ($cmdname eq 'value') {
         # value in tree corresponds to an unknown flag, ignored here
         return '';
       }
@@ -1153,16 +1128,17 @@ sub _convert($$;$)
       # this is used for commands without args, or associated to the
       # first argument
       my $attribute = [];
-      if ($element->{'cmdname'} eq 'verb') {
+      if ($cmdname eq 'verb') {
         push @$attribute, ['delimiter', $element->{'info'}->{'delimiter'}];
-      } elsif ($element->{'cmdname'} eq 'anchor') {
+      } elsif ($cmdname eq 'anchor'
+               or $cmdname eq 'namedanchor') {
         my $anchor_name;
         if ($element->{'extra'} and $element->{'extra'}->{'is_target'}) {
           $anchor_name = $element->{'extra'}->{'normalized'};
         } else {
           $anchor_name = '';
         }
-        push @$attribute, ['name', $anchor_name];
+        push @$attribute, ['identifier', $anchor_name];
       }
 
       my $space_after_command_attribute;
@@ -1174,15 +1150,15 @@ sub _convert($$;$)
 
       my @format_elements;
       my $main_cmdname;
-      if ($commands_args_elements{$element->{'cmdname'}}) {
+      if ($commands_args_elements{$cmdname}) {
         # command with arguments, format the arguments using their specific
         # elements
-        @format_elements = @{$commands_args_elements{$element->{'cmdname'}}};
-        $main_cmdname = $element->{'cmdname'};
+        @format_elements = @{$commands_args_elements{$cmdname}};
+        $main_cmdname = $cmdname;
       } else {
         # command with only one argument, the command itself is used as
         # element for the first argument
-        @format_elements = ($element->{'cmdname'});
+        @format_elements = ($cmdname);
         # leading spaces are directly associated to the @-command for @-command
         # in context brace_commands
         push @$attribute, _leading_spaces_arg($element);
@@ -1190,39 +1166,39 @@ sub _convert($$;$)
            if (defined($space_after_command_attribute));
       }
 
-      if ($Texinfo::Commands::brace_commands{$element->{'cmdname'}} eq 'context') {
+      if ($Texinfo::Commands::brace_commands{$cmdname} eq 'context') {
         push @{$self->{'document_context'}}, {'monospace' => [0]};
       }
       my $last_empty_element;
       my $args_or_one_arg_cmd = '';
       my $arg_index = 0;
       foreach my $format_element (@format_elements) {
-        if (defined($element->{'args'}->[$arg_index])) {
+        if (defined($element->{'contents'}->[$arg_index])) {
           # Leading spaces are gathered here except for context brace_commands
           # (gathered just above).
           push @$attribute,
-            _leading_spaces_arg($element->{'args'}->[$arg_index]);
+            _leading_spaces_arg($element->{'contents'}->[$arg_index]);
           my $in_monospace_not_normal;
-          if (defined($default_args_code_style{$element->{'cmdname'}})
-              and $default_args_code_style{$element->{'cmdname'}}->[$arg_index]) {
+          if (defined($default_args_code_style{$cmdname})
+              and $default_args_code_style{$cmdname}->[$arg_index]) {
             $in_monospace_not_normal = 1;
-          } elsif ($brace_commands{$element->{'cmdname'}}
-                   and $brace_commands{$element->{'cmdname'}} eq 'style_no_code') {
+          } elsif ($brace_commands{$cmdname}
+                   and $brace_commands{$cmdname} eq 'style_no_code') {
             $in_monospace_not_normal = 0;
           }
           push @{$self->{'document_context'}->[-1]->{'monospace'}},
             $in_monospace_not_normal
               if (defined($in_monospace_not_normal));
-          my $arg = $self->_convert($element->{'args'}->[$arg_index]);
+          my $arg = $self->_convert($element->{'contents'}->[$arg_index]);
           my $comment_at_end
-            = $self->_convert_comment_at_end($element->{'args'}->[$arg_index]);
+            = $self->_convert_comment_at_end($element->{'contents'}->[$arg_index]);
           pop @{$self->{'document_context'}->[-1]->{'monospace'}}
             if (defined($in_monospace_not_normal));
 
-          if ($element->{'args'}->[$arg_index]->{'info'}
-              and $element->{'args'}->[$arg_index]
+          if ($element->{'contents'}->[$arg_index]->{'info'}
+              and $element->{'contents'}->[$arg_index]
                                       ->{'info'}->{'spaces_after_argument'}) {
-            $arg .= $element->{'args'}->[$arg_index]
+            $arg .= $element->{'contents'}->[$arg_index]
                    ->{'info'}->{'spaces_after_argument'}->{'text'};
           }
 
@@ -1252,7 +1228,7 @@ sub _convert($$;$)
       if ($last_empty_element) {
         $args_or_one_arg_cmd .= $last_empty_element;
       }
-      if ($Texinfo::Commands::brace_commands{$element->{'cmdname'}} eq 'context') {
+      if ($Texinfo::Commands::brace_commands{$cmdname} eq 'context') {
         pop @{$self->{'document_context'}};
       }
       if (not defined($main_cmdname)) {
@@ -1263,14 +1239,14 @@ sub _convert($$;$)
       $attribute = [];
       push @$attribute, $space_after_command_attribute
            if (defined($space_after_command_attribute));
-      if ($element->{'cmdname'} eq 'image') {
+      if ($cmdname eq 'image') {
         if (Texinfo::Common::element_is_inline($element)) {
           push @$attribute, ['where', 'inline'];
         }
-      } elsif ($Texinfo::Commands::ref_commands{$element->{'cmdname'}}) {
-        if ($element->{'args'}) {
+      } elsif ($Texinfo::Commands::ref_commands{$cmdname}) {
+        if ($element->{'contents'}) {
           my $normalized;
-          my $node_arg = $element->{'args'}->[0];
+          my $node_arg = $element->{'contents'}->[0];
           if ($node_arg and $node_arg->{'extra'}
               and $node_arg->{'extra'}->{'node_content'}) {
             my $normalized;
@@ -1278,8 +1254,9 @@ sub _convert($$;$)
               $normalized = $node_arg->{'extra'}->{'normalized'};
             } else {
               $normalized
-               = Texinfo::Convert::NodeNameNormalization::convert_to_identifier(
-                 $node_arg->{'extra'}->{'node_content'});
+        = Texinfo::Convert::NodeNameNormalization::convert_to_node_identifier(
+                  Texinfo::TreeElement::new(
+                   $node_arg->{'extra'}->{'node_content'}));
             }
             if ($normalized) {
               push @$attribute, ['label', $normalized];
@@ -1287,20 +1264,19 @@ sub _convert($$;$)
           }
           my $manual;
           my $manual_arg_index = 3;
-          if ($element->{'cmdname'} eq 'link'
-                or $element->{'cmdname'} eq 'inforef') {
+          if ($cmdname eq 'link' or $cmdname eq 'inforef') {
             $manual_arg_index = 2;
           }
-          if (defined($element->{'args'}->[$manual_arg_index])
-              and $element->{'args'}->[$manual_arg_index]->{'contents'}
-              and @{$element->{'args'}->[$manual_arg_index]->{'contents'}}) {
+          if (defined($element->{'contents'}->[$manual_arg_index])
+              and $element->{'contents'}->[$manual_arg_index]->{'contents'}
+              and @{$element->{'contents'}->[$manual_arg_index]->{'contents'}}) {
 
             Texinfo::Convert::Text::set_options_code(
                                  $self->{'convert_text_options'});
             Texinfo::Convert::Text::set_options_encoding_if_not_ascii($self,
                                   $self->{'convert_text_options'});
             $manual = Texinfo::Convert::Text::convert_to_text(
-                                    $element->{'args'}->[$manual_arg_index],
+                               $element->{'contents'}->[$manual_arg_index],
                                    $self->{'convert_text_options'});
             Texinfo::Convert::Text::reset_options_encoding(
                                  $self->{'convert_text_options'});
@@ -1340,31 +1316,57 @@ sub _convert($$;$)
       return $self->txi_markup_open_element($main_cmdname, $attribute)
                  .$args_or_one_arg_cmd
                  .$self->txi_markup_close_element($main_cmdname);
-    } elsif (exists($Texinfo::Commands::block_commands{$element->{'cmdname'}})) {
-      if ($self->{'context_block_commands'}->{$element->{'cmdname'}}) {
+    } elsif (exists($Texinfo::Commands::block_commands{$cmdname})) {
+      if ($self->{'context_block_commands'}->{$cmdname}) {
         push @{$self->{'document_context'}}, {'monospace' => [0]};
       }
       my $prepended_elements = '';
       my $attribute = [];
-      if ($element->{'extra'} and $element->{'extra'}->{'command_as_argument'}) {
-        my $command_as_arg = $element->{'extra'}->{'command_as_argument'};
-        if ($element->{'cmdname'} eq 'itemize') {
-          $self->{'itemize_command_as_argument'} = $command_as_arg;
+      if ($cmdname eq 'itemize'
+          or $Texinfo::Commands::block_commands{$cmdname}
+                                                        eq 'item_line') {
+        # arguments_line type element
+        my $arguments_line = $element->{'contents'}->[0];
+        my $block_line_arg = $arguments_line->{'contents'}->[0];
+
+        my $command_argument;
+        if ($cmdname eq 'itemize') {
+          $command_argument
+            = Texinfo::Common::block_line_argument_command($block_line_arg);
+        } else {
+          $command_argument
+            = Texinfo::Common::item_line_block_line_argument_command(
+                                                         $block_line_arg);
         }
-        push @$attribute,
-         (['commandarg', $command_as_arg->{'cmdname'}],
-             $self->_infoenclose_attribute($command_as_arg));
-        if ($command_as_arg->{'info'}
-            and $command_as_arg->{'info'}->{'inserted'}) {
-          push @$attribute, ['automaticcommandarg', 'on'];
+
+        if ($command_argument) {
+          if ($element->{'cmdname'} eq 'itemize'
+              and !$command_argument->{'contents'}) {
+            # this is used to determine that a command appears on the @itemize
+            # line without braces, for the command line arguments
+            # conversion just below.
+            # It could have been possible to use the tree in the command as
+            # argument formatting, but this is simpler, and $command_argument
+            # was already obtained by going through the tree.
+            $self->{'itemize_command_as_argument'} = $command_argument;
+          }
+          push @$attribute,
+           (['commandarg', $command_argument->{'cmdname'}],
+             $self->_infoenclose_attribute($command_argument));
         }
-      } elsif ($element->{'extra'}
-               and $element->{'extra'}->{'enumerate_specification'}) {
-        push @$attribute, ['first',
-                           $element->{'extra'}->{'enumerate_specification'}];
-      } elsif ($element->{'cmdname'} eq 'float' and $element->{'extra'}) {
+      } elsif ($cmdname eq 'enumerate') {
+        my $arguments_line = $element->{'contents'}->[0];
+        my $block_line_arg = $arguments_line->{'contents'}->[0];
+        my $specification = '1';
+        if (exists($block_line_arg->{'contents'})
+            and exists($block_line_arg->{'contents'}->[0]->{'text'})) {
+          my $spec_text = $block_line_arg->{'contents'}->[0]->{'text'};
+          $specification = $spec_text if ($spec_text =~ /^(\d+|[[:alpha:]])$/);
+        }
+        push @$attribute, ['first', $specification];
+      } elsif ($cmdname eq 'float' and $element->{'extra'}) {
         if ($element->{'extra'}->{'is_target'}) {
-          push @$attribute, ['name', $element->{'extra'}->{'normalized'}];
+          push @$attribute, ['identifier', $element->{'extra'}->{'normalized'}];
         }
         push @$attribute, ['type',
                            $element->{'extra'}->{'float_type'}];
@@ -1373,28 +1375,33 @@ sub _convert($$;$)
           push @$attribute, ['number',
                              $element->{'extra'}->{'float_number'}];
         }
-      } elsif ($element->{'cmdname'} eq 'verbatim') {
+      } elsif ($cmdname eq 'verbatim') {
         push @$attribute, ['space', 'preserve'];
-      } elsif ($element->{'cmdname'} eq 'macro'
-               or $element->{'cmdname'} eq 'rmacro'
-               or $element->{'cmdname'} eq 'linemacro') {
-        if (defined($element->{'args'})) {
-          my @args = @{$element->{'args'}};
-          my $name_arg = shift @args;
-          if (defined($name_arg) and defined($name_arg->{'text'})) {
-            push @$attribute, ['name', $name_arg->{'text'}];
-          }
-
-          while (@args) {
-            my $formal_arg = shift @args;
-            $prepended_elements .= $self->txi_markup_open_element('formalarg')
-                .$self->txi_markup_protect_text($formal_arg->{'text'})
+      } elsif ($cmdname eq 'macro'
+               or $cmdname eq 'rmacro'
+               or $cmdname eq 'linemacro') {
+        if (defined($element->{'extra'})
+            and defined($element->{'extra'}->{'macro_name'})) {
+          my $macro_name = $element->{'extra'}->{'macro_name'};
+          push @$attribute, ['name', $macro_name];
+          my $macro_args_nr = scalar(@{$element->{'extra'}->{'misc_args'}});
+          if ($macro_args_nr) {
+            for (my $i = 0; $i < $macro_args_nr; $i++) {
+              my $formal_arg = $element->{'extra'}->{'misc_args'}->[$i];
+              $prepended_elements .= $self->txi_markup_open_element('formalarg')
+                .$self->txi_markup_protect_text($formal_arg)
                 .$self->txi_markup_close_element('formalarg');
+            }
           }
         }
-        push @$attribute, $self->_arg_line($element);
+        # through arguments_line type and macro_line type
+        my $line = $element->{'contents'}->[0]->{'contents'}->[0]->{'text'};
+        chomp($line);
+        if ($line ne '') {
+          push @$attribute, ['line', $line];
+        }
       }
-      if ($self->{'expanded_formats'}->{$element->{'cmdname'}}) {
+      if ($self->{'expanded_formats'}->{$cmdname}) {
         $self->{'document_context'}->[-1]->{'raw'} = 1;
       } else {
         my @end_command_spaces;
@@ -1408,26 +1415,32 @@ sub _convert($$;$)
         if (scalar(@end_command_spaces)) {
           $end_command_spaces[0]->[0] = 'endspaces';
         }
-        $result .= $self->txi_markup_open_element($element->{'cmdname'},
+        $result .= $self->txi_markup_open_element($cmdname,
                                    [@$attribute, _leading_spaces_arg($element),
                                     @end_command_spaces])
                    .${prepended_elements};
-        if ($element->{'args'}) {
+        my $arguments_list;
+        my $arguments_line;
+        if ($element->{'contents'}
+            and $element->{'contents'}->[0]->{'type'}
+            and $element->{'contents'}->[0]->{'type'} eq 'arguments_line') {
+          $arguments_line = $element->{'contents'}->[0];
+          $arguments_list = $arguments_line->{'contents'};
+        }
+        if ($arguments_list) {
           my $variadic_element = undef;
           my $last_empty_element;
           my $end_line = '';
-          if ($commands_args_elements{$element->{'cmdname'}}) {
+          if ($commands_args_elements{$cmdname}) {
             my $arg_index = 0;
-            foreach my $arg_element (@{$element->{'args'}}) {
+            foreach my $arg_element (@{$arguments_list}) {
               my $format_element;
               if (defined($variadic_element)) {
                 $format_element = $variadic_element;
               } else {
-                if ($commands_args_elements{$element->{'cmdname'}}
-                                                      ->[$arg_index] eq '*') {
+                if ($commands_args_elements{$cmdname}->[$arg_index] eq '*') {
                   $variadic_element
-                        = $commands_args_elements{$element->{'cmdname'}}
-                                                               ->[$arg_index-1];
+                    = $commands_args_elements{$cmdname}->[$arg_index-1];
                   $format_element = $variadic_element;
                   # the last argument was empty, it is the same argument
                   # as the variadic argument, it needs to be output to have
@@ -1438,8 +1451,7 @@ sub _convert($$;$)
                   }
                 } else {
                   $format_element
-                    = $commands_args_elements{$element->{'cmdname'}}
-                                                        ->[$arg_index];
+                    = $commands_args_elements{$cmdname}->[$arg_index];
                 }
               }
               my $spaces = [];
@@ -1448,18 +1460,20 @@ sub _convert($$;$)
               if (defined($arg_element)) {
                 my $in_code;
                  $in_code = 1
-                  if (defined($default_args_code_style{$element->{'cmdname'}})
-                    and $default_args_code_style{$element->{'cmdname'}}
-                                                               ->[$arg_index]);
+                  if (defined($default_args_code_style{$cmdname})
+                    and $default_args_code_style{$cmdname}->[$arg_index]);
                 push @{$self->{'document_context'}->[-1]->{'monospace'}}, 1
                   if ($in_code);
                 if ($arg_index != 0) {
                   push @$spaces, _leading_spaces_arg($arg_element);
                 }
-                if ($arg_index+1 eq scalar(@{$element->{'args'}})) {
+                if ($arg_index+1 eq scalar(@{$arguments_list})) {
                   # last argument
-                  ($arg, $end_space, $end_line)
-                    = $self->_convert_argument_and_end_line($element);
+                  $arg = $self->convert_tree($arg_element);
+                  $end_space = _end_line_spaces($self, $arguments_line);
+                  $end_line
+                   = _format_comment_or_end_line($self, $arguments_line);
+
                   # happens for @-commands interrupted by other commands
                   # incorrectly present on the line
                   $end_line = "\n" if ($end_line eq '');
@@ -1502,77 +1516,64 @@ sub _convert($$;$)
           } else {
             # in that case the end of line is in the columnfractions line
             # or in the columnprototypes.
-            if ($element->{'cmdname'} eq 'multitable') {
-              if ($element->{'args'} and $element->{'args'}->[0]
-                       and $element->{'args'}->[0]->{'contents'}
-                       and (($element->{'extra'}
-                             and $element->{'extra'}->{'columnfractions'})
-                            # case of bogus/empty @columnfractions
-                            or ($element->{'args'}->[0]->{'contents'}->[0]
-                                and $element->{'args'}->[0]->{'contents'}
-                                                           ->[0]->{'cmdname'}
-                                and $element->{'args'}->[0]->{'contents'}
-                                   ->[0]->{'cmdname'} eq 'columnfractions'))) {
-                my $columnfractions_element;
-                foreach my $content (@{$element->{'args'}->[0]->{'contents'}}) {
-                  if ($content->{'cmdname'}
-                      and $content->{'cmdname'} eq 'columnfractions') {
-                    $columnfractions_element = $content;
-                    last;
-                  }
-                }
+            if ($cmdname eq 'multitable') {
+              my $columnfractions_element
+               = Texinfo::Common::multitable_columnfractions($element);
+
+              if ($columnfractions_element) {
                 $result
                  .= _format_columnfractions($self, $columnfractions_element);
-              } elsif ($element->{'args'} and scalar(@{$element->{'args'}})
-                       and $element->{'args'}->[0]->{'contents'}) {
-                $result .= $self->txi_markup_open_element('columnprototypes');
-                foreach my $arg (@{$element->{'args'}->[0]->{'contents'}}) {
-                  if ($arg->{'type'}
-                      and $arg->{'type'} eq 'bracketed_arg') {
-                    my $attributes = [];
-                    push @$attributes, ['bracketed', 'on'];
-                    push @$attributes,
+              } else {
+                # arguments_line type element
+                my $arguments_line = $element->{'contents'}->[0];
+                my $block_line_arg = $arguments_line->{'contents'}->[0];
+                if ($block_line_arg->{'contents'}) {
+                  $result .= $self->txi_markup_open_element('columnprototypes');
+                  foreach my $arg (@{$block_line_arg->{'contents'}}) {
+                    if ($arg->{'type'}
+                        and $arg->{'type'} eq 'bracketed_arg') {
+                      my $attributes = [];
+                      push @$attributes, ['bracketed', 'on'];
+                      push @$attributes,
                                   _leading_spaces_arg($arg);
-                    $result .= $self->txi_markup_open_element('columnprototype',
+                      $result .= $self->txi_markup_open_element('columnprototype',
                                                               $attributes)
                            .$self->_convert($arg)
                            .$self->txi_markup_close_element('columnprototype');
-                  } else {
-                    $result .= $self->_convert($arg);
+                    } else {
+                      $result .= $self->_convert($arg);
+                    }
                   }
+                  $result .= $self->txi_markup_close_element('columnprototypes');
                 }
-                $result .= $self->txi_markup_close_element('columnprototypes');
-                my $end_space
-                  = _end_line_spaces($self, $element);
+                my $end_space = _end_line_spaces($self, $arguments_line);
                 $result .= $end_space
-                          .$self->format_comment_or_return_end_line($element);
+                    ._format_comment_or_end_line($self, $arguments_line);
                 # happens for multitable line with prototypes interrupted
                 # by another @-command
                 $result .= "\n" unless ($result =~ /\n/);
-              } else { # bogus multitable
-                $result .= "\n";
               }
             } else {
               # get end of lines from @*table and block @-commands that
               # usually have arguments but with missing or bogus arguments,
               # and from block @-commands without argument.
-              $result .= _end_line_spaces($self, $element);
-              $result .= $self->format_comment_or_return_end_line($element);
-              # systematic for @(r)macro as _arg_line removes the end of line,
-              # also happens for commands interrupted on the line
+              $result .= _end_line_spaces($self, $arguments_line);
+              $result
+                .= _format_comment_or_end_line($self, $arguments_line);
+              # happens for commands interrupted on the line
               $result .= "\n" unless ($result =~ /\n/);
             }
           }
         # @def* line args are in the first def contents, the def_line type
         # and processed below.
         } elsif (not
-           exists($Texinfo::Commands::def_commands{$element->{'cmdname'}})) {
+           exists($Texinfo::Commands::def_commands{$cmdname})) {
           # happens for bogus empty @macro immediately followed by
           # newline.
-          #print STDERR "no args: $element->{'cmdname'}\n";
+          #print STDERR "no args: $cmdname\n";
           $result .= "\n";
         }
-        unshift @close_format_elements, $element->{'cmdname'};
+        unshift @close_format_elements, $cmdname;
       }
       delete $self->{'itemize_command_as_argument'}
         if ($self->{'itemize_command_as_argument'});
@@ -1580,8 +1581,9 @@ sub _convert($$;$)
   }
   if ($element->{'type'}) {
 
-    if ($container_ignored_if_empty{$element->{'type'}}
-        and !$element->{'contents'}) {
+    if ($element->{'type'} eq 'arguments_line'
+        or ($container_ignored_if_empty{$element->{'type'}}
+            and !$element->{'contents'})) {
       return $result;
     }
 
@@ -1595,6 +1597,7 @@ sub _convert($$;$)
                                           $attribute);
     } elsif ($element->{'type'} eq 'def_line') {
       $result .= _convert_def_line($self, $element);
+      return $result;
     # case of bracketed in def line not corresponding to a def* argument
     # by itself, for example, in the following '{a b}{c d}' is the
     # argument, it is not a bracketed by itself, but contains two
@@ -1603,8 +1606,9 @@ sub _convert($$;$)
     # @deffn {a b}{c d} h{e f} g h
     } elsif ($element->{'type'} eq 'bracketed_arg'
              and not ($element->{'parent'}->{'parent'}
-                      and $element->{'parent'}->{'parent'}->{'cmdname'}
-                      and $element->{'parent'}->{'parent'}->{'cmdname'}
+                      and $element->{'parent'}->{'parent'}->{'parent'}
+                 and $element->{'parent'}->{'parent'}->{'parent'}->{'cmdname'}
+                 and $element->{'parent'}->{'parent'}->{'parent'}->{'cmdname'}
                                                            eq 'multitable')
              and (!$element->{'parent'}->{'type'}
                   or ($element->{'parent'}->{'type'} ne 'def_category'
@@ -1653,12 +1657,12 @@ sub _convert($$;$)
       and exists($Texinfo::Commands::block_commands{$element->{'cmdname'}})) {
     if ($self->{'expanded_formats'}->{$element->{'cmdname'}}) {
     } else {
-      if ($element->{'contents'} and scalar(@{$element->{'contents'}}) > 0
+      if ($element->{'contents'}
           and $element->{'contents'}->[-1]->{'cmdname'}
           and $element->{'contents'}->[-1]->{'cmdname'} eq 'end') {
         my $end_command = $element->{'contents'}->[-1];
         $result .= _end_line_spaces($self, $end_command);
-        $result .= $self->format_comment_or_return_end_line($end_command);
+        $result .= _format_comment_or_end_line($self, $end_command);
       } else {
         # missing @end, add an end of line after the closing markup element.
         $result .= "\n";
@@ -1673,22 +1677,25 @@ sub _convert($$;$)
            and !$self->get_conf('TXI_MARKUP_NO_SECTION_EXTENT')) {
     my $level_adjusted_cmdname
        = Texinfo::Structuring::section_level_adjusted_command_name($element);
-    if (!($element->{'extra'}
-          and $element->{'extra'}->{'section_childs'}
-          and scalar(@{$element->{'extra'}->{'section_childs'}}))
+    my $sections_list = $self->{'document'}->sections_list();
+    my $section_relations
+      = $sections_list->[$element->{'extra'}->{'section_number'} -1];
+    if (!($section_relations
+          and $section_relations->{'section_children'}
+          and scalar(@{$section_relations->{'section_children'}}))
         or $level_adjusted_cmdname eq 'top') {
       $result .= $self->txi_markup_close_element($level_adjusted_cmdname)."\n";
       my $current = $element;
-      while ($current->{'extra'}
-             and $current->{'extra'}->{'section_directions'}
-             and $current->{'extra'}->{'section_directions'}->{'up'}
-             # the most up element is a virtual sectioning root element, this
-             # condition avoids getting into it
-             and $current->{'extra'}->{'section_directions'}->{'up'}->{'cmdname'}
-             and !$current->{'extra'}->{'section_directions'}->{'next'}
+      my $current_relations
+          = $sections_list->[$current->{'extra'}->{'section_number'} -1];
+      while ($current_relations->{'section_directions'}
+             and $current_relations->{'section_directions'}->{'up'}
+             and !$current_relations->{'section_directions'}->{'next'}
              and Texinfo::Structuring::section_level_adjusted_command_name(
-               $current->{'extra'}->{'section_directions'}->{'up'}) ne 'top') {
-        $current = $current->{'extra'}->{'section_directions'}->{'up'};
+   $current_relations->{'section_directions'}->{'up'}->{'element'}) ne 'top') {
+        $current_relations
+          = $current_relations->{'section_directions'}->{'up'};
+        $current = $current_relations->{'element'};
         my $level_adjusted_current_cmdname
           = Texinfo::Structuring::section_level_adjusted_command_name($current);
         $result
@@ -1822,7 +1829,7 @@ and C<---> or C<''> left as is, for example in C<@code>, C<@example>.
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 SEE ALSO
 

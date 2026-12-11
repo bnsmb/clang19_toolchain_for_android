@@ -1,8 +1,8 @@
-#!/data/local/tmp/sysroot/usr/bin/perl
+#! /data/local/tmp/sysroot/usr/bin/perl
 
 # texi2any: Texinfo converter.
 #
-# Copyright 2010-2024 Free Software Foundation, Inc.
+# Copyright 2010-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -15,10 +15,31 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
 # Parts (also from Patrice Dumas) come from texi2html.pl or texi2html.init.
+#
+# ALTIMP ../C/texi2any.c
+
+# The system of reference counting used by Perl to release memory
+# does not work if there are cycles.  For the last input file, nothing
+# is done as the memory is released faster at exit.  If there are
+# XS extensions in C, their memory is not cleanup either for the last
+# input file.
+#
+# If TEST is set, and for the input files other than the last one,
+# the cycles are removed (when resetting converters and destroying
+# document), and the XS extensions memory is cleaned, at least such
+# that there is no unreachable memory.  For output units, in addition
+# to removing cycles, all references to output units and tree elements
+# are removed.
+#
+# If TEST is > 1, in addition
+# * the reference to elements are removed (with $remove_references set)
+# * checks on remaining refcounts are shown.
+# These two effects are triggered by TEST, but are checked at different
+# places such that the conditions can be changed independently.
 
 use 5.006;
 
@@ -28,11 +49,14 @@ use warnings;
 
 # Through rules in Makefile.am, directory paths set through configure are
 # substituted directly in strings in the code, for example
-#   my $datadir = '/data/local/tmp/sysroot/usr/share';
+#   $datadir = '/data/local/tmp/sysroot/usr/share';
 # We always use these strings as byte string, therefore we explicitly
 # set no utf8 to be sure that strings in code will never be considered as
 # character strings by Perl.
 no utf8;
+
+# check that autovivification do not happen incorrectly.
+#no autovivification qw(fetch delete exists store strict);
 
 # to decode command line arguments
 use Encode qw(decode encode find_encoding);
@@ -49,11 +73,18 @@ use Getopt::Long qw(GetOptions);
 # for dclone
 use Storable;
 
-use Data::Dumper;
+#use Data::Dumper;
+
+#use Devel::Cycle;
+#use Devel::Peek;
+eval { require Devel::FindRef; Devel::FindRef->import(); };
+eval { require Devel::Refcount; Devel::Refcount->import(); };
 
 Getopt::Long::Configure("gnu_getopt");
 
 my ($real_command_name, $command_directory, $command_suffix);
+
+my $datadir;
 
 # This big BEGIN block deals with finding modules and
 # some dependencies that we ship
@@ -67,67 +98,86 @@ BEGIN
   my $updir = File::Spec->updir();
 
   # These are substituted by the Makefile to create "texi2any".
-  my $datadir = '/data/local/tmp/sysroot/usr/share';
-  my $converter = 'texi2any';
   my $libdir = '/data/local/tmp/sysroot/usr/lib';
-  my $xsdir;
+  my $converter_libdir;
 
-  if ($datadir eq '@' .'datadir@'
+  if ('/data/local/tmp/sysroot/usr/share' eq '@' .'datadir@'
       or defined($ENV{'TEXINFO_DEV_SOURCE'})
          and $ENV{'TEXINFO_DEV_SOURCE'} ne '0')
   {
+    # use installed path for datadir, even if uninstalled.  datadir,
+    # however, is only used for some directories.
+    if ('/data/local/tmp/sysroot/usr/share' eq '@' .'datadir@') {
+      my $fallback_prefix
+         = File::Spec->rootdir() . join('/', ('usr', 'local'));
+      $datadir = "$fallback_prefix/share";
+    } else {
+      $datadir = '/data/local/tmp/sysroot/usr/share';
+    }
+
     # Use uninstalled modules
 
     # To find Texinfo::ModulePath
-    if (defined($ENV{'top_builddir'})) {
-      unshift @INC, join('/', ($ENV{'top_builddir'}, 'tp'));
+    if (defined($ENV{'t2a_builddir'})) {
+      unshift @INC, join('/', ($ENV{'t2a_builddir'}, 'perl'));
     } else {
       unshift @INC, $command_directory;
     }
 
-    require Texinfo::ModulePath;
+    eval { require Texinfo::ModulePath; };
+    if ($@ ne '') {
+      if (-l $0) {
+        my $followed = readlink($0);
+        if ($followed) {
+          ($real_command_name, $command_directory, $command_suffix)
+            = fileparse($followed, '.pl');
+          unshift @INC, $command_directory;
+          eval { require Texinfo::ModulePath; };
+        }
+      }
+      if ($@ ne '') {
+        die "couldn't load Texinfo::ModulePath: $@\n";
+      }
+    }
     Texinfo::ModulePath::init(undef, undef, undef, 'updirs' => 1);
   } else {
     # Look for modules in their installed locations.
+    $datadir = '/data/local/tmp/sysroot/usr/share';
+    my $converter = 'texi2any';
     my $modules_dir = join('/', ($datadir, $converter));
     # look for package data in the installed location.
-    # actually the same as $converterdatadir in main program below, but use
-    # another name to avoid confusion.
-    my $modules_converterdatadir = $modules_dir;
-    $xsdir = join('/', ($libdir, $converter));
+    $converter_libdir = join('/', ($libdir, $converter));
 
     # try to make package relocatable, will only work if
     # standard relative paths are used
     if (! -f join('/', ($modules_dir, 'Texinfo', 'Parser.pm'))
         and -f join('/', ($command_directory, $updir, 'share',
                           $converter, 'Texinfo', 'Parser.pm'))) {
-      $modules_dir = join('/', ($command_directory, $updir,
-                                'share', $converter));
-      $modules_converterdatadir
-                  = join('/', ($command_directory, $updir,
-                                               'share', $converter));
-      $xsdir = join('/', ($command_directory, $updir,
+      $datadir = join('/', ($command_directory, $updir, 'share'));
+      $modules_dir = join('/', ($datadir, $converter));
+      $converter_libdir = join('/', ($command_directory, $updir,
                                           'lib', $converter));
     }
 
     unshift @INC, $modules_dir;
 
     require Texinfo::ModulePath;
-    Texinfo::ModulePath::init($modules_dir, $xsdir,
-                              $modules_converterdatadir,
-                              'installed' => 1);
+    Texinfo::ModulePath::init($modules_dir, $converter_libdir,
+                              $datadir, 'installed' => 1);
   }
 } # end BEGIN
 
-# This allows disabling use of XS modules when Texinfo is built.
-BEGIN {
-  my $enable_xs = 'yes';
-  if ($enable_xs eq 'no') {
-    package Texinfo::XSLoader;
-    our $disable_XS;
-    $disable_XS = 1;
-  }
-}
+# This is not useful as this is already done in Texinfo::XSLoader based
+# on the enable_xs information from Texinfo::ModulePath.
+## This allows disabling use of XS modules when Texinfo is built.
+#BEGIN {
+#  my $enable_xs = 'no';
+#  if ($enable_xs eq 'no') {
+#    package Texinfo::XSLoader;
+#    our $disable_XS;
+#    $disable_XS = 1;
+#  }
+#}
 
 use Texinfo::XSLoader;
 
@@ -147,54 +197,79 @@ my $quoted_path_separator = quotemeta($path_separator);
 my $curdir = File::Spec->curdir();
 my $updir = File::Spec->updir();
 
-# set by configure, prefix for the sysconfdir and so on
-# This could be used in the eval
-my $prefix = '/data/local/tmp/sysroot/usr';
-my $datadir;
-my $datarootdir;
 my $sysconfdir;
-#my $pkgdatadir;
 my $converter;
 
-# the result is not good when using rootdir, maybe using a concatenation
-# of rootdir would be better.
-#my $fallback_prefix = join('/', (File::Spec->rootdir(), 'usr', 'local'));
-my $fallback_prefix = File::Spec->catdir(File::Spec->rootdir(), 'usr', 'local');
+my $fallback_prefix = File::Spec->rootdir() . join('/', ('usr', 'local'));
 
-# We need to eval as $prefix has to be expanded. However when we haven't
-# run configure @sysconfdir will be expanded as an array, thus we verify
-# whether configure was run or not
-if ('/data/local/tmp/sysroot/usr/etc' ne '@' . 'sysconfdir@') {
-  $sysconfdir = eval '"/data/local/tmp/sysroot/usr/etc"';
+# The @ delimited strings are substituted by the Makefile to create "texi2any".
+if ('/data/local/tmp/sysroot/etc' ne '@' . 'sysconfdir@') {
+  $sysconfdir = '/data/local/tmp/sysroot/etc';
 } else {
   $sysconfdir = "$fallback_prefix/etc";
 }
 
-if ('/data/local/tmp/sysroot/usr/share' ne '@' . 'datarootdir@') {
-  $datarootdir = eval '"/data/local/tmp/sysroot/usr/share"';
-} else {
-  $datarootdir = "$fallback_prefix/share";
-}
-
-if ('/data/local/tmp/sysroot/usr/share' ne '@' . 'datadir@' and 'texinfo' ne '@' . 'PACKAGE@') {
-  $datadir = eval '"/data/local/tmp/sysroot/usr/share"';
-  my $package = 'texinfo';
+if ('texi2any' ne '@' . 'CONVERTER@') {
   $converter = 'texi2any';
 } else {
-  $datadir = "$fallback_prefix/share";
   $converter = 'texi2any';
 }
 
 my $extensions_dir;
 if ($Texinfo::ModulePath::texinfo_uninstalled) {
-  $extensions_dir = join('/', ($Texinfo::ModulePath::top_srcdir, 'tp', 'ext'));
+  $extensions_dir = join('/', ($Texinfo::ModulePath::t2a_srcdir,
+                               'perl', 'ext'));
 } else {
   $extensions_dir
-    = join('/', ($Texinfo::ModulePath::converterdatadir, 'ext'));
+    = join('/', ($Texinfo::ModulePath::converter_datadir, 'ext'));
 }
 
 my $internal_extension_dirs = [$extensions_dir];
 
+
+# the encoding used to decode command line arguments, and also for
+# file names encoding, Perl is expecting sequences of bytes, not unicode
+# code points.
+my $locale_encoding;
+# the encoding used to encode messages.
+my $console_output_encoding;
+
+eval 'require I18N::Langinfo';
+if (!$@) {
+  my $langinfo_locale_encoding
+    = I18N::Langinfo::langinfo(I18N::Langinfo::CODESET());
+
+  if (defined($langinfo_locale_encoding)
+      and $langinfo_locale_encoding ne '') {
+    $locale_encoding = $langinfo_locale_encoding;
+    $console_output_encoding = $langinfo_locale_encoding;
+  }
+}
+
+if (!defined($locale_encoding) and $^O eq 'MSWin32') {
+  eval 'require Win32::API';
+  if (!$@) {
+    my $win32_utf8_codepage = '65001';
+    Win32::API::More->Import("kernel32", "int GetACP()");
+    my $CP = GetACP();
+    if (defined($CP)) {
+      if ($CP eq $win32_utf8_codepage) {
+        $locale_encoding = 'UTF-8';
+      } else {
+        $locale_encoding = 'cp'.$CP;
+      }
+    }
+    Win32::API::More->Import("kernel32", "int GetConsoleOutputCP()");
+    my $CP_output = GetConsoleOutputCP();
+    if (defined($CP_output)) {
+      if ($CP_output eq $win32_utf8_codepage) {
+        $console_output_encoding = 'UTF-8';
+      } else {
+        $console_output_encoding = 'cp'.$CP_output;
+      }
+    }
+  }
+}
 
 # initial setup of messages internalisation framework
 # work-around in case libintl-perl do not do it itself
@@ -216,61 +291,50 @@ $strings_textdomain = 'texinfo_document'
 # gettext.
 Locale::Messages->select_package('gettext_pp');
 
-# Note: this uses installed messages even when the program is uninstalled
+# Note: this uses installed or fallback directory messages when
+# the program is uninstalled
 Locale::Messages::bindtextdomain($messages_textdomain,
-                                File::Spec->catdir($datadir, 'locale'));
-
+                                 join('/', ($datadir, 'locale')));
 
 # Set initial configuration
 
-# Version setting is complicated, because we cope with
-# * script with configure values substituted or not
-# * script shipped as part of texinfo or as a standalone perl module
-#   (although standalone module infrastructure was removed in 2019)
+# We use the configured version for version.  If not set we search in
+# configure.ac.
+# We do not fallback on a Texinfo module version to be able to
+# verify that there is no mismatch.
 
-# When the script could be shipped with perl modules independently from
-# the remaining of Texinfo, $hardcoded_version was set to undef here
-# by a sed one liner.  The consequence is that configure.ac is not used
-# to retrieve the version number, version came from Texinfo::Common in that
-# case.
-# Otherwise this is only used as a safety value, and should never be used
-# in practice as a regexp extracts the version from configure.ac.
-my $hardcoded_version = "0.00-hardcoded";
-# Version set in configure.ac
-my $configured_version = '7.2';
+# Version set in configure.ac and substituted in Makefile
+my $configured_version = '7.3';
 if ($configured_version eq '@' . 'PACKAGE_VERSION@') {
-  # if not configured, and $hardcoded_version is set search for the version
-  # in configure.ac
-  if (defined($hardcoded_version)) {
-    if (open(CONFIGURE,
-              "< ".File::Spec->catfile($Texinfo::ModulePath::top_srcdir,
-                                       'configure.ac'))) {
-      while (<CONFIGURE>) {
-        if (/^AC_INIT\(\[[^\]]+\]\s*,\s*\[([^\]]+)\]\s*,/) {
-          $configured_version = "$1+dev"; # +dev to distinguish from installed
-          last;
-        }
+  # if not configured/substituted, search for the version in configure.ac
+  if (open(CONFIGURE,
+           "< " . join('/', ($Texinfo::ModulePath::t2a_srcdir,
+                             'configure.ac')))) {
+    while (<CONFIGURE>) {
+      if (/^AC_INIT\(\[[^\]]+\]\s*,\s*\[([^\]]+)\]\s*[,\)]/) {
+        # add +nc to distinguish from configured and, in general, installed.
+        # If called from build directory with TEXINFO_DEV_SOURCE=1, however
+        # there will not be +nc as the $configured_version is set.
+        $configured_version = "$1+nc";
+        last;
       }
-      close (CONFIGURE);
     }
-    # This should never be used, but is a safety value
-    $configured_version = $hardcoded_version if (!defined($configured_version));
-  } else {
-    # was used in the standalone perl module, as $hardcoded_version is undef
-    # and it should never be configured in that setup.
-    require Texinfo::Common;
-    $configured_version = $Texinfo::Common::VERSION;
+    close(CONFIGURE);
   }
+}
+
+if (!defined($configured_version)) {
+  die "Cannot determine the texi2any version; aborting.\n";
 }
 
 # Compare the version of this file with the version of the modules
 # it is using.  If they are different, don't go any further.  This
-# can happen if multiple versions of texi2any are installed under a
+# can happen if multiple versions are installed under a
 # different names, e.g. with the --program-suffix option to 'configure'.
 # The version in Common.pm is checked because that file has been present
 # since Texinfo 5.0 (the first release with texi2any in Perl).
 if ($configured_version ne $Texinfo::Common::VERSION
-    and $configured_version ne $Texinfo::Common::VERSION."+dev") {
+    and $configured_version ne $Texinfo::Common::VERSION."+nc") {
   warn "This is texi2any $configured_version but modules ".
        "for texi2any $Texinfo::Common::VERSION found!\n";
   die "Your installation of Texinfo is broken; aborting.\n";
@@ -286,50 +350,23 @@ my $configured_url = 'https://www.gnu.org/software/texinfo/';
 $configured_url = 'https://www.gnu.org/software/texinfo/'
   if ($configured_url eq '@' .'PACKAGE_URL@');
 
-my $texinfo_dtd_version = '7.2';
-# $hardcoded_version is undef for a standalone perl module (standalone
-# infrastructure was removed in 2019).  The code is kept in case it becomes
-# useful again, for a standalone perl module or in some specific cases.
+my $texinfo_dtd_version = '7.3';
 if ($texinfo_dtd_version eq '@' . 'TEXINFO_DTD_VERSION@') {
   $texinfo_dtd_version = undef;
-  if (defined($hardcoded_version)) {
-    if (open(CONFIGURE,
-            "< ".File::Spec->catfile($Texinfo::ModulePath::top_srcdir,
-                                     'configure.ac'))) {
-      while (<CONFIGURE>) {
-        if (/^TEXINFO_DTD_VERSION=([0-9]\S*)/) {
-          $texinfo_dtd_version = "$1";
-          last;
-        }
+  if (open(CONFIGURE,
+         "< ".join('/', ($Texinfo::ModulePath::t2a_srcdir,
+                          'configure.ac')))) {
+    while (<CONFIGURE>) {
+      if (/^TEXINFO_DTD_VERSION=([0-9]\S*)/) {
+        $texinfo_dtd_version = "$1";
+        last;
       }
-      close (CONFIGURE);
     }
+    close(CONFIGURE);
   }
 }
 
-# the encoding used to decode command line arguments, and also for
-# file names encoding, perl is expecting sequences of bytes, not unicode
-# code points.
-my $locale_encoding;
-
-eval 'require I18N::Langinfo';
-if (!$@) {
-  $locale_encoding = I18N::Langinfo::langinfo(I18N::Langinfo::CODESET());
-  $locale_encoding = undef if ($locale_encoding eq '');
-}
-
-if (!defined($locale_encoding) and $^O eq 'MSWin32') {
-  eval 'require Win32::API';
-  if (!$@) {
-    Win32::API::More->Import("kernel32", "int GetACP()");
-    my $CP = GetACP();
-    if (defined($CP)) {
-      $locale_encoding = 'cp'.$CP;
-    }
-  }
-}
-
-# Used in case it is not hardcoded in configure and for standalone perl module
+# if not configured nor found in configure.ac
 $texinfo_dtd_version = $configured_version
   if (!defined($texinfo_dtd_version));
 
@@ -345,8 +382,16 @@ my $configured_information = {
 my $main_program_set_options = {
     'PROGRAM' => $real_command_name,
     'TEXINFO_DTD_VERSION' => $texinfo_dtd_version,
+    # Used for :
+    #  * decoding command-line, including file names
+    #  * encoding command-line before executing a command
+    #  * error and warning messages translations encoding
     'COMMAND_LINE_ENCODING' => $locale_encoding,
-    'MESSAGE_ENCODING' => $locale_encoding,
+    # Used for error and warning messages output encoding
+    'MESSAGE_ENCODING' => $console_output_encoding,
+    # Used to encode input file names and output file names, if
+    # DOC_ENCODING_FOR_INPUT_FILE_NAME and DOC_ENCODING_FOR_OUTPUT_FILE_NAME
+    # respectively are not set.
     'LOCALE_ENCODING' => $locale_encoding,
  # better than making it the default value independently of the implementation
     'TEXINFO_OUTPUT_FORMAT' => 'info',
@@ -366,6 +411,13 @@ foreach my $configured_variable (keys(%$configured_information)) {
     = $configured_information->{$configured_variable};
 }
 
+# defaults for options relevant in the main program. Also used as
+# defaults for all the converters.
+my $main_program_default_options = {
+  %$main_program_set_options,
+  %Texinfo::Common::default_main_program_customization_options,
+};
+
 # In Windows, a character in file name is encoded according to the current
 # codepage, and converted to/from UTF-16 in the filesystem.  If a file name is
 # not encoded in the current codepage, the file name will appear with erroneous
@@ -378,44 +430,53 @@ if ($^O eq 'MSWin32') {
   $main_program_set_options->{'DOC_ENCODING_FOR_INPUT_FILE_NAME'} = 0;
 }
 
-# defaults for options relevant in the main program. Also used as
-# defaults for all the converters.
-my $main_program_default_options = {
-  %$main_program_set_options,
-  %Texinfo::Common::default_main_program_customization_options,
-};
-
 
 # determine configuration directories.
 
 # used as part of binary strings
 my $conf_file_name = 'texi2any-config.pm';
 
-# When we replace a directory, we emit a warning for some time,
-# using %deprecated_directories to match to the directory that
+# When we replace a directory in a search path, we issue a warning for a while,
+# using %deprecated_directories to match the directory that
 # should be used.
 # In 2024 we switched to using the XDG Base Directory Specification,
 # https://specifications.freedesktop.org/basedir-spec/latest/index.html
-#  $HOME/texinfo should be $XDG_CONFIG_HOME default: $HOME/.config/texinfo
+#  $HOME/.texinfo should be $XDG_CONFIG_HOME default: $HOME/.config/texinfo
+#
+# We do not follow strictly the XDG Base Directory Specification, we use and
+# prefer installation directories, and we do not use the default absolute
+# directories.
 my %deprecated_directories;
 
-# We use first the installation directory, and then the environment variable
-# directories.
+# Return the search path for a subdirectory in system directories.
+# The order is
+#   installation directory
+#   XDG environment variable directories
+# Input:
+#  - $ENV_STRING the XDG Base Directory Specification env variable name
+#  - $SUBDIR: the subdirectory setup in configuration path search
+#  - $DEFAULT_BASE_DIRS: ignored parameter.
+#                        Default XDG Base Directory Specification absolute
+#                        directories; supposed to be last in search paths.
+#  - $INSTALLATION_DIRS: directories specified as installation directory
+#                        (using configured directory names) for this $SUBDIR
+#  - $OVERRIDING_DIRS: associate new base directories to deprecated base
+#                      directory locations
+#
+#  Output:
+#  - $DEPRECATED_DIRS: associate deprecated SUBDIR location to expected
+#                      location
 sub add_config_paths($$$$;$$) {
-  my $env_string = shift;
-  my $subdir = shift;
-  my $default_base_dirs = shift;
-  my $installation_dir = shift;
-  my $overriding_dirs = shift;
-  my $deprecated_dirs = shift;
+  my ($env_string, $subdir, $default_base_dirs, $installation_dir,
+      $overriding_dirs, $deprecated_dirs) = @_;
 
-  # read the env directories to avoid setting the overriding_dirs
+  # read the env directories first to avoid setting the overriding_dirs
   # as deprecated if they are explicitely specified in the environnement
   # variable.
   my @xdg_result_dirs;
   my %used_xdg_base_dirs;
   if (defined($ENV{$env_string}) and $ENV{$env_string} ne '') {
-    foreach my $dir (split(':', $ENV{$env_string})) {
+    foreach my $dir (split(/$quoted_path_separator/, $ENV{$env_string})) {
       if ($dir ne '') {
         push @xdg_result_dirs, $dir;
         $used_xdg_base_dirs{$dir} = 1;
@@ -431,7 +492,8 @@ sub add_config_paths($$$$;$$) {
     if ($overriding_dirs and $overriding_dirs->{$installation_dir}) {
       my $deprecated_dir = $overriding_dirs->{$installation_dir};
       my $deprecated_result_dir = "$deprecated_dir/$subdir";
-      if (not $used_xdg_base_dirs{$deprecated_dir}) {
+      if (not exists($used_xdg_base_dirs{$deprecated_dir})) {
+        my $deprecated_result_dir = "$deprecated_dir/$subdir";
         $deprecated_dirs->{$deprecated_result_dir} = $install_result_dir;
         push @result_dirs, $deprecated_result_dir;
         $used_base_dirs{$deprecated_dir} = 1;
@@ -440,7 +502,7 @@ sub add_config_paths($$$$;$$) {
   }
 
   foreach my $dir (@xdg_result_dirs) {
-    if (!$used_base_dirs{$dir}) {
+    if (!exists($used_base_dirs{$dir})) {
       push @result_dirs, "$dir/$subdir";
       $used_base_dirs{$dir} = 1;
     }
@@ -455,9 +517,15 @@ sub add_config_paths($$$$;$$) {
   return \@result_dirs;
 }
 
-sub set_subdir_directories($$) {
-  my $subdir = shift;
-  my $deprecated_dirs = shift;
+# the search order is:
+# .$SUBDIR in current directory
+# $SUBDIR below XDG_CONFIG_HOME or HOME
+# $SUBDIR in system directories for configuration
+#   installation directory
+#   XDG environment variable directories
+# $DATADIR/$SUBDIR
+sub set_subdir_directories($$$) {
+  my ($datadir, $subdir, $deprecated_dirs) = @_;
 
   my @result = (".$subdir");
 
@@ -487,17 +555,19 @@ sub set_subdir_directories($$) {
                        $overriding_dirs, $deprecated_dirs);
   push @result, @$config_dirs;
 
-  # the following code could have been used to use XDG_DATA_DIRS for
-  # datadir directories and files too
-  #my $data_dirs = add_config_paths('XDG_DATA_DIRS', $subdir,
-  #    ['/usr/local/share/', '/usr/share/'], $datadir);
-
-  #push @result, @$data_dirs;
   # Do not use XDG base specification for directories and files in
   # datadir, there is no need for customization of those directories
   # since the sysconfdir directories are already customized, just use
   # the installation directory.
+  # Note: this uses installed or fallback directory when
+  # the program is uninstalled
   push @result, "$datadir/$subdir";
+
+  # the following code could have been used to use XDG_DATA_DIRS for
+  # datadir directories and files too
+  #my $data_dirs = add_config_paths('XDG_DATA_DIRS', $subdir,
+  #    ['/usr/local/share/', '/usr/share/'], $datadir);
+  #push @result, @$data_dirs;
 
   return \@result;
 }
@@ -506,37 +576,25 @@ sub set_subdir_directories($$) {
 # implementation independent.  Used as part of binary strings.
 # curdir and the input file path directory are prepended later on.
 my $language_config_dirs
-  = set_subdir_directories('texinfo', \%deprecated_directories);
+  = set_subdir_directories($datadir, 'texinfo', \%deprecated_directories);
 my @texinfo_language_config_dirs = @$language_config_dirs;
-
-#push @texinfo_language_config_dirs, "$sysconfdir/texinfo"
-#                               if (defined($sysconfdir));
-#push @texinfo_language_config_dirs, "$datadir/texinfo"
-#                               if (defined($datadir));
 
 # these variables are used as part of binary strings.
 my @converter_config_dirs;
 my @converter_init_dirs;
 
+# implementation (texi2any) specific directories
 my $converter_config_dirs_array_ref
-  = set_subdir_directories($converter, \%deprecated_directories);
+  = set_subdir_directories($datadir, $converter, \%deprecated_directories);
 
 @converter_config_dirs = ($curdir, @$converter_config_dirs_array_ref);
 
-#@converter_config_dirs
-#   = ($curdir, "$curdir/.$converter");
-#push @converter_config_dirs, $ENV{'HOME'}."/.$converter")
-#       if (defined($ENV{'HOME'}));
-#push @converter_config_dirs, "$sysconfdir/$converter"
-#       if (defined($sysconfdir));
-#push @converter_config_dirs, "$datadir/$converter"
-#  if (defined($datadir));
-
+# Directories searched for customization code files, mainly for HTML.
 @converter_init_dirs = @converter_config_dirs;
 foreach my $texinfo_config_dir (@texinfo_language_config_dirs) {
   my $init_dir = "$texinfo_config_dir/init";
   push @converter_init_dirs, $init_dir;
-  if ($deprecated_directories{$texinfo_config_dir}) {
+  if (exists($deprecated_directories{$texinfo_config_dir})) {
     $deprecated_directories{$init_dir}
       = "$deprecated_directories{$texinfo_config_dir}/init";
   }
@@ -550,16 +608,15 @@ push @converter_init_dirs, $extensions_dir;
 #print STDERR join("\n", sort(keys(%deprecated_directories)))."\n";
 
 
-sub _decode_i18n_string($$)
-{
-  my $string = shift;
-  my $encoding = shift;
+sub _decode_i18n_string($$) {
+  my ($string, $encoding) = @_;
+
   return decode($encoding, $string);
 }
 
-sub _encode_message($)
-{
+sub _encode_message($) {
   my $text = shift;
+
   my $encoding = get_conf('MESSAGE_ENCODING');
   if (defined($encoding)) {
     return encode($encoding, $text);
@@ -570,15 +627,15 @@ sub _encode_message($)
 
 sub document_warn($) {
   return if (get_conf('NO_WARN'));
+
   my $text = shift;
-  chomp ($text);
+
   warn(_encode_message(
        sprintf(__p("program name: warning: warning_message",
                    "%s: warning: %s")."\n", $real_command_name, $text)));
 }
 
-sub _decode_input($)
-{
+sub _decode_input($) {
   my $text = shift;
 
   my $encoding = get_conf('COMMAND_LINE_ENCODING');
@@ -589,29 +646,22 @@ sub _decode_input($)
   }
 }
 
-sub _warn_deprecated_dirs($$)
-{
-  my $deprecated_dirs = shift;
-  my $deprecated_dirs_used = shift;
+sub _warn_deprecated_dirs($$) {
+  my ($deprecated_dirs, $deprecated_dirs_used) = @_;
 
-  if (defined($deprecated_dirs_used)) {
-    foreach my $dir (@$deprecated_dirs_used) {
-      my $dir_name = _decode_input($dir);
-      my $replacement_dir = _decode_input($deprecated_dirs->{$dir});
+  foreach my $dir (@$deprecated_dirs_used) {
+    my $dir_name = _decode_input($dir);
+    my $replacement_dir = _decode_input($deprecated_dirs->{$dir});
 
-      document_warn(sprintf(__(
-                      "%s directory is deprecated. Use %s instead"),
-                             $dir_name, $replacement_dir));
-    }
+    document_warn(sprintf(__(
+                    "%s directory is deprecated. Use %s instead"),
+                           $dir_name, $replacement_dir));
   }
 }
 
 # arguments are binary strings.
-sub locate_and_load_init_file($$;$)
-{
-  my $filename = shift;
-  my $directories = shift;
-  my $deprecated_dirs = shift;
+sub locate_and_load_init_file($$;$) {
+  my ($filename, $directories, $deprecated_dirs) = @_;
 
   my ($files, $deprecated_dirs_used)
      = Texinfo::Common::locate_file_in_dirs($filename, $directories, 0,
@@ -625,7 +675,7 @@ sub locate_and_load_init_file($$;$)
                           _decode_input($filename)));
   }
 
-  if ($deprecated_dirs and $deprecated_dirs_used) {
+  if (defined($deprecated_dirs) and defined($deprecated_dirs_used)) {
     _warn_deprecated_dirs($deprecated_dirs, $deprecated_dirs_used);
   }
 }
@@ -633,10 +683,8 @@ sub locate_and_load_init_file($$;$)
 # arguments are binary strings.
 # Init files that are used in texi2any, considered
 # as internal extensions code.
-sub locate_and_load_extension_file($$)
-{
-  my $filename = shift;
-  my $directories = shift;
+sub locate_and_load_extension_file($$) {
+  my ($filename, $directories) = @_;
 
   # no possible deprecated dirs with the path passed to this sub
   my ($files, $deprecated_dirs_used)
@@ -671,8 +719,7 @@ sub remove_from_option_list($$) {
   return &Texinfo::Config::texinfo_remove_from_option_list(@_);
 }
 
-sub set_translations_encoding($)
-{
+sub set_translations_encoding($) {
   my $translations_encoding = shift;
 
   if (defined($translations_encoding)
@@ -747,7 +794,7 @@ if (defined($config_init_files)) {
     Texinfo::Config::GNUT_load_init_file($file);
   }
 }
-if ($deprecated_dirs_for_config_init) {
+if (defined($deprecated_dirs_for_config_init)) {
   _warn_deprecated_dirs(\%deprecated_directories,
                         $deprecated_dirs_for_config_init);
 }
@@ -766,8 +813,8 @@ if (defined($set_translations_encoding)
 my %ignored_formats;
 
 sub set_expansion($$) {
-  my $region = shift;
-  my $set = shift;
+  my ($region, $set) = @_;
+
   $set = 1 if (!defined($set));
   if ($set) {
     add_to_option_list('EXPANDED_FORMATS', [$region]);
@@ -788,6 +835,9 @@ my $format_from_command_line = 0;
 
 my %converter_format_expanded_region_name = (
   'texinfoxml' => 'xml',
+  'docbookreader' => 'docbook',
+  'docbooknoreader' => 'docbook',
+  'docbooktreeelementreader' => 'docbook',
 );
 
 my %format_command_line_names = (
@@ -821,7 +871,6 @@ my %formats_table = (
            },
   'latex' => {
              'floats' => 1,
-             'internal_links' => 1,
              'move_index_entries_after_items' => 1,
              'no_warn_non_empty_parts' => 1,
              'module' => 'Texinfo::Convert::LaTeX'
@@ -839,16 +888,35 @@ my %formats_table = (
   'ixinsxml' => { # note that the Texinfo tree is converted to
                   # 'texinfosxml', but the conversion as a whole
                   # is 'ixinsxml', as Texinfo tree conversion is done
-                  # from within Texinfo::Convert::IXINSXML
+                  # from within Texinfo::Example::IXINSXML
              'nodes_tree' => 1,
              'setup_index_entries_sort_strings' => 1,
-             'module' => 'Texinfo::Convert::IXINSXML',
+             'module' => 'Texinfo::Example::IXINSXML',
              'floats' => 1,
            },
   'docbook' => {
              'move_index_entries_after_items' => 1,
              'no_warn_non_empty_parts' => 1,
              'module' => 'Texinfo::Convert::DocBook'
+             #'module' => 'Texinfo::Example::TreeElementReadDocBook'
+             #'module' => 'Texinfo::Example::ReadDocBook'
+           },
+  # next 3 formats are not documented since they should not be used except
+  # for development/timing
+  'docbooknoreader' => {
+             'move_index_entries_after_items' => 1,
+             'no_warn_non_empty_parts' => 1,
+             'module' => 'Texinfo::Convert::DocBook'
+           },
+  'docbookreader' => {
+             'move_index_entries_after_items' => 1,
+             'no_warn_non_empty_parts' => 1,
+             'module' => 'Texinfo::Example::ReadDocBook'
+           },
+  'docbooktreeelementreader' => {
+             'move_index_entries_after_items' => 1,
+             'no_warn_non_empty_parts' => 1,
+             'module' => 'Texinfo::Example::TreeElementReadDocBook'
            },
   'epub3' => {
             'converted_format' => 'html',
@@ -879,6 +947,10 @@ my %formats_table = (
   'plaintexinfo' => {
             'module' => 'Texinfo::Convert::PlainTexinfo'
            },
+  # not documented, only used for testing/development
+  'testreader' => {
+            'module' => 'Texinfo::Example::TestReader'
+           },
   'parse' => {
            },
   'structure' => {
@@ -891,25 +963,24 @@ my %formats_table = (
 my $call_texi2dvi = 0;
 my @texi2dvi_args = ();
 
-sub set_cmdline_format($)
-{
+sub set_cmdline_format($) {
   my $set_format = shift;
+
   set_from_cmdline('TEXINFO_OUTPUT_FORMAT', $set_format);
 }
 
-sub set_format($)
-{
+sub set_format($) {
   my $set_format = shift;
 
   my $new_output_format;
-  if ($format_command_line_names{$set_format}) {
+  if (exists($format_command_line_names{$set_format})) {
     $new_output_format = $format_command_line_names{$set_format};
   } else {
     $new_output_format = $set_format;
   }
-  if (!$formats_table{$new_output_format}) {
+  if (!exists($formats_table{$new_output_format})) {
     document_warn(sprintf(__(
-                   "ignoring unrecognized TEXINFO_OUTPUT_FORMAT value `%s'\n"),
+                 "ignoring unrecognized TEXINFO_OUTPUT_FORMAT value `%s'"),
                          $set_format));
   } else {
     Texinfo::Config::texinfo_set_from_init_file('TEXINFO_OUTPUT_FORMAT',
@@ -917,8 +988,7 @@ sub set_format($)
   }
 }
 
-sub _format_expanded_formats($)
-{
+sub _format_expanded_formats($) {
   my $new_output_format = shift;
 
   my $default_expanded_formats = {};
@@ -926,25 +996,25 @@ sub _format_expanded_formats($)
   my $converter_format;
   my $expanded_region;
 
-  if ($formats_table{$new_output_format}->{'texi2dvi_format'}) {
+  if (exists($formats_table{$new_output_format}->{'texi2dvi_format'})) {
     $call_texi2dvi = 1;
     push @texi2dvi_args, '--'.$new_output_format;
     $converter_format = 'tex';
-  } elsif ($formats_table{$new_output_format}->{'converted_format'}) {
+  } elsif (exists($formats_table{$new_output_format}->{'converted_format'})) {
     $converter_format
       = $formats_table{$new_output_format}->{'converted_format'};
   } else {
     $converter_format = $new_output_format;
   }
 
-  if ($converter_format_expanded_region_name{$converter_format}) {
+  if (exists($converter_format_expanded_region_name{$converter_format})) {
     $expanded_region
       = $converter_format_expanded_region_name{$converter_format};
   } else {
     $expanded_region = $converter_format;
   }
 
-  if ($Texinfo::Common::texinfo_output_formats{$expanded_region}) {
+  if (exists($Texinfo::Common::texinfo_output_formats{$expanded_region})) {
     if ($expanded_region eq 'plaintext') {
       $default_expanded_formats = {$expanded_region => 1, 'info' => 1};
     } else {
@@ -954,9 +1024,9 @@ sub _format_expanded_formats($)
   return $default_expanded_formats;
 }
 
-sub _get_converter_default($)
-{
+sub _get_converter_default($) {
   my $option = shift;
+
   if (defined($Texinfo::Options::converter_cmdline_options{$option})) {
     return $Texinfo::Options::converter_cmdline_options{$option};
   } elsif (defined($Texinfo::Options::multiple_at_command_options{$option})) {
@@ -965,53 +1035,50 @@ sub _get_converter_default($)
   return undef;
 }
 
-# translation related todo to be done when the string change anyway to
-# avoid requiring translation
 sub makeinfo_help()
 {
-  # TODO: avoid \n in translated strings.  Report from Benno Schulenberg
   my $makeinfo_help =
-    sprintf(__("Usage: %s [OPTION]... TEXINFO-FILE...\n"),
+    sprintf(__("Usage: %s [OPTION]... TEXINFO-FILE..."),
     $real_command_name . $command_suffix)
-."\n".
+."\n\n".
 __("Translate Texinfo source documentation to various other formats, by default
 Info files suitable for reading online with Emacs or standalone GNU Info.
 
 This program is commonly installed as both `makeinfo' and `texi2any';
-the behavior is identical, and does not depend on the installed name.\n")
+the behavior is identical, and does not depend on the installed name.")."\n"
 ."\n";
   $makeinfo_help .= __("General options:")."\n"
 .__("      --document-language=STR locale to use in translating Texinfo keywords
-                                for the output document (default C).")."\n"
-.sprintf(__("      --error-limit=NUM       quit after NUM errors (default %d)."),
+                                for the output document (default C)")."\n"
+.sprintf(__("      --error-limit=NUM       quit after NUM errors (default %d)"),
          get_conf('ERROR_LIMIT'))."\n"
-.__("      --force                 preserve output even if errors.")."\n"
-.__("      --help                  display this help and exit.")."\n"
-.__("      --no-validate           suppress node cross-reference validation.")."\n"
-.__("      --no-warn               suppress warnings (but not errors).")."\n"
-.__("      --conf-dir=DIR          search also for initialization files in DIR.")."\n"
-.__("      --init-file=FILE        load FILE to modify the default behavior.")."\n"
+.__("      --force                 preserve output even if errors")."\n"
+.__("      --help                  display this help and exit")."\n"
+.__("      --no-validate           suppress node cross-reference validation")."\n"
+.__("      --no-warn               suppress warnings (but not errors)")."\n"
+.__("      --conf-dir=DIR          search also for initialization files in DIR")."\n"
+.__("      --init-file=FILE        load FILE to modify the default behavior")."\n"
 .__("  -c, --set-customization-variable VAR=VAL  set customization variable VAR
-                                to value VAL.")."\n"
-.__("      --trace-includes        print names of included files.")."\n"
-.__("  -v, --verbose               explain what is being done.")."\n"
-.__("      --version               display version information and exit.")."\n"
+                                to value VAL")."\n"
+.__("      --trace-includes        print names of included files")."\n"
+.__("  -v, --verbose               explain what is being done")."\n"
+.__("      --version               display version information and exit")."\n"
 ."\n";
   $makeinfo_help .= __("Output format selection (default is to produce Info):")."\n"
-.__("      --docbook               output Docbook XML.")."\n"
-.__("      --html                  output HTML.")."\n"
-.__("      --epub3                 output EPUB 3.")."\n"
-.__("      --latex                 output LaTeX.")."\n"
-.__("      --plaintext             output plain text rather than Info.")."\n"
-.__("      --xml                   output Texinfo XML.")."\n"
+.__("      --docbook               output Docbook XML")."\n"
+.__("      --html                  output HTML")."\n"
+.__("      --epub3                 output EPUB 3")."\n"
+.__("      --latex                 output LaTeX")."\n"
+.__("      --plaintext             output plain text rather than Info")."\n"
+.__("      --xml                   output Texinfo XML")."\n"
 .__("      --dvi, --dvipdf, --ps, --pdf  call texi2dvi to generate given output,
-                                after checking validity of TEXINFO-FILE.")."\n"
+                                after checking validity of TEXINFO-FILE")."\n"
 ."\n";
 
   $makeinfo_help .= __("General output options:")."\n"
 .__(
 "  -E, --macro-expand=FILE     output macro-expanded source to FILE,
-                                ignoring any \@setfilename.")."\n"
+                                ignoring any \@setfilename")."\n"
 .__(
 "      --no-headers            suppress node separators, Node: lines, and menus
                                 from Info output (thus producing plain text)
@@ -1020,10 +1087,12 @@ the behavior is identical, and does not depend on the installed name.\n")
                                 standard output by default.")."\n"
 .__(
 "      --no-split              suppress any splitting of the output;
-                                generate only one output file.")."\n"
+                                generate only one output file")."\n"
 .__(
 "      --[no-]number-sections  output chapter and sectioning numbers;
-                                default is on.")."\n"
+                                default is on")."\n"
+.__(
+"      --[no-]number-footnotes  number footnotes sequentially; default is on")."\n"
 .__(
 "  -o, --output=DEST           output to DEST.
                                 With split output, create DEST as a directory
@@ -1035,96 +1104,78 @@ the behavior is identical, and does not depend on the installed name.\n")
 .__(
 "      --disable-encoding      do not output accented and special characters
                                 in Info and plain text output based on document
-                                encoding.")."\n"
+                                encoding")."\n"
 .__(
-"      --enable-encoding       override --disable-encoding (default).")."\n"
+"      --enable-encoding       override --disable-encoding (default)")."\n"
 ."\n";
   $makeinfo_help .= sprintf(__("Options for Info and plain text:")."\n"
 .__(
-"      --fill-column=NUM       break Info lines at NUM columns (default %d).")."\n"
+"      --fill-column=NUM       break Info lines at NUM columns (default %d)")."\n"
 .__(
 "      --footnote-style=STYLE  output footnotes in Info according to STYLE:
                                 `separate' to put them in their own node;
                                 `end' to put them at the end of the node, in
-                                which they are defined (this is the default).")."\n"
+                                which they are defined (this is the default)")."\n"
 .__(
 "      --paragraph-indent=VAL  indent Info paragraphs by VAL spaces (default %d).
                                 If VAL is `none', do not indent; if VAL is
                                 `asis', preserve existing indentation.")."\n"
 .__(
-"      --split-size=NUM        split Info files at size NUM (default %d).")."\n"
+"      --split-size=NUM        split Info files at size NUM (default %d)")."\n"
 ."\n",
     _get_converter_default('FILLCOLUMN'),
     _get_converter_default('paragraphindent'),
-    _get_converter_default('SPLIT_SIZE'))
-."\n";
-  # TODO: avoid \n in translated strings, split each option in a translatable
-  # string.  Report from Benno Schulenberg
-  $makeinfo_help .= __("Options for HTML:
-      --css-include=FILE      include FILE in HTML <style> output;
-                                read stdin if FILE is -.
-      --css-ref=URL           generate CSS reference to URL.
-      --internal-links=FILE   produce list of internal links in FILE.
-      --split=SPLIT           split at SPLIT, where SPLIT may be `chapter',
-                                `section' or `node'.
-      --transliterate-file-names  use file names in ASCII transliteration.
-      --node-files            produce redirection files for nodes and 
-                                anchors; default is set only if split.\n")
-."\n";
-  # TODO: avoid \n in translated strings.  Report from Benno Schulenberg
-  $makeinfo_help .= __("Options for DVI/PS/PDF:
-      --Xopt=OPT              pass OPT to texi2dvi; can be repeated.\n")
+    _get_converter_default('SPLIT_SIZE'));
+
+  $makeinfo_help .= __("Options for HTML:")."\n"
+.__("      --css-include=FILE      include FILE in HTML <style> output;
+                                read stdin if FILE is -")."\n"
+.__("      --css-ref=URL           generate CSS reference to URL")."\n"
+.__("      --internal-links=FILE   produce list of internal links in FILE")."\n"
+.__("      --split=SPLIT           split at SPLIT, where SPLIT may be `chapter',
+                                `section' or `node'")."\n"
+.__("      --transliterate-file-names  use file names in ASCII transliteration")."\n"
+.__("      --node-files            produce redirection files for nodes and
+                                anchors; default is set only if split")
+."\n\n";
+  $makeinfo_help .= __("Options for DVI/PS/PDF:")."\n"
+.__("      --Xopt=OPT              pass OPT to texi2dvi; can be repeated")."\n"
 ."\n";
   $makeinfo_help .= __("Input file options:")."\n"
-.__(" -D VAR                       define the variable VAR, as with \@set.")."\n"
-.__(" -D 'VAR VAL'                 define VAR to VAL (one shell argument).")."\n"
-.__(" -I DIR                       append DIR to the \@include search path.")."\n"
-.__(" -P DIR                       prepend DIR to the \@include search path.")."\n"
-.__(" -U VAR                       undefine the variable VAR, as with \@clear.")."\n"
+.__(" -D VAR                       define the variable VAR, as with \@set")."\n"
+.__(" -D 'VAR VAL'                 define VAR to VAL (one shell argument)")."\n"
+.__(" -I DIR                       append DIR to the \@include search path")."\n"
+.__(" -P DIR                       prepend DIR to the \@include search path")."\n"
+.__(" -U VAR                       undefine the variable VAR, as with \@clear")."\n"
 ."\n"
 .__("Conditional processing in input:")."\n"
-.__("  --ifdocbook       process \@ifdocbook and \@docbook even if
-                      not generating Docbook.")."\n"
-.__("  --ifhtml          process \@ifhtml and \@html even if not generating HTML.")."\n"
-.__("  --ifinfo          process \@ifinfo even if not generating Info.")."\n"
-.__("  --iflatex         process \@iflatex and \@latex.")."\n"
-.__("  --ifplaintext     process \@ifplaintext even if not generating plain text.")."\n"
-.__("  --iftex           process \@iftex and \@tex.")."\n"
-.__("  --ifxml           process \@ifxml and \@xml.")."\n"
-.__("  --no-ifdocbook    do not process \@ifdocbook and \@docbook text.")."\n"
-.__("  --no-ifhtml       do not process \@ifhtml and \@html text.")."\n"
-.__("  --no-ifinfo       do not process \@ifinfo text.")."\n"
-.__("  --no-iflatex      do not process \@iflatex and \@latex text.")."\n"
-.__("  --no-ifplaintext  do not process \@ifplaintext text.")."\n"
-.__("  --no-iftex        do not process \@iftex and \@tex text.")."\n"
-.__("  --no-ifxml        do not process \@ifxml and \@xml text.")."\n"
+.__("      --ifdocbook       process \@ifdocbook and \@docbook")."\n"
+.__("      --ifhtml          process \@ifhtml and \@html")."\n"
+.__("      --ifinfo          process \@ifinfo")."\n"
+.__("      --iflatex         process \@iflatex and \@latex")."\n"
+.__("      --ifplaintext     process \@ifplaintext")."\n"
+.__("      --iftex           process \@iftex and \@tex")."\n"
+.__("      --ifxml           process \@ifxml and \@xml")."\n"
 ."\n"
-.__("  Also, for the --no-ifFORMAT options, do process \@ifnotFORMAT text.")."\n"
+.__("  By default, an --ifFORMAT setting is on only when the output format
+  is FORMAT; for example, --ifhtml is on when outputting HTML.
+  Also, when --ifFORMAT is on, \@ifnotFORMAT text is not processed.")."\n"
+."\n"
+.__("  Each --ifFORMAT option may be prefixed with \`--no-' to negate it;
+  for example, --no-ifhtml means not to process \@ifhtml or \@html text,
+  and to process \@ifnothtml text.")."\n"
 ."\n";
-  # TODO: split each line in a translatable string?
-  $makeinfo_help
-    .= __("  The defaults for the \@if... conditionals depend on the output format:
-  if generating Docbook, --ifdocbook is on and the others are off;
-  if generating HTML, --ifhtml is on and the others are off;
-  if generating Info, --ifinfo is on and the others are off;
-  if generating plain text, --ifplaintext is on and the others are off;
-  if generating LaTeX, --iflatex is on and the others are off;
-  if generating XML, --ifxml is on and the others are off.")."\n"
-."\n";
-  # TODO: avoid \n in translated strings, Report from Benno Schulenberg.
-  # TODO: split each line in a translatable string?
-  # string.  Report from Benno Schulenberg
-  $makeinfo_help .= __("Examples:
-  makeinfo foo.texi                      write Info to foo's \@setfilename
-  makeinfo --html foo.texi               write HTML to \@setfilename
-  makeinfo --xml foo.texi                write Texinfo XML to \@setfilename
-  makeinfo --docbook foo.texi            write Docbook XML to \@setfilename
-  makeinfo --plaintext foo.texi          write plain text to standard output
-  makeinfo --pdf foo.texi                write PDF using texi2dvi
-
-  makeinfo --html --no-headers foo.texi  write html without node lines, menus
-  makeinfo --number-sections foo.texi    write Info with numbered sections
-  makeinfo --no-split foo.texi           write one Info file however big\n")
+  $makeinfo_help .= __("Examples:")."\n"
+.sprintf(__("  %s foo.texi                      write Info"), $real_command_name)."\n"
+.sprintf(__("  %s --html foo.texi               write HTML"), $real_command_name)."\n"
+.sprintf(__("  %s --xml foo.texi                write Texinfo XML"), $real_command_name)."\n"
+.sprintf(__("  %s --docbook foo.texi            write Docbook XML"), $real_command_name)."\n"
+.sprintf(__("  %s --plaintext foo.texi          write plain text to standard output"), $real_command_name)."\n"
+.sprintf(__("  %s --pdf foo.texi                write PDF using texi2dvi"), $real_command_name)."\n"
+."\n"
+.sprintf(__("  %s --html --no-headers foo.texi  write html without node lines, menus"), $real_command_name)."\n"
+.sprintf(__("  %s --number-sections foo.texi    write Info with numbered sections"), $real_command_name)."\n"
+.sprintf(__("  %s --no-split foo.texi           write one Info file however big"), $real_command_name)."\n"
 ."\n";
   $makeinfo_help .= __("Email bug reports to bug-texinfo\@gnu.org,
 general questions and discussion to help-texinfo\@gnu.org.
@@ -1141,9 +1192,9 @@ my $result_options = Getopt::Long::GetOptions (
                     "$converter (GNU texinfo) $configured_version\n\n");
     print _encode_message(sprintf __(
 "Copyright (C) %s Free Software Foundation, Inc.
-License GPLv3+: GNU GPL version 3 or later <http://gnu.org/licenses/gpl.html>
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>
 This is free software: you are free to change and redistribute it.
-There is NO WARRANTY, to the extent permitted by law.\n"), "2024");
+There is NO WARRANTY, to the extent permitted by law."), "2026")."\n";
       exit 0;},
  'macro-expand|E=s' => sub { set_from_cmdline('MACRO_EXPAND', $_[1]); },
  'ifhtml!' => sub { set_expansion('html', $_[1]); },
@@ -1167,12 +1218,12 @@ There is NO WARRANTY, to the extent permitted by law.\n"), "2024");
     } else {
       die _encode_message(
            sprintf(__(
-          "%s: --footnote-style arg must be `separate' or `end', not `%s'.\n"),
-                  $real_command_name, $value));
+          "%s: --footnote-style arg must be `separate' or `end', not `%s'."),
+                  $real_command_name, $value))."\n";
     }
   },
  'split=s' => sub {  my $split = _decode_input($_[1]);
-                     if (!$possible_split{$split}) {
+                     if (!exists($possible_split{$split})) {
                        document_warn(
                          sprintf(__("%s is not a valid split possibility"),
                                  $split));
@@ -1224,7 +1275,7 @@ There is NO WARRANTY, to the extent permitted by law.\n"), "2024");
  'D=s' => sub {
     my $var = $_[1];
     my @field = split (/\s+/, $var, 2);
-    if (@field == 1) {
+    if (scalar(@field) == 1) {
       $parser_options->{'values'}->{_decode_input($var)} = 1;
       push @texi2dvi_args, "--command=\@set $var 1";
     } else {
@@ -1246,31 +1297,33 @@ There is NO WARRANTY, to the extent permitted by law.\n"), "2024");
     }
  },
  'set-customization-variable|c=s' => sub {
-   my $var_val;
-   if ($Texinfo::Common::non_decoded_customization_variables{$_[1]}) {
-     $var_val = $_[1];
-   } else {
-     $var_val = _decode_input($_[1]);
-   }
+   my $var_val = $_[1];
+   # the string is a byte string, so \w should correspond to ASCII
+   # characters only, which is good
    if ($var_val =~ s/^(\w+)\s*=?\s*//) {
      my $var = $1;
      my $value = $var_val;
-     if ($value =~ /^undef$/i) {
-       $value = undef;
-     }
-     # TODO verify that it is the best.  It is inconsistent with other
-     # customization options that have the same precedence as command
-     # line option when specified on the command line.  This is because
-     # in the manual, it is said:
-     # "The customization variable of the same name is also read; if set,
-     # that overrides an environment variable setting, but not a command-line
-     # option."
-     # If read means "read from an init file" then we could change here, but
-     # if it means "read from the command line or an init file" we should
-     # keep it as it is.
+
      if ($var eq 'TEXINFO_OUTPUT_FORMAT') {
+       $value = _decode_input($var_val);
+       # TODO verify that it is the best.  It is inconsistent with other
+       # customization options that have the same precedence as command
+       # line option when specified on the command line.  This is because
+       # in the manual, it is said:
+       # "The customization variable of the same name is also read; if set,
+       # that overrides an environment variable setting, but not a command-line
+       # option."
+       # If read means "read from an init file" then we could change here, but
+       # if it means "read from the command line or an init file" we should
+       # keep it as it is.
        set_format($value);
      } else {
+       if ($value =~ /^undef$/i) {
+         $value = undef;
+       } elsif (!exists(
+                 $Texinfo::Common::non_decoded_customization_variables{$var})) {
+         $value = _decode_input($var_val);
+       }
        set_from_cmdline($var, $value);
      }
    }
@@ -1287,8 +1340,8 @@ There is NO WARRANTY, to the extent permitted by law.\n"), "2024");
       set_from_cmdline('paragraphindent', $value);
     } else {
       die _encode_message(sprintf(
-   __("%s: --paragraph-indent arg must be numeric/`none'/`asis', not `%s'.\n"),
-                  $real_command_name, $value));
+   __("%s: --paragraph-indent arg must be numeric/`none'/`asis', not `%s'."),
+                  $real_command_name, $value)."\n");
     }
  },
  'fill-column|f=i' => sub {set_from_cmdline('FILLCOLUMN',$_[1]);},
@@ -1339,7 +1392,7 @@ if (defined($set_translations_encoding)
 sub process_config($) {
   my $conf = shift;
 
-  if (defined($conf->{'TEXI2HTML'})) {
+  if ($conf->{'TEXI2HTML'}) {
     set_format('html');
     $parser_options->{'values'}->{'texi2html'} = 1;
   }
@@ -1348,19 +1401,19 @@ sub process_config($) {
 process_config($cmdline_options);
 
 my $latex2html_file = 'latex2html.pm';
-if (defined($cmdline_options->{'HTML_MATH'})
-      and $cmdline_options->{'HTML_MATH'} eq 'l2h') {
+my $html_math_option = get_conf('HTML_MATH');
+if (defined($html_math_option) and $html_math_option eq 'l2h') {
   locate_and_load_extension_file($latex2html_file, $internal_extension_dirs);
 }
 
 my $tex4ht_file = 'tex4ht.pm';
-if (defined($cmdline_options->{'HTML_MATH'})
-      and $cmdline_options->{'HTML_MATH'} eq 't4h') {
+if (defined($html_math_option) and $html_math_option eq 't4h') {
   locate_and_load_extension_file($tex4ht_file, $internal_extension_dirs);
 }
 
 my $highlight_syntax_file = 'highlight_syntax.pm';
-if ($cmdline_options->{'HIGHLIGHT_SYNTAX'}) {
+my $highlight_syntax_option = get_conf('HIGHLIGHT_SYNTAX');
+if (defined($highlight_syntax_option) and $highlight_syntax_option ne '') {
   locate_and_load_extension_file($highlight_syntax_file,
                                  $internal_extension_dirs);
 }
@@ -1376,7 +1429,7 @@ my %test_conf = (
     'PROGRAM' => 'texi2any',
 );
 if (get_conf('TEST')) {
-  foreach my $conf (keys (%test_conf)) {
+  foreach my $conf (keys(%test_conf)) {
     $main_program_default_options->{$conf} = $test_conf{$conf};
   }
 }
@@ -1392,10 +1445,10 @@ my %format_names = (
  'texinfoxml' => 'Texinfo XML',
 );
 
-sub format_name($)
-{
+sub name_of_format($) {
   my $format = shift;
-  if ($format_names{$format}) {
+
+  if (exists($format_names{$format})) {
     return $format_names{$format};
   } else {
     return $format;
@@ -1413,29 +1466,11 @@ if (defined($ENV{'TEXINFO_OUTPUT_FORMAT'})
 }
 
 my $output_format = get_conf('TEXINFO_OUTPUT_FORMAT');
-# for a format setup with an init file
-if (defined ($formats_table{$output_format}->{'init_file'})) {
-  locate_and_load_extension_file($formats_table{$output_format}->{'init_file'},
-                                 $internal_extension_dirs);
-}
 
-if ($call_texi2dvi) {
-  if (defined(get_conf('OUTFILE')) and @ARGV > 1) {
-    die _encode_message(
-      sprintf(
- __('%s: when generating %s, only one input FILE may be specified with -o'."\n"),
-                $real_command_name, format_name($output_format)));
-  }
-} elsif($Xopt_arg_nr) {
-  document_warn(__('--Xopt option without printed output'));
-}
+sub _exit($$) {
+  my ($error_count, $opened_files) = @_;
 
-sub _exit($$)
-{
-  my $error_count = shift;
-  my $opened_files = shift;
-
-  if ($error_count and $opened_files and !get_conf('FORCE')) {
+  if ($error_count and defined($opened_files) and !get_conf('FORCE')) {
     foreach my $opened_file (keys(%$opened_files)) {
       unlink ($opened_file);
       delete $opened_files->{$opened_file};
@@ -1445,23 +1480,19 @@ sub _exit($$)
      or $error_count > get_conf('ERROR_LIMIT')));
 }
 
-sub handle_errors(@)
-{
-  my $errors = shift;
-  my $new_error_count = shift;
-  my $error_count = shift;
-  my $opened_files = shift;
+sub handle_errors($$$) {
+  my ($errors, $error_count, $opened_files) = @_;
 
-  $error_count += $new_error_count if ($new_error_count);
-  _handle_errors($errors);
+  $error_count += Texinfo::Report::count_errors($errors);
+  _output_error_messages($errors);
 
   _exit($error_count, $opened_files);
   return $error_count;
 }
 
-sub _handle_errors($)
-{
+sub _output_error_messages($) {
   my $errors = shift;
+
   foreach my $error_message (@$errors) {
     if ($error_message->{'type'} eq 'error' or !get_conf('NO_WARN')) {
       my $s = '';
@@ -1490,11 +1521,9 @@ sub _handle_errors($)
 # If the file overwriting becomes an error, should increase $ERROR_COUNT.
 sub merge_opened_files($$$)
 {
-  my $error_count = shift;
-  my $opened_files = shift;
-  my $newly_opened_files = shift;
+  my ($error_count, $opened_files, $newly_opened_files) = @_;
 
-  if ($newly_opened_files) {
+  if (defined($newly_opened_files)) {
     foreach my $opened_file (sort(keys(%$newly_opened_files))) {
       # NOTE paths are not normalized, therefore different paths names
       # that refers to the same file will not trigger the message.
@@ -1526,20 +1555,20 @@ Texinfo::Convert::Utils->import();
 
 if (not get_conf('TEST') and $Texinfo::ModulePath::texinfo_uninstalled) {
   push @texinfo_language_config_dirs,
-    join('/', ($Texinfo::ModulePath::top_srcdir, 'util'));
+    join('/', ($Texinfo::ModulePath::t2a_srcdir, $updir, 'util'));
 }
 
 if ($Texinfo::ModulePath::texinfo_uninstalled) {
-  my $locales_dir = File::Spec->catdir($Texinfo::ModulePath::tp_builddir,
-                                       'LocaleData');
+  my $locales_dir
+     = join('/', ($Texinfo::ModulePath::t2a_builddir, 'LocaleData'));
   if (-d $locales_dir) {
     Texinfo::Translations::configure($locales_dir, $strings_textdomain);
   } else {
     warn "Locales dir for document strings not found\n";
   }
 } else {
-  Texinfo::Translations::configure(File::Spec->catdir($datadir, 'locale'),
-                              $strings_textdomain);
+  my $locales_dir = join('/', ($datadir, 'locale'));
+  Texinfo::Translations::configure($locales_dir, $strings_textdomain);
 }
 
 my %tree_transformations;
@@ -1555,6 +1584,12 @@ if (get_conf('TREE_TRANSFORMATIONS')) {
   }
 }
 
+# for a format setup with an init file
+if (exists($formats_table{$output_format}->{'init_file'})) {
+  locate_and_load_extension_file($formats_table{$output_format}->{'init_file'},
+                                 $internal_extension_dirs);
+}
+
 # in general the format name is the format being converted.  If this is
 # not the case, the converted format is set here.  For example, for
 # the epub3 format, the converted format is html.  The converted format
@@ -1562,7 +1597,7 @@ if (get_conf('TREE_TRANSFORMATIONS')) {
 # this means that the module associated with the converted format in
 # $format_table will be used to find the converter methods.
 my $converted_format = $output_format;
-if ($formats_table{$output_format}->{'converted_format'}) {
+if (exists($formats_table{$output_format}->{'converted_format'})) {
   $converted_format = $formats_table{$output_format}->{'converted_format'};
 }
 
@@ -1570,10 +1605,11 @@ if (get_conf('SPLIT') and !$formats_table{$converted_format}->{'split'}) {
   if ($converted_format ne $output_format) {
     document_warn(sprintf(
               __('ignoring splitting for converted format %s (for %s)'),
-                format_name($converted_format), format_name($output_format)));
+                name_of_format($converted_format),
+                name_of_format($output_format)));
   } else {
     document_warn(sprintf(__('ignoring splitting for format %s'),
-                          format_name($converted_format)));
+                          name_of_format($converted_format)));
   }
   set_from_cmdline('SPLIT', '');
 }
@@ -1584,7 +1620,26 @@ foreach my $ignored_format (keys(%ignored_formats)) {
 }
 add_to_option_list('EXPANDED_FORMATS', [sort(keys(%$default_expanded_formats))]);
 
-if (defined($formats_table{$converted_format}->{'module'})) {
+if ($call_texi2dvi) {
+  if (defined(get_conf('OUTFILE')) and @ARGV > 1) {
+    die _encode_message(
+      sprintf(
+ __('%s: when generating %s, only one input FILE may be specified with -o')."\n",
+                $real_command_name, name_of_format($output_format)));
+  }
+} elsif($Xopt_arg_nr) {
+  document_warn(__('--Xopt option without printed output'));
+}
+
+# special case, show all the built in HTML CSS rules and exit
+if (get_conf('SHOW_BUILTIN_CSS_RULES')) {
+  require Texinfo::Convert::HTML;
+  print STDOUT Texinfo::Convert::HTML::builtin_default_css_text();
+  exit(0);
+}
+
+
+if (exists($formats_table{$converted_format}->{'module'})) {
   # Speed up initialization by only loading the module we need.
   my $module = $formats_table{$converted_format}->{'module'};
   eval "require $module";
@@ -1609,14 +1664,16 @@ if (defined($formats_table{$converted_format}->{'module'})) {
 # even if the command line higher precedence option is set in case
 # command line is set_format_menu_from_cmdline_header_option.
 my $conversion_format_menu_default;
-if (defined($formats_table{$converted_format}->{'module'})) {
+if (exists($formats_table{$converted_format}->{'module'})) {
   my $converter_class = $formats_table{$converted_format}->{'module'};
   # $cmdline_options is passed to have command line settings, here
   # in practice TEXI2HTML set, for conversion to HTML to select
   # possibly different customization variable values.
   my $converter_defaults
      = $converter_class->converter_defaults($cmdline_options);
-  if (defined($converter_defaults->{'FORMAT_MENU'})) {
+  # some converters may return undef for $converter_defaults (Text for example)
+  if ($converter_defaults
+      and defined($converter_defaults->{'FORMAT_MENU'})) {
     # could be done for other customization options
     set_main_program_default('FORMAT_MENU',
                              $converter_defaults->{'FORMAT_MENU'});
@@ -1655,22 +1712,19 @@ foreach my $parser_settable_option (@parser_settable_options) {
   }
 }
 
-# special case, show all the built in HTML CSS rules and exit
-if (get_conf('SHOW_BUILTIN_CSS_RULES')) {
-  require Texinfo::Convert::HTML;
-  print STDOUT Texinfo::Convert::HTML::builtin_default_css_text();
-  exit(0);
-}
-
 # Main processing, process all the files given on the command line
 # Note that the input file names are binary strings and are not decoded
 my @input_files = @ARGV;
-# use STDIN if not a tty, like makeinfo does
-@input_files = ('-') if (!scalar(@input_files) and !-t STDIN);
+# use STDIN if not a tty
+@input_files = ('-') if (!scalar(@input_files) and !-t STDIN
+                         and !$call_texi2dvi);
+
+my $input_files_nr = scalar(@input_files);
+
 die _encode_message(
-    sprintf(__("%s: missing file argument.\n"), $real_command_name)
-   .sprintf(__("Try `%s --help' for more information.\n"), $real_command_name))
-     unless (scalar(@input_files) >= 1);
+    sprintf(__("%s: missing file argument.")."\n", $real_command_name)
+   .sprintf(__("Try `%s --help' for more information.")."\n", $real_command_name))
+     unless ($input_files_nr >= 1);
 
 # XS parser and not explicitly unset
 my $XS_structuring = Texinfo::XSLoader::XS_structuring_enabled();
@@ -1684,13 +1738,17 @@ if (defined($ENV{TEXINFO_XS_EXTERNAL_FORMATTING})
   set_from_cmdline('XS_EXTERNAL_FORMATTING', 1);
 }
 
-my $file_number = -1;
+my $remove_references = 0;
+my $test_level = get_conf('TEST');
+$remove_references = 1 if (defined($test_level) and $test_level > 1);
+
+my $file_index = -1;
 my %opened_files;
 my %main_unclosed_files;
 my $error_count = 0;
 # main processing
-while(@input_files) {
-  $file_number++;
+while (@input_files) {
+  $file_index++;
   my $input_file_arg = shift(@input_files);
   my $input_file_name;
   if ($input_file_arg =~ /\.info$/) {
@@ -1699,7 +1757,8 @@ while(@input_files) {
       my $corrected = $basename;
       $corrected =~ s/\.info$/.texi/;
       document_warn(sprintf(
-          __('input file %s; did you mean %s?'), $basename, $corrected));
+          __('input file %s; did you mean %s?'), _decode_input($basename),
+                    _decode_input($corrected)));
   }
   # try to concatenate with different suffixes. The last suffix is ''
   # such that the plain file name is checked.
@@ -1713,12 +1772,17 @@ while(@input_files) {
   $input_file_name = $input_file_arg if (!defined($input_file_name));
 
   my ($input_filename, $input_directory, $suffix) = fileparse($input_file_name);
+  my $canon_input_dir;
   if (!defined($input_directory) or $input_directory eq '') {
     $input_directory = $curdir;
+    $canon_input_dir = $curdir;
+  } else {
+    $canon_input_dir
+      = Texinfo::Common::file_separator_canonpath($input_directory);
   }
 
-  my $input_file_base = $input_file_name;
-  $input_file_base =~ s/\.te?x(i|info)?$//;
+  #my $input_file_base = $input_file_name;
+  #$input_file_base =~ s/\.te?x(i|info)?$//;
 
   # a shallow copy is not sufficient for arrays and hashes to make
   # sure that the $parser_options are not modified if $parser_file_options
@@ -1727,7 +1791,7 @@ while(@input_files) {
 
   my @prepended_include_directories = ($curdir);
   push @prepended_include_directories, $input_directory
-      if ($input_directory ne $curdir);
+      if ($canon_input_dir ne $curdir);
   @prepended_include_directories =
     (@prepend_dirs, @prepended_include_directories);
 
@@ -1736,47 +1800,6 @@ while(@input_files) {
 
   my $parser = Texinfo::Parser::parser($parser_file_options);
   my $document = $parser->parse_texi_file($input_file_name);
-
-  # Get the tree object.  Note that if XS structuring in on, the argument
-  # prevents the tree being built as a Perl structure at this stage; only
-  # a "handle" is returned.
-  my $tree = $document->tree($XS_structuring);
-
-  if (defined($tree)
-      and (defined(get_conf('DUMP_TREE'))
-           or (get_conf('DEBUG') and get_conf('DEBUG') >= 10))) {
-    my $tree = $document->tree();
-    # this is very wrong, but a way to avoid a spurious warning.
-    no warnings 'once';
-    local $Data::Dumper::Purity = 1;
-    no warnings 'once';
-    local $Data::Dumper::Indent = 1;
-    no warnings 'once';
-    local $Data::Dumper::Sortkeys = 1;
-    print STDERR Data::Dumper->Dump([$tree]);
-  }
-
-  if (!defined($tree)) {
-    handle_errors($document->parser_errors(), $error_count, \%opened_files);
-    goto NEXT;
-  }
-
-  if ($output_format eq 'parse') {
-    handle_errors($document->parser_errors(), $error_count, \%opened_files);
-    goto NEXT;
-  }
-
-  my $document_information = $document->global_information();
-  if (get_conf('TRACE_INCLUDES')) {
-    handle_errors($document->parser_errors(), $error_count, \%opened_files);
-    my $included_file_paths = $document_information->{'included_files'};
-    if (defined($included_file_paths)) {
-      foreach my $included_file (@$included_file_paths) {
-        print STDOUT "$included_file\n";
-      }
-    }
-    goto NEXT;
-  }
 
   # setup a configuration Perl object which defines get_conf and set_conf,
   # use the main program customization information with per-document
@@ -1788,22 +1811,20 @@ while(@input_files) {
   # information.
   #
   # OUTPUT_ENCODING_NAME is set in set_output_encoding and accessed
-  # in set_output_perl_encoding.
-  # OUTPUT_PERL_ENCODING is set in set_output_perl_encoding and
-  # accessed in output_files_open_out for the MACRO_EXPAND file name.
+  # in output_files_open_out.
   # The following variables are used in Structuring/Transformations:
   # novalidate, FORMAT_MENU, CHECK_NORMAL_MENU_STRUCTURE,
   # CHECK_MISSING_MENU_ENTRY.  And DEBUG.
-  # documentlanguage is used in Structuring/Transformations for
-  # translations.
+  # documentlanguage and COMMAND_LINE_ENCODING is used in
+  # Structuring/Transformations for translations.
   my $main_configuration = Texinfo::MainConfig::new();
 
+  my $document_information = $document->global_information();
   # encoding is needed for output files
   # documentlanguage is needed for gdt() in regenerate_master_menu
   Texinfo::Common::set_output_encoding($main_configuration, $document);
-  Texinfo::Common::set_output_perl_encoding($main_configuration);
   if (not defined($main_configuration->get_conf('documentlanguage'))
-      and defined ($document_information->{'documentlanguage'})) {
+      and defined($document_information->{'documentlanguage'})) {
     $main_configuration->set_conf('documentlanguage',
                                   $document_information->{'documentlanguage'});
   }
@@ -1818,12 +1839,91 @@ while(@input_files) {
   $document->register_document_options($document_options);
 
 
-  if (defined(get_conf('MACRO_EXPAND')) and $file_number == 0) {
+  # Get the tree object.  Note that if XS structuring in on, the argument
+  # prevents the tree being built as a Perl structure at this stage; only
+  # a "handle" is returned.
+  my $tree = $document->tree($XS_structuring);
+
+  if (defined($tree)
+      and (get_conf('DUMP_TREE')
+           or (get_conf('DEBUG') and get_conf('DEBUG') >= 10))) {
+    my $tree = $document->tree();
+    my $input_file_names_encoding
+      = Texinfo::Common::input_file_name_encoding(
+                 get_conf('INPUT_FILE_NAME_ENCODING'),
+                 get_conf('DOC_ENCODING_FOR_INPUT_FILE_NAME'),
+                 get_conf('LOCALE_ENCODING'), $document);
+    my $printed_tree
+      = Texinfo::ManipulateTree::tree_print_details($tree,
+                     $input_file_names_encoding, $test_level);
+    my $output_encoding = $document->get_conf('OUTPUT_ENCODING_NAME');
+    if (defined($output_encoding)) {
+      $printed_tree = Encode::encode($output_encoding, $printed_tree);
+      if ($output_encoding ne 'utf-8') {
+        $printed_tree = "OUTPUT_ENCODING: $output_encoding\n" .$printed_tree;
+      }
+    }
+    my $dump_tree = get_conf('DUMP_TREE');
+    # TODO the 1 is for backward compatibility when DUMP_TREE was
+    # an integer flag.  Changed in 2025.  No need to keep it forever,
+    # in documentation, it was said to be kept for one release.
+    if (!defined($dump_tree) or $dump_tree eq 1 or $dump_tree eq '-') {
+      print STDERR $printed_tree;
+    } else {
+      my $dump_tree_name = _decode_input($dump_tree);
+      if (!open(FH, '>', $dump_tree)) {
+        document_warn(sprintf(__("could not open %s for writing: %s"),
+                                 $dump_tree_name, $!));
+      } else {
+        print FH $printed_tree;
+        if (!close(FH)) {
+          document_warn(sprintf(__("error on closing tree dump file %s: %s"),
+                                   $dump_tree_name, $!));
+        }
+      }
+    }
+    ## this is very wrong, but a way to avoid a spurious warning.
+    #no warnings 'once';
+    #local $Data::Dumper::Purity = 1;
+    #no warnings 'once';
+    #local $Data::Dumper::Indent = 1;
+    #no warnings 'once';
+    #local $Data::Dumper::Sortkeys = 1;
+    #print STDERR Data::Dumper->Dump([$tree]);
+  }
+
+  if (!defined($tree)) {
+    $error_count
+      = handle_errors($document->parser_errors(), $error_count,
+                      \%opened_files);
+    goto NEXT;
+  }
+
+  if ($output_format eq 'parse') {
+    $error_count
+      = handle_errors($document->parser_errors(), $error_count,
+                      \%opened_files);
+    goto NEXT;
+  }
+
+  if (get_conf('TRACE_INCLUDES')) {
+    $error_count
+     = handle_errors($document->parser_errors(), $error_count,
+                     \%opened_files);
+    my $included_file_paths = $document_information->{'included_files'};
+    if (defined($included_file_paths)) {
+      foreach my $included_file (@$included_file_paths) {
+        print STDOUT "$included_file\n";
+      }
+    }
+    goto NEXT;
+  }
+
+  if (defined(get_conf('MACRO_EXPAND')) and $file_index == 0) {
     require Texinfo::Convert::Texinfo;
     Texinfo::Convert::Texinfo->import();
     # if convert_to_texinfo is not XS code get Perl tree.
-    if (not (defined $ENV{TEXINFO_XS_CONVERT}
-             and $ENV{TEXINFO_XS_CONVERT} eq '1')) {
+    if (not Texinfo::XSLoader::XS_convert_enabled()) {
       $tree = $document->tree();
     }
     my $texinfo_text = Texinfo::Convert::Texinfo::convert_to_texinfo($tree);
@@ -1836,21 +1936,26 @@ while(@input_files) {
     # in this files_information is not checked as this cannot happen.
     my ($macro_expand_fh, $error_message)
           = Texinfo::Convert::Utils::output_files_open_out(
-                          $macro_expand_files_information, $document,
-                          $encoded_macro_expand_file_name);
+                          $macro_expand_files_information,
+                          $encoded_macro_expand_file_name, undef,
+                      $document->get_conf('OUTPUT_ENCODING_NAME'));
     my $error_macro_expand_file;
     if (defined($macro_expand_fh)) {
       print $macro_expand_fh $texinfo_text;
-      Texinfo::Convert::Utils::output_files_register_closed(
-                             $macro_expand_files_information,
-                             $encoded_macro_expand_file_name);
-      if (!close($macro_expand_fh)) {
-        document_warn(sprintf(__("error on closing macro expand file %s: %s\n"),
-                              $macro_expand_file_name, $!));
-        $error_macro_expand_file = 1;
+      if ($macro_expand_file_name ne '-') {
+        if (!close($macro_expand_fh)) {
+          document_warn(sprintf(__("error on closing macro expand file %s: %s"),
+                                $macro_expand_file_name, $!));
+          $error_macro_expand_file = 1;
+        }
+        Texinfo::Convert::Utils::output_files_register_closed(
+                               $macro_expand_files_information,
+                               $encoded_macro_expand_file_name);
+      } else {
+        $main_unclosed_files{$macro_expand_file_name} = $macro_expand_fh;
       }
     } else {
-      document_warn(sprintf(__("could not open %s for writing: %s\n"),
+      document_warn(sprintf(__("could not open %s for writing: %s"),
                             $macro_expand_file_name, $error_message));
       $error_macro_expand_file = 1;
     }
@@ -1863,27 +1968,40 @@ while(@input_files) {
 
     # we do not need to go through unclosed files of
     # $macro_expand_files_information as we know that the file is
-    # already closed if needed.
+    # already closed if needed, or registered in main_unclosed_files.
     if ($error_macro_expand_file) {
       $error_count++;
       _exit($error_count, \%opened_files);
     }
   }
   if (get_conf('DUMP_TEXI')
-      or $formats_table{$output_format}->{'texi2dvi_format'}) {
-    handle_errors($document->parser_errors(), $error_count, \%opened_files);
+      or exists($formats_table{$output_format}->{'texi2dvi_format'})) {
+    $error_count = handle_errors($document->parser_errors(), $error_count,
+                                 \%opened_files);
     goto NEXT;
   }
 
-  if ($formats_table{$converted_format}->{'relate_index_entries_to_table_items'}
+  if (!$XS_structuring) {
+    # rebuild every information associated to the document, such that
+    # no flags of modified structure in C are set and XS code called
+    # to get document structures directly returns the Perl data.
+    $tree = Texinfo::Document::build_tree($tree);
+  }
+
+  if ($tree_transformations{'fill_gaps_in_sectioning'}) {
+    Texinfo::Transformations::fill_gaps_in_sectioning_in_document($document);
+  }
+
+  if (exists($formats_table{$converted_format}->{'relate_index_entries_to_table_items'})
       or $tree_transformations{'relate_index_entries_to_table_items'}) {
-    Texinfo::ManipulateTree::relate_index_entries_to_table_items_in_tree(
+    Texinfo::ManipulateTree::relate_index_entries_to_table_items_in_document(
                                                                  $document);
   }
 
-  if ($formats_table{$converted_format}->{'move_index_entries_after_items'}
+  if (exists($formats_table{$converted_format}->{'move_index_entries_after_items'})
       or $tree_transformations{'move_index_entries_after_items'}) {
-    Texinfo::ManipulateTree::move_index_entries_after_items_in_tree($tree);
+    Texinfo::ManipulateTree::move_index_entries_after_items_in_document(
+                                                                 $document);
   }
 
   if ($tree_transformations{'insert_nodes_for_sectioning_commands'}) {
@@ -1895,20 +2013,14 @@ while(@input_files) {
   # information obtained through Texinfo::Structuring
   # and useful in converters.
   # every format needs the sectioning structure
-  my $sections_list
-            = Texinfo::Structuring::sectioning_structure($document);
+  Texinfo::Structuring::sectioning_structure($document);
 
-  if ($sections_list) {
-    Texinfo::Document::register_document_sections_list($document,
-                                                       $sections_list);
-  }
-
-  if (!$formats_table{$converted_format}->{'no_warn_non_empty_parts'}) {
+  if (!exists($formats_table{$converted_format}->{'no_warn_non_empty_parts'})) {
     Texinfo::Structuring::warn_non_empty_parts($document);
   }
 
   if ($tree_transformations{'complete_tree_nodes_menus'}) {
-    Texinfo::Transformations::complete_tree_nodes_menus($tree);
+    Texinfo::Transformations::complete_tree_nodes_menus_in_document($document);
   } elsif ($tree_transformations{'complete_tree_nodes_missing_menu'}) {
     Texinfo::Transformations::complete_tree_nodes_missing_menu($document);
   }
@@ -1917,9 +2029,8 @@ while(@input_files) {
     Texinfo::Transformations::regenerate_master_menu($document);
   }
 
-  if ($formats_table{$converted_format}->{'nodes_tree'}) {
-    my $nodes_list = Texinfo::Structuring::nodes_tree($document);
-    Texinfo::Document::register_document_nodes_list($document, $nodes_list);
+  if (exists($formats_table{$converted_format}->{'nodes_tree'})) {
+    Texinfo::Structuring::construct_nodes_tree($document);
 
     # With this condition, menu is the default for 'FORMAT_MENU'.
     # However, this can only happen if
@@ -1931,34 +2042,68 @@ while(@input_files) {
     # is never used.
     if (not defined(get_conf('FORMAT_MENU'))
         or get_conf('FORMAT_MENU') eq 'menu') {
-      Texinfo::Structuring::set_menus_node_directions($document);
-
+      Texinfo::Structuring::check_node_tree_menu_structure($document);
       Texinfo::Structuring::complete_node_tree_with_menus($document);
 
       Texinfo::Structuring::check_nodes_are_referenced($document);
     }
   }
-  if ($formats_table{$converted_format}->{'floats'}) {
+  if (exists($formats_table{$converted_format}->{'floats'})) {
     Texinfo::Structuring::number_floats($document);
   }
 
   # do it now to get error messages here
-  if ($formats_table{$converted_format}->{'setup_index_entries_sort_strings'}) {
-    Texinfo::Document::setup_indices_sort_strings($document, $document);
+  if (exists($formats_table{$converted_format}->{'setup_index_entries_sort_strings'})) {
+    Texinfo::Document::setup_indices_sort_strings($document, undef);
   }
 
   #Texinfo::Document::rebuild_document($document);
 
   # parser errors
-  my ($errors, $new_error_count) = $document->parser_errors();
-  $error_count += $new_error_count if ($new_error_count);
+  my $errors = $document->parser_errors();
   # document/structuring errors
-  my ($document_errors, $document_error_count) = $document->errors();
-  $error_count += $document_error_count if ($document_error_count);
+  my $document_errors = $document->errors();
   push @$errors, @$document_errors;
 
-  _handle_errors($errors);
-  _exit($error_count, \%opened_files);
+  $error_count = handle_errors($errors,
+                               $error_count, \%opened_files);
+
+  if (get_conf('DUMP_STRUCTURE')
+      or (get_conf('DEBUG') and get_conf('DEBUG') >= 20)) {
+    my $tree = $document->tree();
+    my $input_file_names_encoding
+      = Texinfo::Common::input_file_name_encoding(
+                 get_conf('INPUT_FILE_NAME_ENCODING'),
+                 get_conf('DOC_ENCODING_FOR_INPUT_FILE_NAME'),
+                 get_conf('LOCALE_ENCODING'), $document);
+    my $printed_tree
+      = Texinfo::ManipulateTree::tree_print_details($tree,
+                         $input_file_names_encoding, $test_level);
+    my $output_encoding = $document->get_conf('OUTPUT_ENCODING_NAME');
+    if (defined($output_encoding)) {
+      $printed_tree = Encode::encode($output_encoding, $printed_tree);
+      if ($output_encoding ne 'utf-8') {
+        $printed_tree = "OUTPUT_ENCODING: $output_encoding\n" .$printed_tree;
+      }
+    }
+    my $dump_structure = get_conf('DUMP_STRUCTURE');
+    if (!defined($dump_structure) or $dump_structure eq '-') {
+      print STDERR $printed_tree;
+    } else {
+      my $dump_structure_name = _decode_input($dump_structure);
+      if (!open(FH, '>', $dump_structure)) {
+        document_warn(sprintf(__("could not open %s for writing: %s"),
+                                 $dump_structure_name, $!));
+      } else {
+        print FH $printed_tree;
+        if (!close(FH)) {
+          document_warn(
+           sprintf(__("error on closing structure dump file %s: %s"),
+                                   $dump_structure_name, $!));
+        }
+      }
+    }
+  }
 
   if ($output_format eq 'structure') {
     goto NEXT;
@@ -1968,13 +2113,10 @@ while(@input_files) {
   # are modified
   my $file_cmdline_options = Storable::dclone($cmdline_options);
 
-  if ($file_number != 0) {
-    delete $file_cmdline_options->{'OUTFILE'}
-       if exists($file_cmdline_options->{'OUTFILE'});
-    delete $file_cmdline_options->{'PREFIX'}
-       if exists($file_cmdline_options->{'PREFIX'});
-    delete $file_cmdline_options->{'SUBDIR'}
-       if (exists($file_cmdline_options->{'SUBDIR'}) and get_conf('SPLIT'));
+  if ($file_index != 0) {
+    delete $file_cmdline_options->{'OUTFILE'};
+    delete $file_cmdline_options->{'PREFIX'};
+    delete $file_cmdline_options->{'SUBDIR'} if (get_conf('SPLIT'));
   }
   # the code in Texinfo::Config makes sure that the keys appear only
   # once in these three hashes.
@@ -1997,7 +2139,7 @@ while(@input_files) {
 
   my @prepended_texinfo_language_directories = ($curdir);
   push @prepended_texinfo_language_directories, $input_directory
-      if ($input_directory ne $curdir);
+      if ($canon_input_dir ne $curdir);
 
   unshift @{$converter_options->{'TEXINFO_LANGUAGE_DIRECTORIES'}},
            @prepended_texinfo_language_directories;
@@ -2006,24 +2148,19 @@ while(@input_files) {
         ->{'converter'}}($converter_options);
   $converter->output($document);
 
-  my $converter_registrar = Texinfo::Report::new();
   my $converter_errors = $converter->get_converter_errors();
-  if (defined($converter_errors)) {
-    foreach my $error (@$converter_errors) {
-      $converter_registrar->add_formatted_message($error);
-    }
-  }
 
   my $converter_opened_files
     = Texinfo::Convert::Utils::output_files_opened_files(
                     $converter->output_files_information());
   $error_count = merge_opened_files($error_count, \%opened_files,
                                     $converter_opened_files);
-  handle_errors($converter_registrar->errors(), $error_count, \%opened_files);
+  $error_count = handle_errors($converter_errors,
+                               $error_count, \%opened_files);
   my $converter_unclosed_files
        = Texinfo::Convert::Utils::output_files_unclosed_files(
                                $converter->output_files_information());
-  if ($converter_unclosed_files) {
+  if (defined($converter_unclosed_files)) {
     foreach my $unclosed_file (keys(%$converter_unclosed_files)) {
       my $fh = $converter_unclosed_files->{$unclosed_file};
       # undefined file handle means that the path comes from XS (normally
@@ -2042,7 +2179,7 @@ while(@input_files) {
         $main_unclosed_files{$unclosed_file} = $fh;
       } else {
         if (!close($fh)) {
-          warn(sprintf(__("%s: error on closing %s: %s\n"),
+          warn(sprintf(__("%s: error on closing %s: %s")."\n",
                            $real_command_name, $unclosed_file, $!));
           $error_count++;
           _exit($error_count, \%opened_files);
@@ -2050,11 +2187,14 @@ while(@input_files) {
       }
     }
   }
+  # Reset now that we got the information.  Could be important if we reused
+  # the converter.
+  Texinfo::Convert::Utils::output_files_reset(
+                        $converter->output_files_information());
 
-  if (defined(get_conf('INTERNAL_LINKS')) and $file_number == 0
-      and $formats_table{$converted_format}->{'internal_links'}) {
-    my $internal_links_text
-      = $converter->output_internal_links();
+  if (defined(get_conf('INTERNAL_LINKS')) and $file_index == 0
+      and exists($formats_table{$converted_format}->{'internal_links'})) {
+    my $internal_links_text = $converter->output_internal_links();
     # always create a file, even if empty.
     $internal_links_text = '' if (!defined($internal_links_text));
     my $encoded_internal_links_file_name = get_conf('INTERNAL_LINKS');
@@ -2066,22 +2206,27 @@ while(@input_files) {
     # in this files_information is not checked as this cannot happen.
     my ($internal_links_fh, $error_message)
             = Texinfo::Convert::Utils::output_files_open_out(
-                              $internal_links_files_information, $converter,
-                              $encoded_internal_links_file_name);
+                              $internal_links_files_information,
+                              $encoded_internal_links_file_name, undef,
+                              $converter->get_conf('OUTPUT_ENCODING_NAME'));
     my $error_internal_links_file;
-    if (defined ($internal_links_fh)) {
+    if (defined($internal_links_fh)) {
       print $internal_links_fh $internal_links_text;
 
-      if (!close ($internal_links_fh)) {
-        warn(sprintf(__("%s: error on closing internal links file %s: %s\n"),
+      if ($internal_links_file_name ne '-') {
+        if (!close($internal_links_fh)) {
+      warn(sprintf(__("%s: error on closing internal links file %s: %s")."\n",
                       $real_command_name, $internal_links_file_name, $!));
-        $error_internal_links_file = 1;
-      }
-      Texinfo::Convert::Utils::output_files_register_closed(
+          $error_internal_links_file = 1;
+        }
+        Texinfo::Convert::Utils::output_files_register_closed(
                                      $internal_links_files_information,
                                      $encoded_internal_links_file_name);
+      } else {
+        $main_unclosed_files{$internal_links_file_name} = $internal_links_fh;
+      }
     } else {
-      warn(sprintf(__("%s: could not open %s for writing: %s\n"),
+      warn(sprintf(__("%s: could not open %s for writing: %s")."\n",
                       $real_command_name, $internal_links_file_name,
                       $error_message));
       $error_internal_links_file = 1;
@@ -2095,7 +2240,7 @@ while(@input_files) {
                                 \%opened_files, $internal_links_opened_file);
     # we do not need to go through unclosed files of
     # $internal_links_files_information as we know that the file is
-    # already closed if needed.
+    # already closed if needed, or registered in main_unclosed_files.
 
     if ($error_internal_links_file) {
       $error_count++;
@@ -2103,13 +2248,48 @@ while(@input_files) {
     }
   }
 
-  # Texinfo::Converter::Text does not define it. Alternatively could be
-  # a mandated part of the converter API
-  if ($converter->can('reset_converter')) {
-    $converter->reset_converter();
+  # To debug the state of the output units lists after the destruction of
+  # the converter, get output units lists before they are destroyed.
+  # This adds a reference, so the problem should be diagnosed
+  # before enabling this code.  This is mainly relevant with XS,
+  # see below.
+  #my @output_units_lists;
+  #if (defined($test_level) and $test_level > 1) {
+  #  @output_units_lists = $converter->XS_get_output_units_lists();
+  #}
+
+  # Texinfo::Converter::Text does not define it.
+  # If the program is about to exit, all the memory will be released,
+  # so we only cleanup at all if TEST is set.
+  if (($test_level or $file_index < $input_files_nr -1)
+      and $converter->can('converter_remove_output_units')) {
+    $converter->converter_remove_output_units();
   }
 
-  if (defined(get_conf('SORT_ELEMENT_COUNT')) and $file_number == 0) {
+  # When the output units are created from XS, they are not registered
+  # in the Converter output units lists, so there is no place in the Perl code
+  # where the output units can be accessed easily to have Devel::FindRef::track
+  # called on them, although this is very handy if, with TEST > 1, the
+  # XS/C code showed remaining references when checking refcounts.
+  #
+  # It is possible to call Devel::FindRef::track here, for that
+  # the output_units_lists need to have been gathered before.  Then it is
+  # possible to go through them:
+  #if (defined($test_level) and $test_level > 1) {
+  #  my $index = -1;
+  #  foreach my $output_unit_list (@output_units_lists) {
+  #    $index++;
+  #    next unless(defined($output_unit_list));
+  #    print STDERR "OUTPUT UNITS LIST $index $output_unit_list\n";
+  #    foreach my $output_unit (@$output_unit_list) {
+  #      print STDERR "FROM XS $output_unit ".Devel::Peek::SvREFCNT($output_unit).
+  #     " HV: ".Devel::Refcount::refcount($output_unit)."\n"
+  #      .Devel::FindRef::track($output_unit)."\n";
+  #    }
+  #  }
+  #}
+
+  if (defined(get_conf('SORT_ELEMENT_COUNT')) and $file_index == 0) {
     require Texinfo::Convert::TextContent;
     my $sort_element_converter_options = { %$main_program_default_options,
                                            %$init_files_options,
@@ -2127,7 +2307,7 @@ while(@input_files) {
     # Since $converted_format is used above for ->{'nodes_tree'}, use it
     # here again.
     my $use_sections
-        = (! $formats_table{$converted_format}->{'nodes_tree'}
+        = (! exists($formats_table{$converted_format}->{'nodes_tree'})
            or (defined($converter_element_count->get_conf('USE_NODES'))
                        and !$converter_element_count->get_conf('USE_NODES')));
     my ($sorted_name_counts_array, $sort_element_count_text)
@@ -2144,22 +2324,28 @@ while(@input_files) {
     # in this files_information is not checked as this cannot happen.
     my ($sort_element_count_fh, $error_message)
                 = Texinfo::Convert::Utils::output_files_open_out(
-                       $sort_elem_files_information, $converter_element_count,
-                                        $encoded_sort_element_count_file_name);
+                                        $sort_elem_files_information,
+                               $encoded_sort_element_count_file_name, undef,
+                   $converter_element_count->get_conf('OUTPUT_ENCODING_NAME'));
     my $error_sort_element_count_file;
-    if (defined ($sort_element_count_fh)) {
+    if (defined($sort_element_count_fh)) {
       print $sort_element_count_fh $sort_element_count_text;
 
-      if (!close ($sort_element_count_fh)) {
-        warn(sprintf(__("%s: error on closing elements size file %s: %s\n"),
+      if ($sort_element_count_file_name ne '-') {
+        if (!close($sort_element_count_fh)) {
+      warn(sprintf(__("%s: error on closing elements size file %s: %s")."\n",
                       $real_command_name, $sort_element_count_file_name, $!));
-        $error_sort_element_count_file = 1;
+          $error_sort_element_count_file = 1;
+        }
+        Texinfo::Convert::Utils::output_files_register_closed(
+                                    $sort_elem_files_information,
+                                    $encoded_sort_element_count_file_name);
+      } else {
+        $main_unclosed_files{$sort_element_count_file_name}
+          = $sort_element_count_fh;
       }
-      Texinfo::Convert::Utils::output_files_register_closed(
-                                        $sort_elem_files_information,
-                                        $encoded_sort_element_count_file_name);
     } else {
-      warn(sprintf(__("%s: could not open %s for writing: %s\n"),
+      warn(sprintf(__("%s: could not open %s for writing: %s")."\n",
                     $real_command_name, $sort_element_count_file_name, $!));
       $error_sort_element_count_file = 1;
     }
@@ -2171,10 +2357,11 @@ while(@input_files) {
            = merge_opened_files($error_sort_element_count_file,
                       \%opened_files, $sort_element_count_file_opened_file);
 
-    $converter_element_count->destroy();
+    $converter_element_count->converter_remove_output_units();
+    $converter_element_count->destroy_converter();
     # we do not need to go through unclosed files of
     # $sort_elem_files_information as we know that the file is
-    # already closed if needed.
+    # already closed if needed, or registered in main_unclosed_files.
 
     if ($error_sort_element_count_file) {
       $error_count++;
@@ -2182,26 +2369,55 @@ while(@input_files) {
     }
   }
 
-  $converter->destroy();
+  if ($test_level or $file_index < $input_files_nr -1) {
+    $converter->destroy_converter();
+  }
+
  NEXT:
-  Texinfo::Document::remove_document($document) if defined($document);
+  $parser->release();
+  $parser = undef;
+
+  if ($test_level or $file_index < $input_files_nr -1) {
+    # Destroying the tree takes a lot of time and is unnecessary when there
+    # is only one input file as the program is about to exit.  Note that
+    # this cleanup is only possible while we still have the value of
+    # $document.
+
+    # this is needed to avoid a last reference on the tree root when checking
+    # with C code that there are no references left.
+    $tree = undef;
+
+    # refcount should be 1 for pure Perl and 2 with XS.
+    #print STDERR " $document ".Devel::Peek::SvREFCNT($document).
+    #   " HV: ".Devel::Refcount::refcount($document)."\n"
+    #    .Devel::FindRef::track($document)."\n";
+
+    Texinfo::Document::destroy_document($document, $remove_references)
+      if defined($document);
+  }
 }
 
 foreach my $unclosed_file (keys(%main_unclosed_files)) {
   if (!close($main_unclosed_files{$unclosed_file})) {
-    warn(sprintf(__("%s: error on closing %s: %s\n"),
+    warn(sprintf(__("%s: error on closing %s: %s")."\n",
                      $real_command_name, $unclosed_file, $!));
     $error_count++;
     _exit($error_count, \%opened_files);
   }
 }
 
+my $texi2dvi = get_conf('TEXI2DVI');
 if ($call_texi2dvi) {
-  if (get_conf('DEBUG') or get_conf('VERBOSE')) {
-    print STDERR "EXEC "
+  if (defined($texi2dvi) and $texi2dvi ne '') {
+    if (get_conf('DEBUG') or get_conf('VERBOSE')) {
+      print STDERR "EXEC "
            .join('|', (get_conf('TEXI2DVI'), @texi2dvi_args, @ARGV))."\n";
+    }
+    exec { get_conf('TEXI2DVI') } (get_conf('TEXI2DVI'), @texi2dvi_args, @ARGV);
+  } else {
+    $error_count++;
+    _exit($error_count, \%opened_files);
   }
-  exec { get_conf('TEXI2DVI') } (get_conf('TEXI2DVI'), @texi2dvi_args, @ARGV);
 }
 
 1;

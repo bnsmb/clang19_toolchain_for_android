@@ -1,4 +1,4 @@
-# Copyright 2023-2024 Free Software Foundation, Inc.
+# Copyright 2023-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -11,12 +11,17 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # This package provides a view of a parsed Texinfo document.  The
 # instantiated objects are also used to carry information for the
 # XS modules, mainly to be able to find the document information
 # in memory.
+# Also note that the initialization of the C library is done by
+# this module XS code when XS extensions are used.
+#
+# ALTIMP perl/XSTexinfo/parser_document/DocumentXS.xs
+# ALTIMP C/main/document.c
 
 package Texinfo::Document;
 
@@ -26,34 +31,42 @@ use warnings;
 # To check if there is no erroneous autovivification
 #no autovivification qw(fetch delete exists store strict);
 
-use Carp qw(cluck);
+use Carp qw(cluck confess);
+
+eval { require Devel::Cycle; Devel::Cycle->import(); };
 
 use Texinfo::DocumentXS;
 
 use Texinfo::XSLoader;
 
+use Texinfo::TreeElement;
+
 use Texinfo::Common;
+
 use Texinfo::Report;
 use Texinfo::Indices;
+use Texinfo::ManipulateTree;
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
-# Full XS coverage.  See comments before methods definitions for an
-# explanation of why some methods have no XS override.
+# There is a full coverage by the C implementation.
+# Relevant XS interfaces are all implemented.
+# See comments before methods definitions for an explanation of why some
+# methods have no XS override.
 
 my $XS_parser = Texinfo::XSLoader::XS_parser_enabled();
 
-our %XS_overrides = (
-  "Texinfo::Document::remove_document"
-    => "Texinfo::DocumentXS::remove_document",
-  "Texinfo::Document::_XS_set_document_global_info",
+my %XS_overrides = (
+  "Texinfo::Document::_XS_destroy_document"
+    => "Texinfo::DocumentXS::destroy_document",
+  "Texinfo::Document::set_document_global_info",
     => "Texinfo::DocumentXS::set_document_global_info",
   "Texinfo::Document::errors"
     => "Texinfo::DocumentXS::document_errors",
   "Texinfo::Document::parser_errors"
     => "Texinfo::DocumentXS::document_parser_errors",
-  "Texinfo::Document::rebuild_tree"
-    => "Texinfo::DocumentXS::rebuild_tree",
+  "Texinfo::Document::build_tree"
+    => "Texinfo::DocumentXS::build_tree",
   "Texinfo::Document::tree"
     => "Texinfo::DocumentXS::document_tree",
   "Texinfo::Document::register_document_options"
@@ -74,6 +87,10 @@ our %XS_overrides = (
     => "Texinfo::DocumentXS::document_nodes_list",
   "Texinfo::Document::sections_list"
     => "Texinfo::DocumentXS::document_sections_list",
+  "Texinfo::Document::sectioning_root"
+    => "Texinfo::DocumentXS::document_sectioning_root",
+  "Texinfo::Document::headings_list"
+    => "Texinfo::DocumentXS::document_headings_list",
   "Texinfo::Document::floats_information"
     => "Texinfo::DocumentXS::document_floats_information",
   "Texinfo::Document::internal_references_information"
@@ -83,14 +100,20 @@ our %XS_overrides = (
     => "Texinfo::DocumentXS::setup_indices_sort_strings",
   "Texinfo::Document::indices_sort_strings"
     => "Texinfo::DocumentXS::indices_sort_strings",
+
+  "Texinfo::Document::print_document_indices_information"
+    => "Texinfo::DocumentXS::print_document_indices_information",
+  "Texinfo::Document::print_document_indices_sort_strings"
+    => "Texinfo::DocumentXS::print_document_indices_sort_strings",
 );
+
 
 our $module_loaded = 0;
 sub import {
   if (!$module_loaded) {
     if ($XS_parser) {
-      for my $sub (keys %XS_overrides) {
-        Texinfo::XSLoader::override ($sub, $XS_overrides{$sub});
+      foreach my $sub (keys(%XS_overrides)) {
+        Texinfo::XSLoader::override($sub, $XS_overrides{$sub});
       }
     }
     $module_loaded = 1;
@@ -99,9 +122,10 @@ sub import {
   goto &Exporter::import;
 }
 
-sub new_document($)
-{
+# No XS override, only called from Texinfo::ParserNonXS.
+sub new_document($) {
   my $indices_information = shift;
+
   my $document = {
     'indices' => $indices_information,
     'listoffloats_list' => {},
@@ -112,167 +136,372 @@ sub new_document($)
     'commands_info' => {},
     'identifiers_target' => {},
     'labels_list' => [],
-     # error registrar for parsing
-    'parser_registrar' => Texinfo::Report::new(),
-     # error registrar for the document for structuring, not for parsing
-    'registrar' => Texinfo::Report::new(),
+    'nodes_list' => [],
+    'sections_list' => [],
+    'headings_list' => [],
+     # error messages for parsing
+    'parser_error_messages' => [],
+     # error messages for the document for structuring, not for parsing
+    'error_messages' => [],
   };
 
   bless $document;
   return $document;
 }
 
-sub register_tree($$)
-{
-  my $document = shift;
-  my $tree = shift;
+sub register_tree($$) {
+  my ($document, $tree) = @_;
+
   $document->{'tree'} = $tree;
 }
 
-sub register_document_nodes_list($$)
-{
-  my $document = shift;
-  my $nodes_list = shift;
-  $document->{'nodes_list'} = $nodes_list;
-}
+sub set_document_global_info($$$) {
+  my ($document, $key, $value) = @_;
 
-sub register_document_sections_list($$)
-{
-  my $document = shift;
-  my $sections_list = shift;
-  $document->{'sections_list'} = $sections_list;
-}
-
-sub _XS_set_document_global_info($$$)
-{
-}
-
-sub set_document_global_info($$$)
-{
-  my $document = shift;
-  my $key = shift;
-  my $value = shift;
-  if ($XS_parser) {
-    _XS_set_document_global_info($document, $key, $value);
-  }
   $document->{'global_info'}->{$key} = $value;
 }
 
-sub tree($;$)
-{
-  my $self = shift;
+# $HANDLER_ONLY is only relevant in XS.
+sub tree($;$) {
+  my ($self, $handler_only) = @_;
+
   return $self->{'tree'};
 }
 
 # return indices information
-sub indices_information($)
-{
+sub indices_information($) {
   my $self = shift;
+
   return $self->{'indices'};
 }
 
-sub floats_information($)
-{
+sub floats_information($) {
   my $self = shift;
+
   return $self->{'listoffloats_list'};
 }
 
-sub internal_references_information($)
-{
+sub internal_references_information($) {
   my $self = shift;
+
   return $self->{'internal_references'};
 }
 
-sub global_commands_information($)
-{
+sub global_commands_information($) {
   my $self = shift;
+
   return $self->{'commands_info'};
 }
 
-sub global_information($)
-{
+sub global_information($) {
   my $self = shift;
+
   return $self->{'global_info'};
 }
 
-sub labels_information($)
-{
+sub labels_information($) {
   my $self = shift;
+
   return $self->{'identifiers_target'};
 }
 
-sub labels_list($)
-{
+sub labels_list($) {
   my $self = shift;
+
   return $self->{'labels_list'};
 }
 
-sub nodes_list($)
-{
+sub nodes_list($) {
   my $self = shift;
+
   return $self->{'nodes_list'};
 }
 
-sub sections_list($)
-{
+sub sections_list($) {
   my $self = shift;
+
   return $self->{'sections_list'};
 }
 
-sub registrar($)
-{
+sub sectioning_root($) {
   my $self = shift;
-  return $self->{'registrar'};
+
+  return $self->{'sectioning_root'};
+}
+
+sub headings_list($) {
+  my $self = shift;
+
+  return $self->{'headings_list'};
 }
 
 # Useful for options used in structuring/tree transformations.
-sub register_document_options($$)
-{
-  my $self = shift;
-  my $options = shift;
+sub register_document_options($$) {
+  my ($self, $options) = @_;
 
   $self->{'options'} = $options;
 }
 
-sub get_conf($$)
-{
-  my $self = shift;
-  my $var = shift;
+sub get_conf($$) {
+  my ($self, $var) = @_;
 
-  if (!$self->{'options'}) {
-    # This may happen if a tree/document is manipulated without having
-    # any configuration set.  This is or was the case for pod2texi.
-    # TODO it is not clear yet whether allowing document options not to be set
-    # at all is right or wrong:
-    # In favor
-    #  * it would be a good thing if the output was correct with undef set
-    #    for each of the structuring options.
-    #  * not having to worry about setting customization information
-    #    at all allows writing simpler code.
-    # Against
-    #  * it guards against having forgotten to setup customization
-    #    variables
-    #  * it forces writers of code using a document object to think about
-    #    which customization should be set or not
-    #  * it is very easy to setup options as an empty hash, which removes
-    #    the warning but has not other effect, once one is confident that
-    #    the result obtained with all the customization variables unset is ok
-    #print STDERR "DEBUG: $var: Document get_conf uninitialized options\n";
-    #cluck();
-    return undef;
+  if (exists($self->{'options'})) {
+    return $self->{'options'}->{$var};
   }
-  return $self->{'options'}->{$var};
+
+  # This may happen if a tree/document is manipulated without having
+  # any configuration set.  This is or was the case for pod2texi.
+  # This is allowed.
+  return undef;
 }
 
-# No XS override, as there is no reason to call this function directly,
-# since it is already called by other methods, in particular
-# sorted_indices_by_*.
-sub merged_indices($)
-{
+
+
+# remove cycles
+sub _remove_section_relations_relations($) {
+  my $section_relations = shift;
+
+  foreach my $relation ('associated_anchor_command', 'associated_node',
+                        'part_following_node', 'part_associated_section',
+                        'section_children') {
+    delete $section_relations->{$relation};
+  }
+  if (exists($section_relations->{'section_directions'})) {
+    # next/prev cycles
+    delete $section_relations->{'section_directions'}->{'next'};
+  }
+  if (exists($section_relations->{'toplevel_directions'})) {
+    # next/prev cycles, but also next/up and prev/up as the first
+    # chapter level relation is next for top and also up
+    delete $section_relations->{'toplevel_directions'}->{'next'};
+    delete $section_relations->{'toplevel_directions'}->{'prev'};
+  }
+}
+
+sub _remove_section_relations_references($) {
+  my $section_relations = shift;
+
+  foreach my $relation ('element') {
+    delete $section_relations->{$relation};
+  }
+}
+
+sub _remove_node_relations_references($) {
+  my $node_relations = shift;
+
+  foreach my $relation ('element', 'associated_title_command',
+                        'node_description', 'node_long_description',
+                        'menus', 'node_directions') {
+    delete $node_relations->{$relation};
+  }
+}
+
+sub _remove_heading_relations_references($) {
+  my $heading_relations = shift;
+
+  foreach my $relation ('element') {
+    delete $heading_relations->{$relation};
+  }
+}
+
+# can also be called from XS
+# If $REMOVE_REFERENCES is not set, removing items objective is to remove
+# cycles such that Perl can reclaim the removed memory.  If
+# $REMOVE_REFERENCES is set, the references to elements are removed, in
+# particular to be able to check that there is no reference remaining
+# other than the reference kept in C code.
+sub remove_document_references($;$) {
+  my ($document, $remove_references) = @_;
+
+  my $tree = $document->{'tree'};
+
+  my $sections_list = $document->{'sections_list'};
+  foreach my $section_relation (@$sections_list) {
+    _remove_section_relations_relations($section_relation);
+  }
+
+  # We do not need to remove any node relation key to remove cycles, because
+  # * the cycles with the sections relations are removed by removing section
+  #   relations keys.
+  # * there is no cycle with next and prev node directions because for
+  #   the node relations, the next and prev are tree elements, not other
+  #   node relations.
+
+  if (defined($tree)) {
+    Texinfo::ManipulateTree::tree_remove_parents($tree);
+  }
+
+  # REMARK some tests take a long time, for example
+  # t/formats_encodings.t at_commands_in_refs
+  #find_cycle($document);
+
+  if ($remove_references) {
+    foreach my $section_relation (@$sections_list) {
+      _remove_section_relations_references($section_relation);
+    }
+    my $nodes_list = $document->{'nodes_list'};
+    foreach my $node_relation (@$nodes_list) {
+      _remove_node_relations_references($node_relation);
+    }
+    my $headings_list = $document->{'headings_list'};
+    foreach my $heading_relation (@$headings_list) {
+      _remove_heading_relations_references($heading_relation);
+    }
+    # Refers to section relations not directly to tree elements
+    #if (exists($document->{'sectioning_root'})) {
+    #}
+
+    delete $document->{'identifiers_target'};
+    delete $document->{'labels_list'};
+    delete $document->{'internal_references'};
+    delete $document->{'commands_info'};
+    delete $document->{'listoffloats_list'};
+
+    # indices not existing is not possible for a document created in
+    # Perl code, but seems to be possible when built from XS.
+    if (exists($document->{'indices'})) {
+      # the same index_entries are used in sorted_indices_by_*, so
+      # this also removes the references there.
+      foreach my $index_name (keys(%{$document->{'indices'}})) {
+        my $index = $document->{'indices'}->{$index_name};
+        foreach my $index_entry (@{$index->{'index_entries'}}) {
+          delete $index_entry->{'entry_element'};
+          delete $index_entry->{'entry_associated_element'};
+        }
+      }
+    }
+
+    # Texinfo tree elements in translation caches are not released, they may
+    # be showed for debugging here to verify that they do not show up
+    # somewhere.
+    #if (1) {
+    if (0) {
+      foreach my $lang (sort(keys(
+                         %{$Texinfo::Translations::translation_cache}))) {
+        my $lang_cache = $Texinfo::Translations::translation_cache->{$lang};
+        foreach my $string (sort(keys(%$lang_cache))) {
+          foreach my $context (sort(keys(%{$lang_cache->{$string}}))) {
+            my ($translation, $trans_tree)
+              = @{$lang_cache->{$string}->{$context}};
+            print STDERR "TRANSL: $string-$context: ";
+            if (defined($trans_tree)) {
+              Texinfo::ManipulateTree::_print_tree_elements_ref($trans_tree, 0);
+            } else {
+              print STDERR "NOT NEEDED\n";
+            }
+          }
+        }
+      }
+    }
+
+    if (defined($tree)) {
+      my $test_level = $document->get_conf('TEST');
+      my $check_refcount;
+      if (defined($test_level) and $test_level > 1) {
+        $check_refcount = $document;
+      }
+
+      my $silent_refcount;
+      if (defined($ENV{TEXINFO_SILENT_REFCOUNT})
+          and $ENV{TEXINFO_SILENT_REFCOUNT} eq '1') {
+        $silent_refcount = 1;
+      }
+
+      Texinfo::ManipulateTree::tree_remove_references($document->{'tree'},
+                                                      $check_refcount,
+                                                      $silent_refcount);
+      delete $document->{'tree'};
+    }
+  }
+}
+
+# For XS only
+sub _XS_destroy_document($;$) {
+  my ($document, $remove_references) = @_;
+}
+
+sub destroy_document($;$) {
+  my ($document, $remove_references) = @_;
+
+  remove_document_references($document, $remove_references);
+
+  _XS_destroy_document($document, $remove_references);
+}
+
+# this method does nothing, but the XS override rebuilds the Perl
+# tree based on XS data.
+sub build_tree($;$) {
+  my ($tree, $no_store) = @_;
+
+  return $tree;
+}
+
+
+
+# Errors and warnings handling
+
+sub document_line_warn($$$;$) {
+  my ($document, $text, $error_location_info, $continuation) = @_;
+
+  $continuation = 0 if (!defined($continuation));
+
+  my $error_messages = $document->{'error_messages'};
+  my $debug = $document->get_conf('DEBUG');
+
+  push @$error_messages, Texinfo::Report::line_warn($text,
+                           $error_location_info, $continuation, $debug);
+}
+
+sub document_line_error($$$;$) {
+  my ($document, $text, $error_location_info, $continuation) = @_;
+
+  $continuation = 0 if !defined($continuation);
+
+  my $error_messages = $document->{'error_messages'};
+  my $debug = $document->get_conf('DEBUG');
+
+  push @$error_messages,
+          Texinfo::Report::line_error($text, $error_location_info,
+                                      $continuation, $debug);
+}
+
+sub parser_errors($) {
+  my $document = shift;
+
+  my $errors_output = [@{$document->{'parser_error_messages'}}];
+
+  $document->{'parser_error_messages'} = [];
+
+  return $errors_output;
+}
+
+# The XS override pass C error messages to the document
+# error_messages and remove error messages in C.
+sub errors($) {
+  my $document = shift;
+
+  my $errors_output = [splice(@{$document->{'error_messages'}})];
+
+  return $errors_output;
+}
+
+
+
+# Indices
+
+# No XS override.
+# This method is already called by other methods, in particular
+# sorted_indices_by_* when the indexes are sorted.  When the indexes
+# are merged but not sorted, it is sensible to call this function
+# directly.  Also called directly in tests.
+# XS override is not needed, if the converters calling this function
+# are implemented in C, even partly, they should call the C counterpart
+# rather than go through an XS interface.
+sub merged_indices($) {
   my $self = shift;
 
-  if ($self->{'indices'}) {
-    if (!$self->{'merged_indices'}) {
+  if (exists($self->{'indices'})) {
+    if (!exists($self->{'merged_indices'})) {
       $self->{'merged_indices'}
         = Texinfo::Indices::merge_indices($self->{'indices'});
     }
@@ -285,43 +514,37 @@ sub merged_indices($)
 # In general, it is not needed to call that function directly,
 # as it is called by Texinfo::Indices::sort_indices_by_*.  It could
 # be called in advance if errors need to be collected early.
-sub setup_indices_sort_strings($$)
-{
-  my $document = shift;
-  my $customization_information = shift;
+sub setup_indices_sort_strings($$) {
+  my ($document, $converter) = @_;
 
-  if (!$document->{'index_entries_sort_strings'}) {
+  if (!exists($document->{'index_entries_sort_strings'})) {
     my $indices_sort_strings
-      = Texinfo::Indices::setup_index_entries_sort_strings
-             ($document->{'registrar'}, $customization_information,
-              $document->merged_indices(),
+      = Texinfo::Indices::setup_index_entries_sort_strings($document,
+              $converter, $document->merged_indices(),
               $document->indices_information(), 0);
     $document->{'index_entries_sort_strings'} = $indices_sort_strings;
   }
 }
 
 # index_entries_sort_strings accessor.  A different function from
-# setup_indices_sort_strings such that it is possible to build Perl data
-# only for this function in XS.
-sub indices_sort_strings($$)
-{
-  my $document = shift;
-  my $customization_information = shift;
+# setup_indices_sort_strings such that there is no necessity to build C data
+# to Perl when setup_indices_sort_strings is called.  It is thus possible
+# to delay building Perl data until indices_sort_strings function is called.
+sub indices_sort_strings($$) {
+  my ($document, $converter) = @_;
 
-  setup_indices_sort_strings($document, $customization_information);
+  setup_indices_sort_strings($document, $converter);
   return $document->{'index_entries_sort_strings'};
 }
 
 # calls Texinfo::Indices::sort_indices_by_letter and caches the result.
-# No XS override, as there is no reason to call this function directly,
-# Texinfo::Convert::Converter get_converter_indices_sorted_by_letter
-# should be called directly.
-sub sorted_indices_by_letter($$$$)
-{
-  my $document = shift;
-  my $customization_information = shift;
-  my $use_unicode_collation = shift;
-  my $locale_lang = shift;
+# No XS override, as there is no reason to call this function directly
+# outside of tests, Texinfo::Convert::Converter
+# get_converter_indices_sorted_by_letter should be called directly.
+# In general a CONVERTER argument is given, but if not the DOCUMENT is
+# used instead to register error messages.
+sub sorted_indices_by_letter($$$$) {
+  my ($document, $converter, $use_unicode_collation, $locale_lang) = @_;
 
   my $lang_key;
   if (!$use_unicode_collation) {
@@ -335,28 +558,26 @@ sub sorted_indices_by_letter($$$$)
   }
 
   $document->{'sorted_indices_by_letter'} = {}
-    if (!$document->{'sorted_indices_by_letter'});
+    if (!exists($document->{'sorted_indices_by_letter'}));
 
-  if (!$document->{'sorted_indices_by_letter'}->{$lang_key}) {
+  if (!exists($document->{'sorted_indices_by_letter'}->{$lang_key})) {
     $document->merged_indices();
     $document->{'sorted_indices_by_letter'}->{$lang_key}
       = Texinfo::Indices::sort_indices_by_letter
-          ($document, $document->{'registrar'}, $customization_information,
-           $use_unicode_collation, $locale_lang);
+                    ($document, $converter,
+                     $use_unicode_collation, $locale_lang);
   }
   return $document->{'sorted_indices_by_letter'}->{$lang_key};
 }
 
 # calls Texinfo::Indices::sort_indices_by_index and caches the result.
-# No XS override, as there is no reason to call this function directly,
-# Texinfo::Convert::Converter get_converter_indices_sorted_by_index
-# should be called directly.
-sub sorted_indices_by_index($$$$)
-{
-  my $document = shift;
-  my $customization_information = shift;
-  my $use_unicode_collation = shift;
-  my $locale_lang = shift;
+# No XS override, as there is no reason to call this function directly
+# outside of tests, Texinfo::Convert::Converter
+# get_converter_indices_sorted_by_index should be called directly.
+# In general a CONVERTER argument is given, but if not the DOCUMENT is
+# used instead to register error messages.
+sub sorted_indices_by_index($$$$) {
+  my ($document, $converter, $use_unicode_collation, $locale_lang) = @_;
 
   my $lang_key;
   if (!$use_unicode_collation) {
@@ -370,44 +591,107 @@ sub sorted_indices_by_index($$$$)
   }
 
   $document->{'sorted_indices_by_index'} = {}
-    if (!$document->{'sorted_indices_by_index'});
+    if (!exists($document->{'sorted_indices_by_index'}));
 
-  if (!$document->{'sorted_indices_by_index'}->{$lang_key}) {
+  if (!exists($document->{'sorted_indices_by_index'}->{$lang_key})) {
     $document->merged_indices();
     $document->{'sorted_indices_by_index'}->{$lang_key}
       = Texinfo::Indices::sort_indices_by_index
-          ($document, $document->{'registrar'}, $customization_information,
-           $use_unicode_collation, $locale_lang);
+                      ($document, $converter,
+                       $use_unicode_collation, $locale_lang);
   }
   return $document->{'sorted_indices_by_index'}->{$lang_key};
 }
 
-# only set if the Texinfo::Document object has been set up by XS code.
-sub document_descriptor($)
-{
-  my $self = shift;
-  return $self->{'document_descriptor'};
+
+
+# wrapper on print_indices_information that can be used for XS overriding.
+# Used in tests only.
+sub print_document_indices_information($) {
+  my $document = shift;
+
+  my $indices_info_text;
+
+  if (defined($document)) {
+    my $indices_information = $document->indices_information();
+    if (defined($indices_information)) {
+      $indices_info_text
+        = Texinfo::Indices::print_indices_information($indices_information);
+    }
+  }
+
+  return $indices_info_text;
 }
 
-sub _existing_label_error($$;$$)
-{
-  my $self = shift;
-  my $element = shift;
-  my $registrar = shift;
-  my $debug = shift;
+# for tests, to be used for overriding
+sub print_document_indices_sort_strings($) {
+  my $document = shift;
 
-  if ($element->{'extra'}
+  # read from C data if needed
+  $document->indices_information();
+
+  my $merged_index_entries = $document->merged_indices();
+
+  # use merged indices here as there are only indices with
+  # entries in that data
+  return undef unless (defined($merged_index_entries));
+
+  my $use_unicode_collation
+    = $document->get_conf('USE_UNICODE_COLLATION');
+  my $locale_lang;
+  if (!(defined($use_unicode_collation) and !$use_unicode_collation)) {
+    $locale_lang
+     = $document->get_conf('COLLATION_LANGUAGE');
+  }
+
+  my $indices_sort_strings = indices_sort_strings($document, undef);
+
+  my $index_entries_sort_strings
+   = Texinfo::Indices::format_index_entries_sort_strings(
+                                                     $indices_sort_strings);
+
+  my $sorted_index_entries
+       = sorted_indices_by_index($document, undef,
+                               $use_unicode_collation, $locale_lang);
+
+  my $idx_sort_strings_str = '';
+  foreach my $index_name (sort(keys(%$sorted_index_entries))) {
+    # index entries sort strings sorted in the order of the index entries
+    my $index_entries = $sorted_index_entries->{$index_name};
+    if (scalar(@{$index_entries})) {
+      $idx_sort_strings_str .= "${index_name}:\n";
+      foreach my $index_entry (@{$index_entries}) {
+        my $sort_string = $index_entries_sort_strings->{$index_entry};
+        $idx_sort_strings_str .= " ${sort_string}\n";
+      }
+    }
+  }
+  return $idx_sort_strings_str;
+}
+
+
+
+# In general, we avoid passing error messages separate from the object holding
+# them.  In that case, however, when called from the Parser, we want
+# parser_error_messages error messages to be modified in the document, and not
+# the error messages of the document, so we pass the error messages list
+# separately.
+sub _existing_label_error($$;$$) {
+  my ($self, $element, $error_messages, $debug) = @_;
+
+  if (exists($element->{'extra'})
       and defined($element->{'extra'}->{'normalized'})) {
     my $normalized = $element->{'extra'}->{'normalized'};
-    if (defined($registrar)) {
+    if (defined($error_messages)) {
       my $existing_target = $self->{'identifiers_target'}->{$normalized};
       my $label_element = Texinfo::Common::get_label_element($element);
-      $registrar->line_error(sprintf(__("\@%s `%s' previously defined"),
+      push @$error_messages, Texinfo::Report::line_error(
+                       sprintf(__("\@%s `%s' previously defined"),
                                      $element->{'cmdname'},
                     Texinfo::Convert::Texinfo::convert_to_texinfo(
-                         {'contents' => $label_element->{'contents'}})),
+    Texinfo::TreeElement::new({'contents' => $label_element->{'contents'}}))),
                               $element->{'source_info'}, 0, $debug);
-      $registrar->line_error(
+      push @$error_messages, Texinfo::Report::line_error(
                     sprintf(__("here is the previous definition as \@%s"),
                             $existing_target->{'cmdname'}),
                              $existing_target->{'source_info'}, 1, $debug);
@@ -415,15 +699,13 @@ sub _existing_label_error($$;$$)
   }
 }
 
-sub _add_element_to_identifiers_target($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _add_element_to_identifiers_target($$) {
+  my ($self, $element) = @_;
 
-  if ($element->{'extra'}
+  if (exists($element->{'extra'})
       and defined($element->{'extra'}->{'normalized'})) {
     my $normalized = $element->{'extra'}->{'normalized'};
-    if (!defined $self->{'identifiers_target'}->{$normalized}) {
+    if (!exists($self->{'identifiers_target'}->{$normalized})) {
       $self->{'identifiers_target'}->{$normalized} = $element;
       $element->{'extra'}->{'is_target'} = 1;
       return 1;
@@ -432,99 +714,56 @@ sub _add_element_to_identifiers_target($$)
   return 0;
 }
 
-# Called from Texinfo::ParserNonXS.
+# No XS override, only called from Texinfo::ParserNonXS.
 # This should be considered an internal function of the parser.
 # It is here to reuse code.
 # Sets $self->{'identifiers_target'} based on $self->{'labels_list'}.
-sub set_labels_identifiers_target($$;$)
-{
-  my $self = shift;
-  my $registrar = shift;
-  my $debug = shift;
+sub set_labels_identifiers_target($$;$) {
+  my ($self, $error_messages, $debug) = @_;
 
   my @elements_with_error;
 
-  $self->{'identifiers_target'} = {};
-  if (defined $self->{'labels_list'}) {
+  # initialized at document creation
+  #$self->{'identifiers_target'} = {};
+  if (exists($self->{'labels_list'})) {
     foreach my $element (@{$self->{'labels_list'}}) {
       my $retval = _add_element_to_identifiers_target($self, $element);
-      if (!$retval and $element->{'extra'}
+      if (!$retval and exists($element->{'extra'})
           and defined($element->{'extra'}->{'normalized'})) {
         push @elements_with_error, $element;
       }
     }
   }
-  # use identifiers order to have the same error messages order as in XS parser
+  # when a sorted list was used for identifiers in C code, identifiers
+  # order was used to have the same error messages order; otherwise document
+  # order should be used
   if (scalar(@elements_with_error) > 0) {
     my @sorted
-     = sort {$a->{'extra'}->{'normalized'} cmp $b->{'extra'}->{'normalized'}}
+    # use document order since C code uses hashmap for identifiers.
+     = #sort {$a->{'extra'}->{'normalized'} cmp $b->{'extra'}->{'normalized'}}
         @elements_with_error;
     foreach my $element (@sorted) {
-      _existing_label_error($self, $element, $self->{'registrar'}, $debug);
+      _existing_label_error($self, $element, $error_messages, $debug);
     }
   }
 }
 
-# TODO document when stabilized
-sub register_label_element($$;$$)
-{
-  my $self = shift;
-  my $element = shift;
-  my $registrar = shift;
-  my $debug = shift;
+# Not clear whether this should be considered as a private function
+# here solely to reuse code, or if it should be considered to be public.
+# There is no XS override but the function modifies Perl data that is also
+# in C when XS is used.  Therefore this function should only be called from
+# Perl if there is no XS used.
+sub register_label_element($$;$$) {
+  my ($self, $element, $error_messages, $debug) = @_;
 
   my $retval = _add_element_to_identifiers_target($self, $element);
   if (!$retval) {
-    _existing_label_error($self, $element, $registrar, $debug);
+    _existing_label_error($self, $element, $error_messages, $debug);
   }
   # TODO do not push at the end but have the caller give an information
   # on the element it should be after or before in the list?
   push @{$self->{'labels_list'}}, $element;
   return $retval;
-}
-
-# do nothing, only the XS override does something.
-sub remove_document($)
-{
-  my $document = shift;
-}
-
-# this method does nothing, but the XS override rebuilds the Perl
-# tree based on XS data.
-sub rebuild_tree($;$)
-{
-  my $tree = shift;
-  my $no_store = shift;
-
-  return $tree;
-}
-
-sub parser_errors($)
-{
-  my $document = shift;
-
-  my $registrar = $document->{'parser_registrar'};
-
-  my ($error_warnings_list, $error_count) = $registrar->errors();
-
-  $registrar->clear();
-
-  return ($error_warnings_list, $error_count);
-}
-
-# The XS override pass C error messages to the document registrar and destroys
-# C associated data.
-sub errors($)
-{
-  my $document = shift;
-
-  my $registrar = $document->{'registrar'};
-
-  my ($error_warnings_list, $error_count) = $registrar->errors();
-
-  $registrar->clear();
-
-  return ($error_warnings_list, $error_count);
 }
 
 1;
@@ -543,13 +782,14 @@ Texinfo::Document - Texinfo document tree and information
   my $indices_information = $document->indices_information();
   my $float_types_arrays = $document->floats_information();
   my $internal_references_array
-    = $parser->internal_references_information();
+    = $document->internal_references_information();
 
   # $identifier_target is an hash reference on normalized
-  # node/float/anchor names.
+  # node/float/anchor/namedanchor names.
   my $identifier_target = $document->labels_information();
 
-  # A hash reference, keys are @-command names, value is an
+  # A hash reference, keys are @-command names, value is the
+  # corresponding @-commands tree element or an
   # array reference holding all the corresponding @-commands.
   # Also contains dircategory and direntry list.
   my $global_commands_information
@@ -567,8 +807,14 @@ Texinfo to other formats.  There is no promise of API stability.
 =head1 DESCRIPTION
 
 This module is used to represent parsed Texinfo documents, with the Texinfo
-tree and associated information.  In general a document is obtained from
-a Texinfo parser call, there is no need to setup the document.
+tree and associated information.  A document is always obtained from
+a Texinfo parser method call as the result of parsing a Texinfo text or file.
+
+For example, the I<$document> obtained in the following example is a
+C<Texinfo::Document> object:
+
+  my $parser = Texinfo::Parser::parser();
+  my $document = $parser->parse_texi_file("somefile.texi");
 
 =head1 METHODS
 
@@ -590,9 +836,9 @@ L<Texinfo::Parser/TEXINFO TREE>.
 
 If I<$handler_only> is set and XS extensions are used, the returned
 tree holds a reference to the C Texinfo tree data only, but no actual
-Perl Texinfo tree.  This avoids building the Perl tree if all the
-functions called with the tree as argument have XS interfaces and
-directly use the C data and do not use the Perl tree.
+Perl Texinfo tree elements.  This avoids building the Perl tree if all the
+functions called with the tree as argument have XS interfaces, directly
+use the C data and do not need the Perl tree.
 
 =back
 
@@ -628,6 +874,9 @@ C<COMMAND_LINE_ENCODING>).
 
 =back
 
+If the global information changed, C<global_information> should be called
+to update the hash returned by previous calls before accessing the hash again.
+
 =back
 
 Some command lists are available, such that it is possible to go through
@@ -639,9 +888,11 @@ available through C<global_commands_information>:
 =item $commands = global_commands_information($document)
 X<C<global_commands_information>>
 
-I<$commands> is an hash reference.  The keys are @-command names.  The
+I<$commands> is an hash reference.  The keys are @-command names.  For
+@-commands that may appear multiple time in the Texinfo document, the
 associated values are array references containing all the corresponding
-tree elements.
+tree elements.  For @-commands that should appear only once, the associated
+value is the tree element.
 
 The following list of commands is also available as a key:
 
@@ -657,10 +908,11 @@ in the document.
 =back
 
 All the @-commands that have an associated label (so can be the
-target of cross references) -- C<@node>, C<@anchor> and C<@float> with
-label -- have a normalized name associated, constructed as described in the
-I<HTML Xref> node in the Texinfo documentation.  Those normalized labels and
-the association with @-commands is available through C<labels_information>:
+target of cross references) -- C<@node>, C<@anchor>, C<@namedanchor>
+and C<@float> with label -- have a normalized name associated, constructed as
+described in the I<HTML Xref> node in the Texinfo documentation.  Those
+normalized labels and the association with @-commands is available through
+C<labels_information>:
 
 =over
 
@@ -689,12 +941,14 @@ X<C<floats_information>>
 I<$float_types> is a hash reference whose keys are normalized float
 types (the first float argument, or the C<@listoffloats> argument).
 The normalization is the same as for the first step of node names
-normalization. The value is the list of float tree elements appearing
-in the texinfo document.
+normalization. The value is a list of array references, one per float
+of that type.  The first item of the float array reference is the
+float tree element.  The second item of the float array reference
+is the section relations information of the section containing the float.
 
 =back
 
-Internal references, nodes and section lists may also be available.
+Internal references, nodes and section information may also be available.
 
 =over
 
@@ -704,23 +958,23 @@ X<C<internal_references_information>>
 The function returns an array reference of cross-reference commands referring
 to the same document with @-commands that refer to node, anchors or floats.
 
-=item $nodes_list = nodes_list($document)
+=item $nodes_relations_list = nodes_list($document)
 
-Returns an array reference containing the document nodes.  In general set to
-the nodes list returned by L<Texinfo::Structuring
-nodes_tree|Texinfo::Structuring/$nodes_list = nodes_tree($document)>, by a call
-to L<register_document_nodes_list|/register_document_nodes_list ($document,
-$nodes_list)>.
+Returns an array reference containing each node relations information.
 
-=item $sections_list = sections_list($document)
+=item $sections_relations_list = sections_list($document)
 
-Returns an array reference containing the document sections.  In general set to the sections list returned by
-L<Texinfo::Structuring sectioning_structure|Texinfo::Structuring/$sections_list = sectioning_structure($document)>,
-by a call to L<register_document_sections_list|/register_document_sections_list ($document, $sections_list)>.
+Returns an array reference containing each section relations information.
+
+=item $sectioning_root = sectioning_root($document)
+
+Return the sectioning root information.  It is an hash reference with the
+I<section_children> key, an array reference of the top level sectioning
+commands relations.
 
 =back
 
-Information about defined indices, indices merging and index entries is
+Information about defined indexes, indexes merging and index entries is
 available through C<indices_information>.
 
 =over
@@ -740,15 +994,11 @@ I<$indices_information> is a hash reference.  The keys are
 
 The index name.
 
-=item prefix
-
-An array reference of prefix associated to the index.
-
 =item merged_in
 
 In case the index is merged to another index, this key holds the name of
 the index the index is merged into.  It takes into account indirectly
-merged indices.
+merged indexes.
 
 =item index_entries
 
@@ -779,59 +1029,62 @@ The number of the index entry.
 
 =back
 
-The following shows the references corresponding to the default indexes
+The following shows a partial view of I<$indices_information> corresponding
+to the default indexes
 I<cp> and I<fn>, the I<fn> index having its entries formatted as code and
-the indices corresponding to the following texinfo
+the indexes corresponding to the following texinfo
 
   @defindex some
   @defcodeindex code
 
   $index_names = {'cp' => {'name' => 'cp', 'in_code' => 0, },
                   'fn' => {'name' => 'fn', 'in_code' => 1, },
-                  'some' => {'in_code' => 0},
-                  'code' => {'in_code' => 1}};
-
-If C<name> is not set, it is set to the index name.
+                  'some' => {'name' => 'some', 'in_code' => 0},
+                  'code' => {'name' => 'code', 'in_code' => 1}};
 
 =back
 
-=head2 Merging and sorting indices
+=head2 Merging and sorting indexes
 
-Merged and sorted document indices are also available.  Parsed indices
+Merged and sorted document indexes are also available.  Parsed indexes
 are not merged nor sorted, L<Texinfo::Indices> functions are
-called to merge or sort the indices the first time the following
+called to merge or sort the indexes the first time the following
 methods are called.  The results are afterwards associated to the
 document and simply returned.
-
-In general, those methods should not be called directly, instead
-L<Texinfo::Convert::Converter/Index sorting> Converter methods should be
-used, which already call the following functions.
 
 =over
 
 =item $merged_indices = $document->merged_indices()
 X<C<merged_indices>>
 
-Merge indices if needed and return merged indices.  The I<$merged_indices>
+Merge indexes if needed and return merged indexes.  The I<$merged_indices>
 returned is a hash reference whose keys are the index names and values arrays
 of index entry structures described in L</index_entries>.
 
 L<< C<Texinfo::Indices::merge_indices>|Texinfo::Indices/$merged_indices = merge_indices($indices_information) >>
-is used to merge the indices.
+is used to merge the indexes.
 
-In general, it is not useful to call this function directly, as it is already
-called by index sorting functions.
+It is not useful to call this function directly if indexes are sorted, as
+it is already called by index sorting functions.
 
-=item $sorted_indices = $document->sorted_indices_by_index($customization_information, $use_unicode_collation, $locale_lang)
+=back
 
-=item $sorted_indices = $document->sorted_indices_by_letter($customization_information, $use_unicode_collation, $locale_lang)
+In general, the sorting methods should not be called directly, instead
+L<Texinfo::Convert::Converter/Index sorting> Converter methods should be
+used, which already call the following functions.
+
+=over
+
+=item $sorted_indices = sorted_indices_by_index($document, $converter, $use_unicode_collation, $locale_lang)
+
+=item $sorted_indices = sorted_indices_by_letter($document, $converter, $use_unicode_collation, $locale_lang)
 X<C<sorted_indices_by_index>> X<C<sorted_indices_by_letter>>
 
 C<sorted_indices_by_letter> returns the indices sorted by index and letter,
-while C<sorted_indices_by_index> returns the indices with all entries
+while C<sorted_indices_by_index> returns the indexes with all entries
 of an index together.
 
-By default, indices are sorted according to the I<Unicode Collation Algorithm>
+By default, indexes are sorted according to the I<Unicode Collation Algorithm>
 defined in the L<Unicode Technical Standard
 #10|http://www.unicode.org/reports/tr10/>, without language-specific collation
 tailoring.  If I<$use_unicode_collation> is set to 0, the sorting will not use
@@ -849,16 +1102,12 @@ the best to use for output.
 When simply sorting, the array of the sorted index entries is associated
 with the index name.
 
-The optional I<$customization_information> argument is used for
-error reporting, both to find the L<Texinfo::Report> object to use for error
-reporting and Texinfo customization variables information.  In general, it
-should be a converter (L<Texinfo::Convert::Converter/Getting and setting
-customization variables>) or a document L<Texinfo::Document/Getting
-customization options values registered in document>).
+The optional I<$converter> argument is used for error reporting, if not
+defined, the I<$document> is used.
 
-L<< C<Texinfo::Indices::sort_indices_by_index>|Texinfo::Indices/$index_entries_sorted = sort_indices_by_index($document, $registrar, $customization_information, $use_unicode_collation, $locale_lang) >>
-and L<< C<Texinfo::Indices::sort_indices_by_letter>|Texinfo::Indices/$index_entries_sorted = sort_indices_by_letter($document, $registrar, $customization_information, $use_unicode_collation, $locale_lang) >>
-are used to sort the indices, if needed.
+L<< C<Texinfo::Indices::sort_indices_by_index>|Texinfo::Indices/$index_entries_sorted = sort_indices_by_index($document, $converter, $use_unicode_collation, $locale_lang) >>
+and L<< C<Texinfo::Indices::sort_indices_by_letter>|Texinfo::Indices/$index_entries_sorted = sort_indices_by_letter($document, $converter, $use_unicode_collation, $locale_lang) >>
+are used to sort the indexes, if needed.
 
 In general, those methods should not be called directly, instead
 L<< C<Texinfo::Convert::Converter::get_converter_indices_sorted_by_index>|Texinfo::Convert::Converter/$sorted_indices = $converter->get_converter_indices_sorted_by_index() >>
@@ -868,33 +1117,22 @@ C<sorted_indices_by_index> and C<sorted_indices_by_letter>.
 
 =back
 
-=head2 Getting errors and error registering object
+=head2 Getting errors and warnings
 
-A document has a L<Texinfo::Report> objet associated, that is used to
-register errors and warning messages in.  To get the errors registered
-in the document, the C<errors> method should be called.
-It is also possible to get the document associated C<Texinfo::Report> objet
-by calling the C<registrar> accessor method.
+A document has a list of error and warning messages associated, that is used to
+register errors and warning messages in.  To get the errors registered in the
+document, the C<errors> method should be called.
 
 =over
 
-=item $registrar = registrar($document)
+=item $error_warnings_list = errors($document)
 
-Returns the C<Texinfo::Report> object associated with the I<$document>.
-
-In general, this is not needed as most functions use the document associated
-C<Texinfo::Report> object automatically.  However, for some functions a
-C<Texinfo::Report> object is passed in argument, being able to
-get the document registrar object is interesting in those cases.
-
-=item ($error warnings list, $error count) = errors($document)
-
-This function returns as I<$error_count> the count of errors since setting
+This function returns as the errors since setting
 up the I<$document> (or calling the function). The returned
 I<$error_warnings_list> is an array of hash references
 one for each error, warning or error line continuation.  The format of
 these hash references is described
-in L<C<Texinfo::Report::errors>|Texinfo::Report/($error_warnings_list, $error_count) = errors($registrar)>.
+L<Texinfo::Report::count_errors|Texinfo::Report/$error_count  = count_errors ($error_messages)>.
 
 =back
 
@@ -918,31 +1156,11 @@ or C<undef>.
 
 =back
 
-=head2 Registering document and information in document
+=head2 Registering information in document
 
-The setup of a document is described next, it should only be used in
-parsers codes.
-
-=over
-
-=item $document = Texinfo::Document::register($tree, $global_information, $indices_information, $floats_information, $internal_references_information, $global_commands_information, $identifier_target, $labels_list, $parser_registrar)
-
-Setup a document. There is no reason to call this method out of parsers, as
-it is already done by the Texinfo parsers.  The arguments are gathered
-during parsing and correspond to information returned by the other methods.
-
-=back
-
-Further information can be registered in the document.
+Some information can be registered in the document.
 
 =over
-
-=item register_document_nodes_list ($document, $nodes_list)
-X<C<register_document_nodes_list>>
-
-Register the I<$nodes_list> array reference as I<$document> nodes
-list.  This method should be called after the processing of document
-structure.
 
 =item register_document_options ($document, $options)
 X<C<register_document_options>>
@@ -954,13 +1172,6 @@ getting place between Texinfo code parsing and conversion to output formats.
 Indeed, document customization options are mainly accessed by structuring and
 tree transformation methods (by calling L<< C<get_conf>|/$value = $document->get_conf($variable_name) >>). The options should in general be registered before
 the calls to C<get_conf>.
-
-=item register_document_sections_list ($document, $sections_list)
-X<C<register_document_sections_list>>
-
-Register the I<$sections_list> array reference as I<$document> sections
-list.  This method should be called after the processing of document
-structure.
 
 =item set_document_global_info($document, $key, $value)
 X<C<set_document_global_info>>
@@ -976,68 +1187,54 @@ C<global_information>.
 
 =head2 Methods for Perl and C code interactions
 
-The parsing of Texinfo code, structuring and transformations of the tree
-called through Texinfo Perl modules may be done by pure Perl modules or
-by C code called through XS interfaces.  In general, it makes no difference
-whether pure Perl or C code is used.  When the document and tree are
-modified by C code, the Perl structures are automatically rebuilt when
-calling the accessors described previously.  In some cases, however, specific
-functions need to be called to pass information from C to Perl or perform
-actions related to C data.
-
-The methods can always be called on pure Perl modules even if they do nothing.
-Therefore it is, in general, better to call them assuming that modules
-setting up C data were called, even when it is not the case.
-
-First, C<document_descriptor> can be called to get the document identifier
-document used by C code to retrieve the document data in C.  In general
-this identifier is directly and transparently taken from the document, but may
-need to be set on other objects in rare cases.
-
-=over
-
-=item $document_descriptor = $document->document_descriptor()
-X<C<document_descriptor>>
-
-Returns the document descriptor if the document is available as C data,
-0 or C<undef> if not.
-
-=back
+The parsing of Texinfo code, structuring and transformations of the document
+and tree called through Texinfo Perl modules may be done by pure Perl modules
+or by Perl XS extensions in native code (written in C).
+In general, it makes no difference whether pure Perl or C code is used.  When
+the document and tree are modified through native code based on C code, the
+Perl data are automatically rebuilt when calling the accessors described
+previously.  In some cases, however, specific functions need to be called to
+pass information from C data to Perl or perform actions related to C data.
 
 When the tree is directly accessed in Perl (not through a document)
-but is modified by C code, for instance called through L<Texinfo::Common> or
-L<Texinfo::Transformations> methods, the Perl structures need to be rebuilt
-from the C data with C<rebuild_tree>:
+but is modified by C code, when the Perl tree holds only a reference to
+C data, but no Perl data, or when you want to update all the Perl data
+before doing changes in Perl only, you can build the Perl data from the C data
+with C<build_tree>:
 
 =over
 
-=item $rebuilt_tree = rebuild_tree($tree, $no_store)
-X<C<rebuild_tree>>
+=item $perl_tree = build_tree($tree, $no_store)
+X<C<build_tree>>
 
-Return a I<$rebuilt_tree>, rebuilt from C data if needed.  If there
-is no C data, the tree is returned as is.  The tree rebuilt is
-based on the Texinfo parsed document associated to the Texinfo
-tree I<$tree>.
+Return a I<$perl_tree>, built from C data.  If there is no Perl extensions in
+C, the tree is returned as is.  The tree built is based on the Texinfo parsed
+document data associated to the Texinfo tree I<$tree>.
 
-If the optional I<$no_store> argument is set, remove the C data.
+If the optional I<$no_store> argument is set, remove the C data.  It may be
+useful if you call functions that modify the Perl tree only, and not the C
+data, followed by functions call that output the result and uses the C data if
+present.  Removing the C data makes sure that the output is not based on
+unmodified C data, but on the modified Perl data.
 
 =back
 
 Note that the Perl tree associated to a document is rebuilt from C data
 when calling C<< $document->tree() >>.  Similarly, the tree is rebuilt when
 calling other accessors that depend on the document tree.  Therefore
-C<rebuild_tree> should only be called when there is no document associated to a
-tree and C<< $document->tree() >> cannot be called to rebuild the tree.
+C<build_tree> should mainly be called when there is no document associated to a
+tree and C<< $document->tree() >> cannot be called to rebuild the tree,
+or with the I<$no_store> argument, if you want to remove the link with C data.
 
 Some methods allow to release the memory held by C data associated
 to a Texinfo parsed document:
 
 =over
 
-=item remove_document($document)
-X<C<remove_document>>
+=item destroy_document($document)
+X<C<destroy_document>>
 
-Remove the C data corresponding to I<$document>.
+Release the C data corresponding to I<$document>.
 
 =back
 
@@ -1047,7 +1244,7 @@ L<Texinfo::Parser>. L<Texinfo::Structuring>.
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 COPYRIGHT AND LICENSE
 

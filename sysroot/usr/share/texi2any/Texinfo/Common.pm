@@ -1,6 +1,6 @@
 # Common.pm: Common code of other Texinfo modules.
 #
-# Copyright 2010-2024 Free Software Foundation, Inc.
+# Copyright 2010-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,7 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
 # Parts (also from Patrice Dumas) come from texi2html.pl or texi2html.init.
@@ -25,6 +25,9 @@ package Texinfo::Common;
 use 5.008001;
 
 use strict;
+
+# have :alpha: match only ASCII
+use if $] >= 5.014, re => '/a';
 
 # To check if there is no erroneous autovivification
 #no autovivification qw(fetch delete exists store strict);
@@ -43,9 +46,14 @@ use Carp qw(cluck confess);
 
 use Locale::Messages;
 
+use Texinfo::Report;
+
 use Texinfo::Documentlanguages;
 use Texinfo::Commands;
 use Texinfo::Options;
+use Texinfo::CommandsValues;
+
+use Texinfo::TreeElement;
 
 require Exporter;
 our @ISA = qw(Exporter);
@@ -63,21 +71,25 @@ our @EXPORT = qw(
 __ __p
 );
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
+
+# TODO document?
+use constant {
+   MESSAGES_TEXTDOMAIN => 'texinfo',
+   DEFAULT_STRINGS_LANG => 'en',
+};
 
 # i18n
 # For the messages translations.
-my $messages_textdomain = 'texinfo';
-
 sub __($) {
   my $msgid = shift;
-  return Locale::Messages::dgettext($messages_textdomain, $msgid);
+  return Locale::Messages::dgettext(MESSAGES_TEXTDOMAIN, $msgid);
 }
 
 sub __p($$) {
   my $context = shift;
   my $msgid = shift;
-  return Locale::Messages::dpgettext($messages_textdomain, $context, $msgid);
+  return Locale::Messages::dpgettext(MESSAGES_TEXTDOMAIN, $context, $msgid);
 }
 
 
@@ -87,83 +99,51 @@ sub __p($$) {
 # Return the string but do nothing else, used to mark strings to be translated
 # in the Gettext framework.
 # Can be used in other modules.
-sub gdt($)
-{
+sub gdt($) {
   return $_[0];
 }
 
 # First argument is the translation context.
-sub pgdt($$)
-{
+sub pgdt($$) {
   return $_[1];
 }
 
 # to be used when the context needs to be returned too
-sub pgdt_context($$)
-{
+sub pgdt_context($$) {
   return [$_[0], $_[1]];
 }
 
 
-# determine the null devices
+# determine the null device
 my $default_null_device = File::Spec->devnull();
+# Used in many converters and init files
 our %null_device_file = (
   $default_null_device => 1
 );
-# special case, djgpp recognizes both null devices
-if ($Config{osname} eq 'dos' and $Config{osvers} eq 'djgpp') {
-  $null_device_file{'/dev/null'} = 1;
-  $null_device_file{'NUL'} = 1;
+
+# equivalence between a @set flag and an @@-command
+our %set_flag_command_equivalent = (
+  'txicodequoteundirected' => 'codequoteundirected',
+  'txicodequotebacktick'   => 'codequotebacktick',
+#  'txideftypefnnl'         => 'deftypefnnewline',
+);
+
+our %command_equivalent_set_flag;
+foreach my $flag (keys(%set_flag_command_equivalent)) {
+  $command_equivalent_set_flag{$set_flag_command_equivalent{$flag}} = $flag;
 }
 
 
 # Customization options
 
-# used in main program too
+# used in main program too, not documented
 our %non_decoded_customization_variables;
 foreach my $variable_name ('MACRO_EXPAND', 'INTERNAL_LINKS') {
   $non_decoded_customization_variables{$variable_name} = 1;
 }
 
-# variables not specific of Parser, used in other contexts.  Spread over
-# the different categories set below.  The default values are in general
-# the same as elsewhere, but occasionally may be specific of the Parser.
-my %common_parser_customization = (
-  'INCLUDE_DIRECTORIES' => [ '.' ],
-  'documentlanguage' => undef,  # not 'en' as it is better to specify that there is no
-                                # need for translation since the strings are in english
-                                # rather than ask for translations to en
-  'EXPANDED_FORMATS' => [],
-  'DEBUG' => 0,     # if >= 10, tree is printed in texi2any.pl after parsing.
-                    # If >= 100 tree is printed every line.
-  'FORMAT_MENU' => 'menu',           # if not 'menu' no menu error related.
-  'DOC_ENCODING_FOR_INPUT_FILE_NAME' => 1, # use document encoding for input file
-                                           # names encoding if set
-  'COMMAND_LINE_ENCODING' => undef, # encoding of command line strings
-                                    # used to decode file names for error message
-  'INPUT_FILE_NAME_ENCODING' => undef, # used for input file name encoding
-  'LOCALE_ENCODING' => undef, # used for file name encoding
-);
-
-# Customization variables obeyed only by the parser, and the default values.
-my %parser_customization = (
-  'IGNORE_SPACE_AFTER_BRACED_COMMAND_NAME' => 1,
-  'CPP_LINE_DIRECTIVES' => 1, # handle cpp like synchronization lines
-  'MAX_MACRO_CALL_NESTING' => 100000, # max number of nested macro calls
-  'NO_INDEX' => 0, # if set, do not record index entries and ignore
-                   # index related @-commands
-  'NO_USER_COMMANDS' => 0, # if set, ignore @*macro, @def*index, @alias and
-                           # @definfoenclose
-);
-
-# this serves both to set defaults and list customization variable
-# valid for the parser.
-# also used in util/txicustomvars
-our %default_parser_customization_values = (%common_parser_customization,
-                                            %parser_customization);
-
 # can be modified through command-line, but not customization options
-our %parser_document_state_configuration = (
+my %parser_document_state_configuration = (
   # parsed document parsing information still relevant after parsing
   'values' => {'txicommandconditionals' => 1},
                               # the key is the name, the value the @set name
@@ -181,10 +161,20 @@ my %parser_inner_options = (
                                # currently set if called by gdt.
 );
 
+# this serves both to set defaults and list customization variable
+# valid for the parser.
+my $common_parser_regular_options_defaults
+  = Texinfo::Options::get_regular_options('common_parser');
+# used in main program, not documented
+our %default_parser_customization_values = (
+                  %Texinfo::Options::parser_options,
+                  %$common_parser_regular_options_defaults);
+
+# used in Parser, not documented
 our %parser_document_parsing_options = (
-                       %default_parser_customization_values,
-                       %parser_document_state_configuration,
-                       %parser_inner_options);
+                  %default_parser_customization_values,
+                  %parser_document_state_configuration,
+                  %parser_inner_options);
 
 # check that settable commands are contained in global commands
 # from command_data.txt
@@ -214,7 +204,9 @@ if (0) {
   }
 }
 
-# defaults for the main program.  In general transmitted to converters as defaults
+# defaults for the main program.
+# In general transmitted to converters as defaults.
+# Not used in converters, not documented
 our %default_main_program_customization_options = (
  %Texinfo::Options::program_cmdline_options,
  %Texinfo::Options::program_customization_options);
@@ -229,36 +221,23 @@ foreach my $var (keys(%document_settable_at_commands),
          keys(%Texinfo::Options::program_cmdline_options),
          keys(%Texinfo::Options::converter_cmdline_options),
          keys(%Texinfo::Options::program_customization_options),
-         keys(%parser_customization),
+         keys(%Texinfo::Options::parser_options),
          keys(%Texinfo::Options::converter_customization_options),
          keys(%Texinfo::Options::converter_other_options),
          keys(%Texinfo::Options::array_cmdline_options)) {
   $valid_customization_options{$var} = 1;
 }
 
-sub valid_customization_option($)
-{
+sub valid_customization_option($) {
   my $option = shift;
-  return $valid_customization_options{$option};
-}
 
-# not documented on purpose, should not be directly called in user-defined
-# codes
-# FIXME not implementable in XS, would need a type, dynamically added
-# customization variables...
-sub add_valid_customization_option($)
-{
-  my $option = shift;
-  if ($option =~ /^[A-Z][A-Z_]{2,}$/) {
-    $valid_customization_options{$option} = 1;
-    return 1;
-  }
-  return 0;
+  return $valid_customization_options{$option};
 }
 
 
 # Output formats
 
+# used in main program
 our %texinfo_output_formats;
 foreach my $output_format_command ('info', 'plaintext',
        grep {$Texinfo::Commands::block_commands{$_} eq 'format_raw'}
@@ -270,16 +249,14 @@ foreach my $output_format_command ('info', 'plaintext',
 # constants.  Set by the main program.
 my %build_constants;
 
-sub set_build_constant($$)
-{
-  my $key = shift;
-  my $value = shift;
+# should only be called from the main program, not documented
+sub set_build_constant($$) {
+  my ($key, $value) = @_;
 
   $build_constants{$key} = $value;
 }
 
-sub get_build_constant($)
-{
+sub get_build_constant($) {
   my $key = shift;
 
   return $build_constants{$key};
@@ -290,21 +267,21 @@ sub get_build_constant($)
 
 my %valid_tree_transformations;
 foreach my $valid_transformation (
-    'fill_gaps_in_sectioning', 'move_index_entries_after_items',
-    'relate_index_entries_to_items',
-    'insert_nodes_for_sectioning_commands',
     'complete_tree_nodes_menus',
     'complete_tree_nodes_missing_menu',
+    'fill_gaps_in_sectioning',
+    'insert_nodes_for_sectioning_commands',
+    'move_index_entries_after_items',
     'regenerate_master_menu',
-    'indent_menu_descriptions') {
+    'relate_index_entries_to_table_items') {
   $valid_tree_transformations{$valid_transformation} = 1;
 }
 
-sub valid_tree_transformation ($)
-{
+sub valid_tree_transformation($) {
   my $transformation = shift;
+
   return 1 if (defined($transformation)
-               and $valid_tree_transformations{$transformation});
+               and exists($valid_tree_transformations{$transformation}));
   return 0;
 }
 
@@ -329,6 +306,8 @@ sub valid_tree_transformation ($)
 # the encoding corresponds to any 8bit encoding compatible with ISO-8859-1,
 # we convert US-ASCII as ISO-8859-1 to avoid errors for characters in
 # ISO-8859-1 but not in US-ASCII.
+# Used in Parser, not documented in Pod nor in the manual on purpose, to
+# be considered as not guaranteed backward compatibility.
 our %encoding_name_conversion_map;
 %encoding_name_conversion_map = (
   'us-ascii' => 'iso-8859-1',
@@ -347,101 +326,7 @@ our %encoding_name_conversion_map;
 
 # information on @-commands
 
-our %nobrace_symbol_text;
-%nobrace_symbol_text = (
-           '*', "\n",
-           ' ', ' ',
-           "\t", ' ',
-           "\n", ' ',
-           '-', '',  # hyphenation hint
-           '|', '',  # used in formatting commands @evenfooting and friends
-           '/', '',
-           ':', '',
-           '!', '!',
-           '?', '?',
-           '.', '.',
-           '@', '@',
-           '}', '}',
-           '{', '{',
-           '&', '&',
-           '\\', '\\',  # should only appear in math
-);
-
-# used by Texinfo::Convert::Text, Texinfo::Convert::NodeNormalization
-# and Texinfo::Convert::TextContent.
-# 'today' is not set here.
-our %text_brace_no_arg_commands = (
-               # characters
-               'atchar'        => '@',
-               'ampchar'       => '&',
-               'backslashchar' => '\\',
-               'comma'         => ',',
-               'hashchar'      => '#',
-               'lbracechar'    => '{',
-               'rbracechar'    => '}',
-
-               # symbols (22)
-               'arrow'              => '->',
-               'bullet'             => '*',
-               'copyright'          => '(C)',
-               'dots'               => '...',
-               'enddots'            => '...',
-               'equiv'              => '==',
-               'euro'               => 'Euro',
-               'exclamdown'         => '!',
-               'expansion'          => '==>',
-               'geq'                => '>=',
-               'LaTeX'              => 'LaTeX',
-               'leq'                => '<=',
-               'minus'              => '-',
-               'ordf'               => 'a',
-               'ordm'               => 'o',
-               'point'              => '-!-',
-               'pounds'             => '#',
-               'print'              => '-|',
-               'questiondown'       => '?',
-               'registeredsymbol'   => '(R)',
-               'result'             => '=>',
-               'TeX'                => 'TeX',
-               'textdegree'         => 'o',
-
-               # quotes
-               'guillemetleft'   => '<<',
-               'guillemetright'  => '>>',
-               'guillemotleft'   => '<<',
-               'guillemotright'  => '>>',
-               'guilsinglleft'   => '<',
-               'guilsinglright'  => '>',
-               'quotedblbase'    => ',,',
-               'quotedblleft'    => '"',
-               'quotedblright'   => '"',
-               'quoteleft'       => '`',
-               'quoteright'      => "'",
-               'quotesinglbase'  => ',',
-
-               # letters
-               'AA'           => 'AA',
-               'aa'           => 'aa',
-               'AE'           => 'AE',
-               'ae'           => 'ae',
-               'DH'           => 'D',
-               'dh'           => 'd',
-               'L'            => '/L',
-               'l'            => '/l',
-               'OE'           => 'OE',
-               'oe'           => 'oe',
-               'O'            => '/O',
-               'o'            => '/o',
-               'ss'           => 'ss',
-               'TH'           => 'TH', # http://www.evertype.com/standards/wynnyogh/thorn.html
-               'th'           => 'th',
-
-               # other
-               'click'        => '', # specially treated
-               'error'              => 'error-->',
-               'tie'          => ' ',
-);
-
+# used in Parser, not documented
 our %def_map = (
     # basic commands.
     # 'arg' and 'argtype' are for everything appearing after the other
@@ -497,7 +382,7 @@ our %def_no_var_arg_commands;
 our %def_aliases;
 foreach my $def_command(keys %def_map) {
   if (ref($def_map{$def_command}) eq 'HASH') {
-    my ($real_command) = keys (%{$def_map{$def_command}});
+    my ($real_command) = keys(%{$def_map{$def_command}});
     $def_aliases{$def_command} = $real_command;
     $def_aliases{$def_command.'x'} = $real_command.'x';
   }
@@ -510,31 +395,10 @@ for my $cmd ('example', 'display', 'format', 'lisp', 'quotation',
   $small_block_associated_command{'small'.$cmd} = $cmd;
 };
 
-# Section and heading commands hierarchical levels
-our %command_structuring_level = (
-              'top'               => 0,
-              'part'              => 0, # out of the main hierarchy
-              'chapter'           => 1,
-              'majorheading'      => 1, # same as chapheading
-              'unnumbered'        => 1,
-              'centerchap'        => 1, # like unnumbered
-              'chapheading'       => 1,
-              'appendix'          => 1,
-              'section'           => 2,
-              'unnumberedsec'     => 2,
-              'heading'           => 2,
-              'appendixsec'       => 2,
-              'appendixsection'   => 2, # same as appendixsec
-              'subsection'        => 3,
-              'unnumberedsubsec'  => 3,
-              'subheading',       => 3,
-              'appendixsubsec'    => 3,
-              'subsubsection'     => 4,
-              'unnumberedsubsubsec' => 4,
-              'subsubheading'     => 4,
-              'appendixsubsubsec' => 4,
-         );
+my %command_structuring_level
+  = %Texinfo::CommandsValues::command_structuring_level;
 
+# Not directly used in converters, not documented
 our %level_to_structuring_command;
 
 {
@@ -549,7 +413,7 @@ our %level_to_structuring_command;
   $level_to_structuring_command{'centerchap'} = $unnumbered;
 
   foreach my $command (keys (%command_structuring_level)) {
-    next if defined($level_to_structuring_command{$command});
+    next if (exists($level_to_structuring_command{$command}));
     if ($command =~ /^appendix/) {
       $level_to_structuring_command{$command} = $appendices;
     } elsif ($command =~ /^unnumbered/ or $command eq 'top') {
@@ -573,7 +437,8 @@ our %level_to_structuring_command;
 
 # %all_commands includes user-settable commands only.
 # The internal commands are not in %all_commands.
-# used in util/txicmdlist
+# used in util/txicmdlist and in a check that needs to be manually
+# enabled in HTML code
 our %all_commands;
 foreach my $command (
   keys(%Texinfo::Commands::block_commands),
@@ -582,79 +447,17 @@ foreach my $command (
   keys(%Texinfo::Commands::nobrace_commands),
  ) {
   $all_commands{$command} = 1;
-  foreach my $internal_command (keys(%Texinfo::Commands::internal_commands)) {
-    delete $all_commands{$internal_command};
-  }
 }
 
+foreach my $internal_command (keys(%Texinfo::Commands::internal_commands)) {
+  delete $all_commands{$internal_command};
+}
 
 
 # functions used in main program, Parser and/or Texinfo::Structuring.
 # Not supposed to be called in user-defined code.
 
-# Called in perl parser
-sub rearrange_tree_beginning($$)
-{
-  my $document = shift;
-  my $before_node_section = shift;
-
-  # Put everything before @setfilename in a special type.  This allows to
-  # ignore everything before @setfilename.
-  if ($document->global_commands_information()->{'setfilename'}
-      and $document->global_commands_information()->{'setfilename'}->{'parent'}
-                                                 eq $before_node_section) {
-    my $before_setfilename = {'type' => 'preamble_before_setfilename',
-                              'parent' => $before_node_section,
-                              'contents' => []};
-    while (@{$before_node_section->{'contents'}}
-        and (!$before_node_section->{'contents'}->[0]->{'cmdname'}
-          or $before_node_section->{'contents'}->[0]->{'cmdname'} ne 'setfilename')) {
-      my $content = shift @{$before_node_section->{'contents'}};
-      $content->{'parent'} = $before_setfilename;
-      push @{$before_setfilename->{'contents'}}, $content;
-    }
-    unshift (@{$before_node_section->{'contents'}}, $before_setfilename)
-      if (@{$before_setfilename->{'contents'}});
-    delete $before_node_section->{'contents'}
-      if (scalar(@{$before_node_section->{'contents'}}) == 0);
-  }
-
-  _add_preamble_before_content($before_node_section);
-}
-
-sub _add_preamble_before_content($)
-{
-  my $before_node_section = shift;
-
-  # add a preamble for informational commands
-  my $informational_preamble = {'type' => 'preamble_before_content',
-                                'parent' => $before_node_section,};
-  my @first_types;
-  if ($before_node_section->{'contents'}) {
-    while (@{$before_node_section->{'contents'}}) {
-      my $next_content = $before_node_section->{'contents'}->[0];
-      if ($next_content->{'type'}
-          and ($next_content->{'type'} eq 'preamble_before_beginning'
-               or $next_content->{'type'} eq 'preamble_before_setfilename')) {
-        push @first_types, shift @{$before_node_section->{'contents'}};
-      } elsif (($next_content->{'type'} and $next_content->{'type'} eq 'paragraph')
-               or ($next_content->{'cmdname'} and
-                   not $Texinfo::Commands::preamble_commands{
-                                              $next_content->{'cmdname'}})) {
-        last;
-      } else {
-        my $content = shift @{$before_node_section->{'contents'}};
-        $content->{'parent'} = $informational_preamble;
-        $informational_preamble->{'contents'} = []
-            if (!$informational_preamble->{'contents'});
-        push @{$informational_preamble->{'contents'}}, $content;
-      }
-    }
-  }
-  push @first_types, $informational_preamble;
-  unshift (@{$before_node_section->{'contents'}}, @first_types);
-}
-
+# ALTIMP C/main/utils.c analyze_documentlanguage_argument (no message)
 # for Parser and main program
 sub warn_unknown_language($) {
   my $lang = shift;
@@ -663,7 +466,7 @@ sub warn_unknown_language($) {
   my $lang_code = $lang;
   my $region_code;
 
-  if ($lang =~ /^([a-z]+)_([A-Z]+)/) {
+  if ($lang =~ /^([a-z]+)_([A-Z]+)$/) {
     $lang_code = $1;
     $region_code = $2;
   }
@@ -683,10 +486,81 @@ sub warn_unknown_language($) {
 # next functions are for code used in Structuring or Indices in addition
 # to Parser.  Also possibly used in Texinfo::Transformations.
 
-sub _find_end_brace($$)
-{
-  my $text = shift;
-  my $braces_count = shift;
+# ALTIMP C/main/utils.c
+sub ultimate_index($$) {
+  my ($indices_information, $index) = @_;
+
+  while (exists($index->{'merged_in'})) {
+    $index = $indices_information->{$index->{'merged_in'}};
+  }
+  return $index;
+}
+
+# ALTIMP C/main/manipulate_tree.c
+# relocate $SOURCE_MARKS source marks with position between
+# $BEGIN_POSITION and $BEGIN_POSITION + $ADDED_LEN to be relative to
+# $BEGIN_POSITION, and move to element $E.
+# return $BEGIN_POSITION + $ADDED_LEN if there were source marks
+sub relocate_source_marks($$$$) {
+  my $source_marks = shift;
+
+  return undef if (!defined($source_marks));
+
+  my ($e, $begin_position, $added_len) = @_;
+
+  my $end_position = $begin_position + $added_len;
+
+  my @indices_to_remove;
+  # collect source marks to remove starting from the beginning to keep
+  # the correct order in the $e element.  Order indices to remove
+  # in the reverse order to start from the last in order not to change
+  # the array order when the entry is splice'd away.
+  for (my $i = 0; $i < scalar(@$source_marks); $i++) {
+    my $source_mark = $source_marks->[$i];
+    if (($begin_position == 0
+         and (!exists($source_mark->{'position'})
+              # this should never happen
+              or $source_mark->{'position'} == 0))
+        or (exists($source_mark->{'position'})
+            and $source_mark->{'position'} > $begin_position
+            and $source_mark->{'position'} <= $end_position)) {
+      unshift @indices_to_remove, $i;
+      if (exists($e->{'text'})) {
+        if ($source_mark->{'position'}) {
+          $source_mark->{'position'}
+             = $source_mark->{'position'} - $begin_position;
+        } elsif ($begin_position) {
+          warn "BUG: no $source_mark->{'position'} but $begin_position\n";
+        }
+      } else {
+        # if the source mark is to be added to a command, it can only be right
+        # after the command.  The current use case is a symbol with a source
+        # mark after the symbol replaced by an @-command, so we are in
+        # the case of $added_length = 1 and
+        # $source_mark->{'position'} == $end_position
+        if ($source_mark->{'position'}
+            and $source_mark->{'position'} - $begin_position > 1) {
+          warn "BUG? after command $source_mark->{'position'} way past $begin_position\n";
+        }
+        delete $source_mark->{'position'};
+      }
+      $e->{'source_marks'} = [] if (! exists($e->{'source_marks'}));
+      push @{$e->{'source_marks'}}, $source_mark;
+    } elsif (exists($source_marks->[$i]->{'position'})
+             and $source_marks->[$i]->{'position'} > $end_position) {
+      # only correct if positions are always monotonically increasing
+      # but should be the case for now
+      last;
+    }
+  }
+  foreach my $i (@indices_to_remove) {
+    splice (@$source_marks, $i, 1);
+  }
+  return $end_position;
+}
+
+sub _find_end_brace($$) {
+  my ($text, $braces_count) = @_;
 
   my $before = '';
   while ($braces_count > 0 and length($text)) {
@@ -712,10 +586,9 @@ sub _find_end_brace($$)
 # This only counts opening braces, and returns 0 once all the parentheses
 # are closed
 sub _count_opened_tree_braces($$);
-sub _count_opened_tree_braces($$)
-{
-  my $current = shift;
-  my $braces_count = shift;
+sub _count_opened_tree_braces($$) {
+  my ($current, $braces_count) = @_;
+
   if (defined($current->{'text'})) {
     my ($before, $after);
     ($before, $after, $braces_count) = _find_end_brace($current->{'text'},
@@ -724,85 +597,13 @@ sub _count_opened_tree_braces($$)
   return $braces_count;
 }
 
-sub ultimate_index($$) {
-  my $indices_information = shift;
-  my $index = shift;
-  while ($index->{'merged_in'}) {
-    $index = $indices_information->{$index->{'merged_in'}};
-  }
-  return $index;
-}
-
-# relocate $SOURCE_MARKS source marks with position between
-# $BEGIN_POSITION and $BEGIN_POSITION + $ADDED_LEN to be relative to
-# $BEGIN_POSITION, and move to element $E.
-# return $BEGIN_POSITION + $ADDED_LEN if there were source marks
-sub relocate_source_marks($$$$)
-{
-  my $source_marks = shift;
-
-  return undef if (!$source_marks);
-
-  my $e = shift;
-  my $begin_position = shift;
-  my $added_len = shift;
-
-  my $end_position = $begin_position + $added_len;
-
-  my @indices_to_remove;
-  # collect source marks to remove starting from the beginning to keep
-  # the correct order in the $e element.  Order indices to remove
-  # in the reverse order to start from the last in order not to change
-  # the array order when the entry is splice'd away.
-  for (my $i = 0; $i < scalar(@$source_marks); $i++) {
-    my $source_mark = $source_marks->[$i];
-    if (($begin_position == 0
-         and (!defined($source_mark->{'position'})
-              # this should never happen
-              or $source_mark->{'position'} == 0))
-        or (defined($source_mark->{'position'})
-            and $source_mark->{'position'} > $begin_position
-            and $source_mark->{'position'} <= $end_position)) {
-      unshift @indices_to_remove, $i;
-      if (defined($e->{'text'})) {
-        if ($source_mark->{'position'}) {
-          $source_mark->{'position'}
-             = $source_mark->{'position'} - $begin_position;
-        } elsif ($begin_position) {
-          warn "BUG: no $source_mark->{'position'} but $begin_position\n";
-        }
-      } else {
-        # if the source mark is to be added to a command, it can only be right
-        # after the command.  The current use case is a symbol with a source
-        # mark after the symbol replaced by an @-command, so we are in
-        # the case of $added_length = 1 and
-        # $source_mark->{'position'} == $end_position
-        if ($source_mark->{'position'}
-            and $source_mark->{'position'} - $begin_position > 1) {
-          warn "BUG? after command $source_mark->{'position'} way past $begin_position\n";
-        }
-        delete $source_mark->{'position'};
-      }
-      $e->{'source_marks'} = [] if (! defined($e->{'source_marks'}));
-      push @{$e->{'source_marks'}}, $source_mark;
-    } elsif (defined($source_marks->[$i]->{'position'})
-             and $source_marks->[$i]->{'position'} > $end_position) {
-      # only correct if positions are always monotonically increasing
-      # but should be the case for now
-      last;
-    }
-  }
-  foreach my $i (@indices_to_remove) {
-    splice (@$source_marks, $i, 1);
-  }
-  return $end_position;
-}
-
+# ALTIMP C/main/manipulate_tree.c
 # retrieve a leading manual name in parentheses, if there is one.
 # $LABEL_CONTENTS_CONTAINER->{'contents'} is the Texinfo for the specification
 # of a node.  It is relevant in any situation when a label is expected,
 # @node, menu entry, float, anchor...  For the @node command, for instance,
-# $LABEL_CONTENTS_CONTAINER is typically $node->{'args'}->[0].
+# $LABEL_CONTENTS_CONTAINER is typically
+# $node->{'contents'}->[0]->{'contents'}->[0].
 #
 # Returned object is a hash with two fields:
 #
@@ -817,13 +618,10 @@ sub relocate_source_marks($$$$)
 #
 # Could be documented, but only if there is evidence that this function
 # is useful in user-defined code.
-sub parse_node_manual($;$)
-{
-  my $label_contents_container = shift;
-  my $modify_node = shift;
+sub parse_node_manual($;$) {
+  my ($label_contents_container, $modify_node) = @_;
 
-  return (undef, undef)
-     if (!$label_contents_container->{'contents'});
+  return undef if (!exists($label_contents_container->{'contents'}));
 
   my $contents = $label_contents_container->{'contents'};
 
@@ -833,8 +631,7 @@ sub parse_node_manual($;$)
   my $result;
   my $node_content = [];
 
-  if ($contents->[0] and $contents->[0]->{'text'}
-      and $contents->[0]->{'text'} =~ /^\(/) {
+  if (exists($contents->[0]->{'text'}) and $contents->[0]->{'text'} =~ /^\(/) {
     my ($new_first, $opening_brace);
     $manual = [];
     my $braces_count = 1; # Number of ( seen minus number of ) seen.
@@ -844,11 +641,12 @@ sub parse_node_manual($;$)
     my $first = $contents->[0];
     if ($first->{'text'} ne '(') {
       if ($modify_node) {
-        $opening_brace = {'text' => '(', 'parent' => $label_contents_container};
+        $opening_brace
+          = Texinfo::TreeElement::new({'text' => '('});
       }
       my $brace_text = $first->{'text'};
       $brace_text =~ s/^\(//;
-      $new_first = { 'text' => $brace_text};
+      $new_first = Texinfo::TreeElement::new({'text' => $brace_text});
     } else {
       # first element is "(", it is not part of the manual, keep it
       $idx++;
@@ -860,7 +658,7 @@ sub parse_node_manual($;$)
       } else {
         $content = $contents->[$idx];
       }
-      if (!defined($content->{'text'}) or $content->{'text'} !~ /\)/) {
+      if (!exists($content->{'text'}) or $content->{'text'} !~ /\)/) {
         push @$manual, $content;
         $braces_count = _count_opened_tree_braces($content, $braces_count);
         # This is an error, braces were closed in a command
@@ -872,21 +670,19 @@ sub parse_node_manual($;$)
         ($before, $after, $braces_count) = _find_end_brace($content->{'text'},
                                                               $braces_count);
         if ($braces_count == 0) {
-          my @remaining_source_marks;
           my $current_position = 0;
           # At this point, we are sure that there is a manual part,
           # so the pending removal/addition of elements at the beginning
           # of the manual can proceed (if modify_node).
           if ($modify_node) {
             if ($opening_brace) {
-              # remove the original first element and prepend the
+              # remove the original $first first element and prepend the
               # split "(" and text elements
               shift @$contents;
-              $new_first ->{'parent'} = $label_contents_container;
               unshift @$contents, $new_first;
               unshift @$contents, $opening_brace;
               $idx++;
-              if ($first->{'source_marks'}) {
+              if (exists($first->{'source_marks'})) {
                 my $current_position = relocate_source_marks(
                                    $first->{'source_marks'}, $opening_brace,
                                    0, length($opening_brace->{'text'}));
@@ -900,13 +696,12 @@ sub parse_node_manual($;$)
 
           # remove the closing ), it is not in manual_content
           $before =~ s/(\))$//;
-          my $end_paren = $1;
           if ($before ne '') {
             # text before ), part of the manual name
-            my $last_manual_element = { 'text' => $before };
+            my $last_manual_element
+              = Texinfo::TreeElement::new({ 'text' => $before });
             push @$manual, $last_manual_element;
             if ($modify_node) {
-              $last_manual_element->{'parent'} = $content->{'parent'};
               splice(@$contents, $idx, 0, $last_manual_element);
               $idx++;
               $current_position = relocate_source_marks(
@@ -915,8 +710,8 @@ sub parse_node_manual($;$)
             }
           }
           if ($modify_node) {
-            my $closing_brace = {'text' => ')',
-                                 'parent' => $content->{'parent'}};
+            my $closing_brace
+              = Texinfo::TreeElement::new({'text' => ')'});
             splice(@$contents, $idx, 0, $closing_brace);
             $idx++;
             $current_position = relocate_source_marks(
@@ -926,8 +721,8 @@ sub parse_node_manual($;$)
           $after =~ s/^(\s*)//;
           my $spaces_after = $1;
           if ($spaces_after and $modify_node) {
-            my $spaces_element = {'text' => $spaces_after,
-                                  'parent' => $content->{'parent'}};
+            my $spaces_element
+              = Texinfo::TreeElement::new({'text' => $spaces_after,});
             splice(@$contents, $idx, 0, $spaces_element);
             $idx++;
             $current_position = relocate_source_marks(
@@ -936,10 +731,10 @@ sub parse_node_manual($;$)
           }
           if ($after ne '') {
             # text after ), part of the node name.
-            my $leading_node_content = {'text' => $after};
+            my $leading_node_content
+              = Texinfo::TreeElement::new({'text' => $after});
             push @$node_content, $leading_node_content;
             if ($modify_node) {
-              $leading_node_content->{'parent'} = $content->{'parent'};
               splice(@$contents, $idx, 0, $leading_node_content);
               $current_position = relocate_source_marks(
                            $content->{'source_marks'}, $leading_node_content,
@@ -959,7 +754,8 @@ sub parse_node_manual($;$)
       $idx = 0;
     } else {
       $result = {};
-      $result->{'manual_content'} = {'contents' => $manual};
+      $result->{'manual_content'}
+        = Texinfo::TreeElement::new({'contents' => $manual});
     }
   }
 
@@ -968,17 +764,257 @@ sub parse_node_manual($;$)
   }
 
   if (scalar(@$node_content)) {
-    $result = {} if (!$result);
-    $result->{'node_content'} = {'contents' => $node_content};
+    $result = Texinfo::TreeElement::new({}) if (!defined($result));
+    $result->{'node_content'}
+      = Texinfo::TreeElement::new({'contents' => $node_content});
   }
 
   return $result;
 }
 
-
 
+
 # misc functions used in diverse contexts and useful in converters
 
+# Wrapper around File::Spec->canonpath that replace backslashes by
+# forward slashes.
+sub file_separator_canonpath($) {
+  my $dir = shift;
+
+  my $canon_dir = File::Spec->canonpath($dir);
+
+  # normalize to forward slash, as we use forward slashes as much as
+  # possible in the code.
+  if ($^O eq 'MSWin32') {
+    my @dir_parts = File::Spec->splitdir($canon_dir);
+    return join('/', @dir_parts);
+  } else {
+    return $canon_dir;
+  }
+}
+
+# ALTIMP C/convert/converter.c
+# Used in converters
+# find the accent commands stack and the innermost text contents
+sub find_innermost_accent_contents($) {
+  my $current = shift;
+
+  my @accent_commands = ();
+  my $debug = 0;
+ ACCENT:
+  while (1) {
+    my $current_cmdname = $current->{'cmdname'};
+    # the following can happen if called with a bad tree
+    if (!defined($current_cmdname)
+        or !exists($Texinfo::Commands::accent_commands{$current_cmdname})) {
+      #print STDERR "BUG: Not an accent command in accent\n";
+      cluck "BUG: Not an accent command in accent\n";
+      #print STDERR Texinfo::Convert::Texinfo::convert_to_texinfo($current)."\n";
+      #print STDERR Data::Dumper->Dump([$current]);
+      return (undef, \@accent_commands);
+    }
+    push @accent_commands, $current;
+    # A bogus accent, that may happen
+    if (!exists($current->{'contents'})) {
+      return (undef, \@accent_commands);
+    }
+    my $arg = $current->{'contents'}->[0];
+    if (!exists($arg->{'contents'})) {
+      return (undef, \@accent_commands);
+    }
+    # inside the argument of an accent
+    my $text_contents = [];
+    foreach my $content (@{$arg->{'contents'}}) {
+      if (exists($content->{'cmdname'})) {
+        my $cmdname = $content->{'cmdname'};
+        if (exists($Texinfo::Commands::accent_commands{$cmdname})) {
+        # if outer accent is tieaccent, keep accent inside and do not try to
+        # nest more
+          if ($current_cmdname ne 'tieaccent') {
+            $current = $content;
+            next ACCENT;
+          }
+        } elsif ($cmdname eq 'c' or $cmdname eq 'comment') {
+          next;
+        }
+      }
+      push @$text_contents, $content;
+    }
+    # we go here if there was no nested accent
+    my $element_inside
+        = Texinfo::TreeElement::new({'contents' => $text_contents});
+    return ($element_inside, \@accent_commands);
+  }
+}
+
+# ALTIMP C/main/utils.c
+# TODO document
+# Used in converters
+sub multitable_columnfractions($) {
+  my $multitable = shift;
+
+  my $arguments_line = $multitable->{'contents'}->[0];
+  my $block_line_arg = $arguments_line->{'contents'}->[0];
+  my $columnfractions;
+  if (exists($block_line_arg->{'contents'})
+      and $block_line_arg->{'contents'}->[0]->{'cmdname'}
+      and $block_line_arg->{'contents'}->[0]->{'cmdname'}
+                                              eq 'columnfractions') {
+    $columnfractions = $block_line_arg->{'contents'}->[0];
+  }
+
+  return $columnfractions;
+}
+
+# ALTIMP C/main/utils.c
+# there is a command as argument for a block command (@itemize or
+# @table, @vtable...) if there is only one argument on the line,
+# it is a brace command but not an accent command and it is empty.
+sub block_line_argument_command($) {
+  my $block_line_arg = shift;
+
+  if (exists($block_line_arg->{'contents'})
+      and scalar(@{$block_line_arg->{'contents'}}) == 1) {
+    my $arg = $block_line_arg->{'contents'}->[0];
+    if (exists($arg->{'cmdname'})
+        and (!exists($arg->{'contents'})
+             or (scalar(@{$arg->{'contents'}}) == 1
+                 and !exists($arg->{'contents'}->[0]->{'contents'})))) {
+      my $cmdname = $arg->{'cmdname'};
+      if ((exists($Texinfo::Commands::brace_commands{$cmdname})
+           and !exists($Texinfo::Commands::accent_commands{$cmdname}))
+          or (exists($arg->{'type'})
+              and $arg->{'type'} eq 'definfoenclose_command')) {
+        return $arg;
+      }
+    }
+  }
+  return undef;
+}
+
+my $default_bullet_command = Texinfo::TreeElement::new({'cmdname' => 'bullet'});
+
+# ALTIMP C/main/convert_utils.c
+sub itemize_line_prepended_element($) {
+  my $block_line_arg = shift;
+
+  my $arg = block_line_argument_command($block_line_arg);
+  if (defined($arg)) {
+    return $arg;
+  } elsif (!exists($block_line_arg->{'contents'})) {
+    return $default_bullet_command;
+  } else {
+    return $block_line_arg;
+  }
+}
+
+# ALTIMP main/convert_utils.c
+sub item_itemize_prepended($) {
+  my $element = shift;
+
+  # parent line arguments_line type element
+  my $arguments_line = $element->{'parent'}->{'contents'}->[0];
+  my $block_line_arg = $arguments_line->{'contents'}->[0];
+
+  return itemize_line_prepended_element($block_line_arg);
+}
+
+# ALTIMP C/main/convert_utils.c
+sub item_line_block_line_argument_command($) {
+  my $block_line_arg = shift;
+
+  my $arg = block_line_argument_command($block_line_arg);
+
+  if (defined($arg)) {
+    my $brace_category = $Texinfo::Commands::brace_commands{$arg->{'cmdname'}};
+    # $Texinfo::Commands::brace_commands{} is undef
+    # for definfoenclose'd commands
+    if (defined($brace_category) and $brace_category eq 'noarg') {
+      $arg = undef;
+    }
+  }
+  return $arg;
+}
+
+my $default_asis_command = Texinfo::TreeElement::new({'cmdname' => 'asis'});
+
+# ALTIMP C/main/convert_utils.c
+# always return something
+sub block_item_line_command($) {
+  my $block_line_arg = shift;
+
+  my $arg = item_line_block_line_argument_command($block_line_arg);
+
+  if (!defined($arg)) {
+    $arg = $default_asis_command;
+  }
+  return $arg;
+}
+
+# ALTIMP C/main/utils.c
+sub find_float_caption_shortcaption($) {
+  my $float = shift;
+
+  my $caption;
+  my $shortcaption;
+
+  foreach my $content (@{$float->{'contents'}}) {
+    if (exists($content->{'cmdname'})) {
+      if ($content->{'cmdname'} eq 'caption') {
+        $caption = $content unless($caption);
+        last if $shortcaption;
+      } elsif ($content->{'cmdname'} eq 'shortcaption') {
+        $shortcaption = $content unless($shortcaption);
+        last if $caption;
+      }
+    }
+  }
+  return ($caption, $shortcaption);
+}
+
+# ALTIMP C/main/utils.c
+# TODO document
+# used in Texinfo::Indices and converters
+sub collect_subentries($$);
+sub collect_subentries($$) {
+  my ($current, $subentries) = @_;
+
+  my $line_arg = $current->{'contents'}->[0];
+  foreach my $content (@{$line_arg->{'contents'}}) {
+    if (exists($content->{'cmdname'})
+        and $content->{'cmdname'} eq 'subentry') {
+      push @$subentries, $content;
+      collect_subentries($content, $subentries);
+    }
+  }
+}
+
+sub index_entry_referred_entry($$);
+
+# ALTIMP C/main/utils.c
+# TODO document
+# Used in converters
+sub index_entry_referred_entry($$) {
+  my ($element, $referred_cmdname) = @_;
+
+  my $line_arg = $element->{'contents'}->[0];
+
+  if (exists($line_arg->{'contents'})) {
+    foreach my $content (@{$line_arg->{'contents'}}) {
+      if (exists($content->{'cmdname'})) {
+        if ($content->{'cmdname'} eq $referred_cmdname) {
+          return $content->{'contents'}->[0]
+                                 if (exists($content->{'contents'}));
+        } elsif ($content->{'cmdname'} eq 'subentry') {
+          return index_entry_referred_entry($content, $referred_cmdname);
+        }
+      }
+    }
+  }
+  return undef;
+}
+
+# ALTIMP C/main/utils.c
 # Used in main program, tests and HTML Converter.
 # TODO document?
 #
@@ -993,12 +1029,8 @@ sub parse_node_manual($;$)
 #
 # Return an array reference with the files found, only one if $ALL_FILES
 # is false, and an array reference with the deprecated directories used.
-sub locate_file_in_dirs($$$;$)
-{
-  my $input_file_path = shift;
-  my $directories = shift;
-  my $all_files = shift;
-  my $deprecated_dirs = shift;
+sub locate_file_in_dirs($$$;$) {
+  my ($input_file_path, $directories, $all_files, $deprecated_dirs) = @_;
 
   my $deprecated_dirs_used;
 
@@ -1038,8 +1070,7 @@ sub locate_file_in_dirs($$$;$)
   return undef, undef;
 }
 
-sub perl_encoding_name($)
-{
+sub processing_output_encoding($) {
   my $encoding = shift;
 
   my $perl_encoding;
@@ -1058,14 +1089,13 @@ sub perl_encoding_name($)
   return $perl_encoding;
 }
 
-sub element_associated_processing_encoding($)
-{
+sub associated_processing_encoding($) {
   my $element = shift;
 
   my $encoding = $element->{'extra'}->{'input_encoding_name'}
-    if ($element->{'extra'});
+    if (exists($element->{'extra'}));
 
-  return perl_encoding_name($encoding);
+  return processing_output_encoding($encoding);
 }
 
 # Reverse the decoding of the file name from the input encoding.  When
@@ -1075,10 +1105,8 @@ sub element_associated_processing_encoding($)
 # ASCII, as the name of the directory it is located within may contain
 # non-ASCII characters.
 #   Otherwise, the -e operator and similar may not work correctly.
-sub encode_file_name($$)
-{
-  my $file_name = shift;
-  my $input_encoding = shift;
+sub encode_file_name($$) {
+  my ($file_name, $input_encoding) = @_;
 
   my $encoding;
 
@@ -1094,10 +1122,9 @@ sub encode_file_name($$)
   return ($encoded_file_name, $encoding);
 }
 
-sub locate_include_file($;$)
-{
-  my $input_file_path = shift;
-  my $include_directories = shift;
+# ALTIMP C/main/utils.c
+sub locate_include_file($;$) {
+  my ($input_file_path, $include_directories) = @_;
 
   my $ignore_include_directories = 0;
 
@@ -1139,48 +1166,85 @@ sub locate_include_file($;$)
   return undef;
 }
 
+# ALTIMP C/main/utils.c
 # TODO document?
-sub informative_command_value($)
-{
+sub informative_command_value($) {
   my $element = shift;
 
-  my $cmdname = $element->{'cmdname'};
+  my ($cmdname, $value) = element_value_equivalent($element);
+
+  if (defined($cmdname)) {
+    return ($cmdname, $value);
+  }
+
+  $cmdname = $element->{'cmdname'};
+  $cmdname = 'shortcontents' if ($cmdname eq 'summarycontents');
 
   if ($Texinfo::Commands::line_commands{$cmdname} eq 'lineraw') {
     if (not $Texinfo::Commands::commands_args_number{$cmdname}) {
-      return 1;
-    } elsif ($element->{'args'}) {
-      return join(' ', map {$_->{'text'}} @{$element->{'args'}});
+      return $cmdname, 1;
+    } elsif (exists($element->{'contents'})) {
+      return $cmdname, join(' ', map {$_->{'text'}} @{$element->{'contents'}});
     }
-  } elsif ($element->{'extra'}
+  } elsif (exists($element->{'extra'})
            and exists($element->{'extra'}->{'text_arg'})) {
-    return $element->{'extra'}->{'text_arg'};
-  } elsif ($element->{'extra'} and $element->{'extra'}->{'misc_args'}
+    return $cmdname, $element->{'extra'}->{'text_arg'};
+  } elsif (exists($element->{'extra'})
+           and exists($element->{'extra'}->{'misc_args'})
            and exists($element->{'extra'}->{'misc_args'}->[0])) {
-    return $element->{'extra'}->{'misc_args'}->[0];
+    return $cmdname, $element->{'extra'}->{'misc_args'}->[0];
   } elsif ($Texinfo::Commands::line_commands{$cmdname} eq 'line'
-           and $element->{'args'} and scalar(@{$element->{'args'}})
-           and $element->{'args'}->[0]
-           and $element->{'args'}->[0]->{'contents'}
-           and scalar(@{$element->{'args'}->[0]->{'contents'}})
-           and exists($element->{'args'}->[0]->{'contents'}->[0]->{'text'})) {
-    return $element->{'args'}->[0]->{'contents'}->[0]->{'text'};
+           and exists($element->{'contents'}->[0]->{'contents'})
+           and exists($element->{'contents'}->[0]->{'contents'}->[0]->{'text'})) {
+    return $cmdname, $element->{'contents'}->[0]->{'contents'}->[0]->{'text'};
   }
-  return undef;
+  return undef, undef;
 }
 
-# REMARK documentencoding handling is not reverted by resetting a value with
-# set_conf, as the encodings are set using other sources of information
-# (possibly based on @documentencoding) in converter.
-sub set_informative_command_value($$)
-{
-  my $self = shift;
+# ALTIMP C/main/utils.c
+# Handle @set txicodequoteundirected as an
+# alternative to @codequoteundirected.
+sub element_value_equivalent($) {
   my $element = shift;
 
   my $cmdname = $element->{'cmdname'};
-  $cmdname = 'shortcontents' if ($cmdname eq 'summarycontents');
 
-  my $value = informative_command_value($element);
+  if ($cmdname eq 'set' or $cmdname eq 'clear') {
+    my $misc_args;
+    if (exists($element->{'extra'})
+        and exists($element->{'extra'}->{'misc_args'})) {
+      $misc_args = $element->{'extra'}->{'misc_args'};
+      if (scalar(@$misc_args)) {
+        my $flag = $misc_args->[0];
+        my $equivalent_cmdname = $set_flag_command_equivalent{$flag};
+        if (defined($equivalent_cmdname)) {
+          my $value;
+          if ($cmdname eq 'set') {
+            $value = 'on';
+          } else {
+            $value = 'off';
+          }
+          return ($equivalent_cmdname, $value);
+        }
+      }
+    }
+    # returning a cmdname avoid having the argument checked, and
+    # having an undef value means that the value will be ignored.
+    # So this return value leads to the command being ignored.
+    return ($cmdname, undef);
+  }
+
+  return (undef, undef);
+}
+
+# ALTIMP C/main/customization_options.c
+# REMARK documentencoding handling is not reverted by resetting a value with
+# set_conf, as the encodings are set using other sources of information
+# (possibly based on @documentencoding) in converter.
+sub set_informative_command_value($$) {
+  my ($self, $element) = @_;
+
+  my ($cmdname, $value) = informative_command_value($element);
 
   if (defined($value)) {
     my $set = $self->set_conf($cmdname, $value);
@@ -1189,12 +1253,12 @@ sub set_informative_command_value($$)
   return 0;
 }
 
-sub _in_preamble($)
-{
+sub _in_preamble($) {
   my $element = shift;
+
   my $current_element = $element;
-  while ($current_element->{'parent'}) {
-    if (defined($current_element->{'parent'}->{'type'})
+  while (exists($current_element->{'parent'})) {
+    if (exists($current_element->{'parent'}->{'type'})
         and $current_element->{'parent'}->{'type'} eq 'preamble_before_content') {
       return 1;
     }
@@ -1203,6 +1267,7 @@ sub _in_preamble($)
   return 0;
 }
 
+# ALTIMP C/main/utils.c
 # $COMMAND_LOCATION is 'last', 'preamble' or 'preamble_or_first'
 # 'preamble' means setting sequentially to the values in the preamble.
 # 'preamble_or_first'  means setting to the first value for the command
@@ -1211,11 +1276,8 @@ sub _in_preamble($)
 # 'last' means setting to the last value for the command in the document.
 #
 # For unique command, the last may be considered to be the same as the first.
-sub get_global_document_command($$$)
-{
-  my $global_commands_information = shift;
-  my $global_command = shift;
-  my $command_location = shift;
+sub get_global_document_command($$$) {
+  my ($global_commands_information, $global_command, $command_location) = @_;
 
   if ($command_location ne 'last' and $command_location ne 'preamble_or_first'
       and $command_location ne 'preamble') {
@@ -1223,7 +1285,7 @@ sub get_global_document_command($$$)
   }
 
   my $element;
-  if ($global_commands_information
+  if (defined($global_commands_information)
       and $global_commands_information->{$global_command}) {
     if (ref($global_commands_information->{$global_command}) eq 'ARRAY') {
       if ($command_location eq 'last') {
@@ -1251,15 +1313,13 @@ sub get_global_document_command($$$)
   return $element;
 }
 
+# ALTIMP C/main/customization_options.c
 # Notice that the only effect is to use set_conf (directly or through
 # set_informative_command_value), no @-commands setting side effects are done
 # and associated customization variables are not set/reset either.
-sub set_global_document_command($$$$)
-{
-  my $self = shift;
-  my $global_commands_information = shift;
-  my $global_command = shift;
-  my $command_location = shift;
+sub set_global_document_command($$$$) {
+  my ($self, $global_commands_information, $global_command,
+      $command_location) = @_;
 
   my $element = get_global_document_command($global_commands_information,
                                             $global_command, $command_location);
@@ -1270,10 +1330,9 @@ sub set_global_document_command($$$$)
   return $element;
 }
 
-sub lookup_index_entry($$)
-{
-  my $index_entry_info = shift;
-  my $indices_information = shift;
+# ALTIMP C/main/utils.c
+sub lookup_index_entry($$) {
+  my ($index_entry_info, $indices_information) = @_;
 
   if (!defined($index_entry_info)) {
     cluck ("BUG: lookup_index_entry: index_entry_info undef\n");
@@ -1284,7 +1343,7 @@ sub lookup_index_entry($$)
 
   if ($indices_information->{$entry_index_name}) {
     $index_info = $indices_information->{$entry_index_name};
-    if ($index_info->{'index_entries'}
+    if (exists($index_info->{'index_entries'})
         and $index_info->{'index_entries'}->[$entry_number-1]) {
       return ($index_info->{'index_entries'}->[$entry_number-1], $index_info);
     }
@@ -1293,69 +1352,91 @@ sub lookup_index_entry($$)
 }
 
 # only used from Perl
-# Remove first $ELEMENT from $ARRAY
-sub remove_from_array($$)
-{
-  my $array = shift;
-  my $element = shift;
+# Remove or replace first $REMOVED from $ARRAY
+sub replace_remove_list_element($$;$) {
+  my ($array, $removed, $replacement) = @_;
 
   #if (!defined($array)) {
   #  cluck();
   #}
 
   for (my $index = 0; $index < scalar(@$array); $index++) {
-    if ($array->[$index] eq $element) {
-      return splice(@$array, $index, 1);
+    if ($array->[$index] eq $removed) {
+      if (!defined($replacement)) {
+        return splice(@$array, $index, 1);
+      } else {
+        return splice(@$array, $index, 1, $replacement);
+      }
     }
   }
   return undef;
 }
 
-sub set_output_encoding($$)
-{
-  my $customization_information = shift;
-  my $document = shift;
+# ALTIMP C/main/document.c
+sub set_output_encoding($$) {
+  my ($customization_information, $document) = @_;
 
   my $document_information;
-  if ($document) {
+  if (defined($document)) {
     $document_information = $document->global_information();
   }
-  $customization_information->set_conf('OUTPUT_ENCODING_NAME',
-               $document_information->{'input_encoding_name'})
-     if ($document_information
-         and $document_information->{'input_encoding_name'});
+
+  if (!defined($customization_information->get_conf('OUTPUT_ENCODING_NAME'))
+      and defined($document_information)
+      and exists($document_information->{'input_encoding_name'})) {
+    $customization_information->set_conf('OUTPUT_ENCODING_NAME',
+                 $document_information->{'input_encoding_name'})
+  }
 }
 
-sub set_output_perl_encoding($)
-{
-  my $customization_information = shift;
+# ALTIMP C/main/utils.c
+# $DOCUMENT is the parsed Texinfo document.  It is optional, but it
+# is recommended to pass it to get the input encoding name.
+# The input file encoding can be given as $INPUT_FILE_ENCODING optional
+# argument, it will be used if $DOC_ENCODING_FOR_INPUT_FILE_NAME is
+# undef or set.
+sub input_file_name_encoding($$$;$$) {
+  my ($name_encoding, $doc_encoding_for_input_file_name, $locale_encoding,
+      $document, $input_file_encoding) = @_;
 
-  if (not defined($customization_information->get_conf('OUTPUT_PERL_ENCODING'))
-      and defined($customization_information->get_conf('OUTPUT_ENCODING_NAME'))) {
-    my $conversion_encoding
-       = $customization_information->get_conf('OUTPUT_ENCODING_NAME');
-    if (defined($encoding_name_conversion_map{$conversion_encoding})) {
-      $conversion_encoding
-         = $encoding_name_conversion_map{$conversion_encoding};
+  my $encoding;
+
+  if (defined($name_encoding)) {
+    $encoding = $name_encoding;
+  } elsif (!defined($doc_encoding_for_input_file_name)
+           or $doc_encoding_for_input_file_name) {
+    if (defined($input_file_encoding)) {
+      $encoding = $input_file_encoding;
+    } else {
+      my $document_info;
+
+      if ($document) {
+        $document_info = $document->global_information();
+      }
+
+      $encoding = $document_info->{'input_encoding_name'}
+        if (defined($document_info)
+          and exists($document_info->{'input_encoding_name'}));
     }
-    my $perl_encoding = Encode::resolve_alias($conversion_encoding);
-    if (defined($perl_encoding) and $perl_encoding ne '') {
-      $customization_information->set_conf('OUTPUT_PERL_ENCODING',
-                                           $perl_encoding);
-    }
+  } else {
+    $encoding = $locale_encoding;
   }
+
+  return $encoding;
 }
 
 my $min_level = $command_structuring_level{'chapter'};
 my $max_level = $command_structuring_level{'subsubsection'};
 
+# ALTIMP C/main/utils.c
 # Return numbered level of an element, as modified by raise/lowersections
-sub section_level($)
-{
+sub section_level($) {
   my $section = shift;
+
   my $level = $command_structuring_level{$section->{'cmdname'}};
   # correct level according to raise/lowersections
-  if ($section->{'extra'} and $section->{'extra'}->{'level_modifier'}) {
+  if (exists($section->{'extra'})
+      and $section->{'extra'}->{'level_modifier'}) {
     $level -= $section->{'extra'}->{'level_modifier'};
     if ($level < $min_level) {
       if ($command_structuring_level{$section->{'cmdname'}} < $min_level) {
@@ -1374,10 +1455,9 @@ sub section_level($)
 # decomposition used for counting as we start at 0, not 1 for all
 # the factors.  This is in order to get aa and not ba in calling
 # code.
-sub _decompose_integer($$)
-{
-  my $number = shift;
-  my $base = shift;
+sub _decompose_integer($$) {
+  my ($number, $base) = @_;
+
   my @result = ();
 
   while ($number >= 0) {
@@ -1388,43 +1468,66 @@ sub _decompose_integer($$)
   return @result;
 }
 
-sub enumerate_item_representation($$)
-{
-  my $specification = shift;
-  my $number = shift;
+# ALTIMP C/main/utils.c
+sub enumerate_number_representation($$) {
+  my ($specification, $number) = @_;
 
-  if ($specification =~ /^[0-9]+$/) {
+  if ($specification =~ /^[[:alpha:]]$/) {
+    my $result = '';
+    my $base_letter = ord('a');
+    $base_letter = ord('A') if (ucfirst($specification) eq $specification);
+    my @letter_ords
+        = _decompose_integer(ord($specification) - $base_letter + $number - 1, 26);
+    foreach my $ord (@letter_ords) {
+      $result = chr($base_letter + $ord) . $result;
+    }
+    return $result;
+  } elsif ($specification =~ /^[0-9]+$/) {
     return $specification + $number -1;
   }
-
-  my $result = '';
-  my $base_letter = ord('a');
-  $base_letter = ord('A') if (ucfirst($specification) eq $specification);
-  my @letter_ords = _decompose_integer(ord($specification) - $base_letter + $number - 1, 26);
-  foreach my $ord (@letter_ords) {
-    $result = chr($base_letter + $ord) . $result;
-  }
-  return $result;
+  return $number;
 }
 
+# ALTIMP C/main/utils.c
+sub enumerate_item_representation($) {
+  my $element = shift;
+
+  my $number = $element->{'extra'}->{'item_number'};
+
+  my $enumerate = $element->{'parent'};
+  my $arguments_line = $enumerate->{'contents'}->[0];
+  my $block_line_arg = $arguments_line->{'contents'}->[0];
+
+  if (exists($block_line_arg->{'contents'})
+      and exists($block_line_arg->{'contents'}->[0]->{'text'})) {
+    return enumerate_number_representation(
+                  $block_line_arg->{'contents'}->[0]->{'text'}, $number);
+  }
+  return $number;
+}
+
+# ALTIMP C/main/utils.c
 sub is_content_empty($;$);
-sub is_content_empty($;$)
-{
-  my $tree = shift;
-  my $do_not_ignore_index_entries = shift;
+sub is_content_empty($;$) {
+  my ($tree, $do_not_ignore_index_entries) = @_;
+
   if (!defined($tree) or !exists($tree->{'contents'})) {
     return 1;
   }
+
   foreach my $content (@{$tree->{'contents'}}) {
-    if (defined($content->{'text'})) {
+    if (exists($content->{'text'})) {
       if ($content->{'text'} =~ /\S/) {
         return 0;
       } else {
         next;
       }
     }
-    if ($content->{'cmdname'}) {
-      if ($content->{'type'} and $content->{'type'} eq 'index_entry_command') {
+    next if (exists($content->{'type'})
+             and $content->{'type'} eq 'arguments_line');
+    if (exists($content->{'cmdname'})) {
+      if (exists($content->{'type'})
+          and $content->{'type'} eq 'index_entry_command') {
         if ($do_not_ignore_index_entries) {
           return 0;
         } else {
@@ -1432,26 +1535,32 @@ sub is_content_empty($;$)
         }
       }
       if (exists($Texinfo::Commands::line_commands{$content->{'cmdname'}})) {
-        if ($Texinfo::Commands::formatted_line_commands{$content->{'cmdname'}}
-            or $Texinfo::Commands::formattable_line_commands{$content->{'cmdname'}}) {
+        if (exists(
+             $Texinfo::Commands::formatted_line_commands{$content->{'cmdname'}})
+            or exists(
+                $Texinfo::Commands::formattable_line_commands{$content->{'cmdname'}})) {
           return 0;
         } else {
           next;
         }
-      } elsif (exists($Texinfo::Commands::nobrace_commands{$content->{'cmdname'}})) {
-        if ($Texinfo::Commands::formatted_nobrace_commands{$content->{'cmdname'}}) {
+      } elsif (exists(
+                $Texinfo::Commands::nobrace_commands{$content->{'cmdname'}})) {
+        if (exists(
+            $Texinfo::Commands::formatted_nobrace_commands{$content->{'cmdname'}})) {
           return 0;
         } else {
           next;
         }
-      } elsif ($Texinfo::Commands::non_formatted_brace_commands{$content->{'cmdname'}}
-               or $Texinfo::Commands::non_formatted_block_commands{$content->{'cmdname'}}) {
+      } elsif (exists(
+                $Texinfo::Commands::non_formatted_brace_commands{$content->{'cmdname'}})
+               or exists(
+                   $Texinfo::Commands::non_formatted_block_commands{$content->{'cmdname'}})) {
         next;
       } else {
         return 0;
       }
     }
-    if ($content->{'type'}) {
+    if (exists($content->{'type'})) {
       if ($content->{'type'} eq 'paragraph') {
         return 0;
       }
@@ -1483,14 +1592,18 @@ foreach my $command (
 
 # Return 1 if inline in a running text, 0 if right in top-level or block
 # environment, and undef otherwise.
-sub _inline_or_block($)
-{
+# internal, not documented.
+sub element_inline_or_block($) {
   my $current = shift;
-  if ($current->{'type'} and $inline_types{$current->{'type'}}) {
+
+  if (exists($current->{'type'}) and $inline_types{$current->{'type'}}) {
     return 1;
-  } elsif ($current->{'cmdname'}
-           and exists($not_inline_commands{$current->{'cmdname'}})) {
-    return 0;
+  } else {
+    my $cmdname = $current->{'cmdname'};
+    if (exists($current->{'cmdname'})
+        and exists($not_inline_commands{$current->{'cmdname'}})) {
+      return 0;
+    }
   }
   return undef;
 }
@@ -1498,27 +1611,27 @@ sub _inline_or_block($)
 # return true if in running text context.
 # If $CHECK_CURRENT is set, check the element itself, too, in
 # addition to the parent context.
-sub element_is_inline($;$)
-{
-  my $current = shift;
-  my $check_current = shift;
+sub element_is_inline($;$) {
+  my ($current, $check_current) = @_;
 
   if ($check_current) {
-    my $inline_or_block = _inline_or_block($current);
+    my $inline_or_block = element_inline_or_block($current);
     return ($inline_or_block) if (defined($inline_or_block));
   }
 
-  while ($current->{'parent'}) {
+  while (exists($current->{'parent'})) {
     $current = $current->{'parent'};
-    my $inline_or_block = _inline_or_block($current);
+    my $inline_or_block = element_inline_or_block($current);
     return ($inline_or_block) if (defined($inline_or_block));
   }
   return 0;
 }
 
-sub normalize_top_node_name($)
-{
+
+
+sub normalize_top_node_name($) {
   my $node_name = shift;
+
   if ($node_name =~ /^top$/i) {
     return 'Top';
   }
@@ -1530,19 +1643,15 @@ my $Encode_encoding_object;
 my $last_encoding;
 
 # Only used in the unmaintained IXIN converter, but could be useful in
-# other converters, so it is better to keep it to get an idea of the type of
-# code that needs the output perl encoding information.
-sub count_bytes($$;$)
-{
-  my $self = shift;
-  my $string = shift;
-  my $encoding = shift;
+# other converters, so it is better to keep it.
+sub count_bytes($;$) {
+  my ($string, $encoding) = @_;
 
-  if (!defined($encoding) and $self and $self->get_conf('OUTPUT_PERL_ENCODING')) {
-    $encoding = $self->get_conf('OUTPUT_PERL_ENCODING');
-  }
-
-  if ($encoding and $encoding ne 'ascii') {
+  # TODO encoding is unlikely to be ascii, as documentencoding ascii
+  # is mapped to output encoding name us-ascii, also it may have been
+  # better to call Texinfo::Common::processing_output_encoding, in
+  # which case us-ascii would be mapped to iso-8859-1.
+  if (defined($encoding) and $encoding ne 'ascii') {
     if (!defined($last_encoding) or $last_encoding ne $encoding) {
       # Look up and save encoding object for next time.  This is
       # slightly faster than calling Encode::encode.
@@ -1558,39 +1667,38 @@ sub count_bytes($$;$)
   }
 }
 
+# ALTIMP C/main/manipulate_indices.c
 # if $PREFER_REFERENCE_ELEMENT is set, prefer an untranslated element.
-sub index_content_element($;$)
-{
-  my $element = shift;
-  my $prefer_reference_element = shift;
-  if ($element->{'extra'} and $element->{'extra'}->{'def_command'}) {
+# Seems to be used in converter only
+sub index_content_element($;$) {
+  my ($element, $prefer_reference_element) = @_;
+
+  if (exists($element->{'extra'})
+      and exists($element->{'extra'}->{'def_command'})) {
     if ($prefer_reference_element
-        and $element->{'extra'}->{'def_index_ref_element'}) {
+        and exists($element->{'extra'}->{'def_index_ref_element'})) {
       return $element->{'extra'}->{'def_index_ref_element'};
     } else {
       return $element->{'extra'}->{'def_index_element'};
     }
   } else {
-    return $element->{'args'}->[0];
+    return $element->{'contents'}->[0];
   }
 }
 
 # custom heading command line is split at @|
-sub split_custom_heading_command_contents($)
-{
+sub split_custom_heading_command_contents($) {
   my $element = shift;
-
-  my $result = undef;
-
-  my $nr_split_contents = 0;
 
   my $contents_nr = scalar(@{$element->{'contents'}});
 
   if (!$contents_nr) {
-    return $result;
+    return undef;
   }
 
-  $result = {'contents' => []};
+  my $nr_split_contents = 0;
+
+  my $result = {'contents' => []};
   my $heading_element = {'contents' => []};
   push @{$result->{'contents'}}, $heading_element;
 
@@ -1598,7 +1706,7 @@ sub split_custom_heading_command_contents($)
     my $current_content = $element->{'contents'}->[$i];
     #print STDERR "$nr_split_contents : "
     #          .debug_print_element($current_content)."\n";
-    if (defined($current_content->{'cmdname'})
+    if (exists($current_content->{'cmdname'})
         and $current_content->{'cmdname'} eq '|') {
       if ($nr_split_contents < 2) {
         $heading_element = {'contents' => []};
@@ -1613,45 +1721,23 @@ sub split_custom_heading_command_contents($)
   return $result;
 }
 
-# TODO document?
-# currently untested/unused, but there is a similar function in XS that
-# is used.
-sub replace_element_in_contents($$$)
-{
-  my $parent = shift;
-  my $removed = shift;
-  my $added = shift;
-
-  return 0 if (!defined($parent) or !$parent->{'contents'});
-
-  my $nr_contents = scalar(@{$parent->{'contents'}});
-  for (my $i = 0; $i < $nr_contents; $i++) {
-    my $content = $parent->{'contents'}->[$i];
-    if ($content eq $removed) {
-      $parent->{'contents'}->[$i] = $added;
-      return 1;
-    }
-  }
-  return 0;
-}
-
 # not currently used
 sub find_parent_root_command($$);
-sub find_parent_root_command($$)
-{
-  my $self = shift;
-  my $current = shift;
+sub find_parent_root_command($$) {
+  my ($self, $current) = @_;
 
   my $root_command;
   while (1) {
-    if ($current->{'cmdname'}) {
-      if ($Texinfo::Commands::root_commands{$current->{'cmdname'}}) {
+    if (exists($current->{'cmdname'})) {
+      if (exists($Texinfo::Commands::root_commands{$current->{'cmdname'}})) {
         return $current;
-      } elsif ($Texinfo::Commands::block_commands{$current->{'cmdname'}}
+      } elsif (exists($Texinfo::Commands::block_commands{$current->{'cmdname'}})
                and $Texinfo::Commands::block_commands{$current->{'cmdname'}} eq 'region') {
-        if ($current->{'cmdname'} eq 'copying' and $self and $self->{'document'}) {
+        if ($current->{'cmdname'} eq 'copying' and defined($self)
+            and exists($self->{'document'})) {
           my $global_commands = $self->{'document'}->global_commands_information();
-          if ($global_commands and $global_commands->{'insertcopying'}) {
+          if (defined($global_commands)
+              and exists($global_commands->{'insertcopying'})) {
             foreach my $insertcopying(@{$global_commands->{'insertcopying'}}) {
               my $root_command
                 = find_parent_root_command($self, $insertcopying);
@@ -1663,7 +1749,7 @@ sub find_parent_root_command($$)
         }
       }
     }
-    if ($current->{'parent'}) {
+    if (exists($current->{'parent'})) {
       $current = $current->{'parent'};
     } else {
       return undef;
@@ -1679,10 +1765,8 @@ sub find_parent_root_command($$)
 # Used in customization init files code and should be useful in
 # particular in user-defined init files.
 
-sub collect_commands_in_tree($$)
-{
-  my $root = shift;
-  my $commands_list = shift;
+sub collect_commands_in_tree($$) {
+  my ($root, $commands_list) = @_;
 
   my $commands_hash = {};
   foreach my $command_name (@$commands_list) {
@@ -1693,28 +1777,22 @@ sub collect_commands_in_tree($$)
 }
 
 sub _collect_commands_in_tree($$);
-sub _collect_commands_in_tree($$)
-{
-  my $current = shift;
-  my $commands_hash = shift;
+sub _collect_commands_in_tree($$) {
+  my ($current, $commands_hash) = @_;
 
-  if (defined($current->{'cmdname'})
+  if (exists($current->{'cmdname'})
       and defined($commands_hash->{$current->{'cmdname'}})) {
     push @{$commands_hash->{$current->{'cmdname'}}}, $current;
   }
-  foreach my $key ('args', 'contents') {
-    if ($current->{$key}) {
-      foreach my $child (@{$current->{$key}}) {
-        _collect_commands_in_tree($child, $commands_hash);
-      }
+  if (exists($current->{'contents'})) {
+    foreach my $child (@{$current->{'contents'}}) {
+      _collect_commands_in_tree($child, $commands_hash);
     }
   }
 }
 
-sub collect_commands_list_in_tree($$)
-{
-  my $root = shift;
-  my $commands_list = shift;
+sub collect_commands_list_in_tree($$) {
+  my ($root, $commands_list) = @_;
 
   my $collected_commands_list = [];
   my $commands_hash = {};
@@ -1726,22 +1804,17 @@ sub collect_commands_list_in_tree($$)
 }
 
 sub _collect_commands_list_in_tree($$$);
-sub _collect_commands_list_in_tree($$$)
-{
-  my $current = shift;
-  my $commands_hash = shift;
-  my $collected_commands_list = shift;
+sub _collect_commands_list_in_tree($$$) {
+  my ($current, $commands_hash, $collected_commands_list) = @_;
 
-  if (defined($current->{'cmdname'})
+  if (exists($current->{'cmdname'})
       and defined($commands_hash->{$current->{'cmdname'}})) {
     push @{$collected_commands_list}, $current;
   }
-  foreach my $key ('args', 'contents') {
-    if ($current->{$key}) {
-      foreach my $child (@{$current->{$key}}) {
-        _collect_commands_list_in_tree($child, $commands_hash,
-                                       $collected_commands_list);
-      }
+  if (exists($current->{'contents'})) {
+    foreach my $child (@{$current->{'contents'}}) {
+      _collect_commands_list_in_tree($child, $commands_hash,
+                                     $collected_commands_list);
     }
   }
 }
@@ -1750,65 +1823,65 @@ sub _collect_commands_list_in_tree($$$)
 # Common to different module, but not meant to be used in user-defined
 # codes.
 
-sub get_label_element($)
-{
+# ALTIMP C/main/utils.c
+sub get_label_element($) {
   my $current = shift;
-  return undef if (!defined($current->{'cmdname'}));
-  if (($current->{'cmdname'} eq 'node' or $current->{'cmdname'} eq 'anchor')
-      and $current->{'args'} and scalar(@{$current->{'args'}})) {
-    return $current->{'args'}->[0];
+
+  return undef if (!exists($current->{'cmdname'}));
+
+  if ($current->{'cmdname'} eq 'node') {
+    # first content of arguments_line type element
+    return $current->{'contents'}->[0]->{'contents'}->[0];
+  } elsif (($current->{'cmdname'} eq 'anchor'
+            or $current->{'cmdname'} eq 'namedanchor')
+           and exists($current->{'contents'})) {
+    return $current->{'contents'}->[0];
   } elsif ($current->{'cmdname'} eq 'float'
-      and $current->{'args'} and scalar(@{$current->{'args'}}) >= 2) {
-    return $current->{'args'}->[1];
+           and scalar(@{$current->{'contents'}->[0]->{'contents'}}) >= 2) {
+    # second content of arguments_line, ie second argument on line
+    return $current->{'contents'}->[0]->{'contents'}->[1];
   }
   return undef;
 }
 
 # For code that can be called both from the main
-# context, with a registrar and customization information, and from
-# a converter
+# context and from a converter.  With either a converter, and, if
+# not given, a document.
 # NOTE it is considered internal and should not be called in user-defined
 # code.  If this changes, should be documented.
-sub converter_or_registrar_line_warn($$$$)
-{
-  my $registrar = shift;
-  my $customization_information = shift;
-  my $text = shift;
-  my $error_location_info = shift;
+sub converter_or_document_line_warn($$$$;$) {
+  my ($document, $converter, $text, $error_location_info, $continuation) = @_;
 
-  if (defined($registrar)) {
-    my $debug;
-    if ($customization_information) {
-      $debug = $customization_information->get_conf('DEBUG');
-    }
-    $registrar->line_warn($text, $error_location_info, 0, $debug);
+  if (defined($converter)) {
+    $converter->converter_line_warn($text, $error_location_info,
+                                    $continuation);
   } else {
-    $customization_information->converter_line_warn($text,
-                                                    $error_location_info);
+    $document->document_line_warn($text, $error_location_info,
+                                  $continuation);
   }
 }
 
 # functions used for debugging.  May be used in other modules.
 # Not documented.
 
-sub _parent_string($)
-{
+sub _parent_string($) {
   my $current = shift;
+
   my $parent_string;
-  if ($current->{'parent'}) {
+  if (exists($current->{'parent'})) {
     my $parent = $current->{'parent'};
     my $parent_cmd = '';
     my $parent_type = '';
-    $parent_cmd = "\@$parent->{'cmdname'}" if (defined($parent->{'cmdname'}));
-    $parent_type = "($parent->{'type'})" if (defined($parent->{'type'}));
+    $parent_cmd = "\@$parent->{'cmdname'}" if (exists($parent->{'cmdname'}));
+    $parent_type = "($parent->{'type'})" if (exists($parent->{'type'}));
     $parent_string = " <- $parent_cmd$parent_type";
   }
   return $parent_string
 }
 
-sub debug_command_name($)
-{
+sub debug_command_name($) {
   my $cmdname = shift;
+
   if ($cmdname eq "\n") {
     return '\n';
   } elsif ($cmdname eq "\t") {
@@ -1819,24 +1892,27 @@ sub debug_command_name($)
 }
 
 # informations on a tree element, short version
-sub debug_print_element($;$)
-{
-  my $current = shift;
-  my $print_parent = shift;
+sub debug_print_element($;$) {
+  my ($current, $print_parent) = @_;
 
   if (!defined($current)) {
     return "debug_print_element: UNDEF";
   }
-  if (ref($current) ne 'HASH') {
-    return "debug_print_element: $current not a hash";
+  my $warning = '';
+  if (ref($current) ne 'Texinfo::TreeElement') {
+    if (ref($current) eq 'HASH') {
+      $warning = '[ERROR:HASH]';
+    } else {
+      return "debug_print_element: $current not a tree element";
+    }
   }
   my $type = '';
   my $cmd = '';
   my $text = '';
   my $args = '';
   my $contents = '';
-  $type = "($current->{'type'})" if (defined($current->{'type'}));
-  if (defined($current->{'text'})) {
+  $type = "($current->{'type'})" if (exists($current->{'type'}));
+  if (exists($current->{'text'})) {
     if ($current->{'text'} eq '') {
       $text = "[T]";
     } else {
@@ -1845,10 +1921,9 @@ sub debug_print_element($;$)
       $text = "[T: $text_str]";
     }
   } else {
-    if (defined($current->{'cmdname'})) {
+    if (exists($current->{'cmdname'})) {
       $cmd = '@' . debug_command_name($current->{'cmdname'});
     }
-    $args = "[A".scalar(@{$current->{'args'}}).']' if $current->{'args'};
     $contents = "[C".scalar(@{$current->{'contents'}}).']'
        if $current->{'contents'};
   }
@@ -1857,26 +1932,24 @@ sub debug_print_element($;$)
     $parent_string = _parent_string($current);
     $parent_string = '' if (!defined($parent_string));
   }
-  return "$cmd$type$text$args$contents$parent_string";
+  return "$warning$cmd$type$text$args$contents$parent_string";
 }
 
 # for debugging
-sub debug_print_element_details($;$)
-{
-  my $current = shift;
-  my $print_parent = shift;
+sub debug_print_element_details($;$) {
+  my ($current, $print_parent) = @_;
 
   my $string = debug_print_element($current, $print_parent);
   foreach my $key (keys (%$current)) {
     $string .= "   $key: $current->{$key}\n";
   }
-  if ($current->{'extra'}) {
+  if (defined($current->{'extra'})) {
     $string .= " EXTRA\n";
     foreach my $key (keys (%{$current->{'extra'}})) {
       $string .= "  $key: $current->{'extra'}->{$key}\n";
     }
   }
-  if ($current->{'info'}) {
+  if (exists($current->{'info'})) {
     $string .= " INFO\n";
     foreach my $key (keys (%{$current->{'info'}})) {
       $string .= "  $key: $current->{'info'}->{$key}\n";
@@ -1885,8 +1958,7 @@ sub debug_print_element_details($;$)
   return $string;
 }
 
-sub debug_print_output_unit
-{
+sub debug_print_output_unit($) {
   my $current = shift;
 
   if (!defined($current)) {
@@ -1898,29 +1970,44 @@ sub debug_print_output_unit
   my $type = $current->{'unit_type'};
   # Should never happen
   $type = 'UNDEF' if (!defined($type));
-  my $unit_cmd = '';
-  if ($current->{'unit_command'}) {
-    $unit_cmd = debug_print_element($current->{'unit_command'}, 0)
+  my $node_unit_cmd = '';
+  if (exists($current->{'unit_node'})) {
+    my $node_element = $current->{'unit_node'}->{'element'};
+    $node_unit_cmd = '{N';
+    if ($node_element eq $current->{'unit_command'}) {
+      $node_unit_cmd .= '*';
+    }
+    $node_unit_cmd .= ':' . debug_print_element($node_element, 0)
     .Texinfo::Convert::Texinfo::root_heading_command_to_texinfo(
-                                       $current->{'unit_command'});
+                                                $node_element).'}';
+  }
+  my $section_unit_cmd = '';
+  if (exists($current->{'unit_section'})) {
+    my $section_element = $current->{'unit_section'}->{'element'};
+    $section_unit_cmd = '{S';
+    if ($section_element eq $current->{'unit_command'}) {
+      $section_unit_cmd .= '*';
+    }
+    $section_unit_cmd .= ':'.debug_print_element($section_element, 0)
+      .Texinfo::Convert::Texinfo::root_heading_command_to_texinfo(
+                                               $section_element).'}';
   }
   my $fname = '';
-  if (defined($current->{'unit_filename'})) {
+  if (exists($current->{'unit_filename'})) {
     $fname = "{F:$current->{'unit_filename'}}";
   }
   my $variety = '';
-  if (defined($current->{'special_unit_variety'})) {
+  if (exists($current->{'special_unit_variety'})) {
     $variety = "{V:$current->{'special_unit_variety'}}";
   }
   my $contents = '';
   $contents = "{C".scalar(@{$current->{'unit_contents'}}).'}'
-    if $current->{'unit_contents'};
-  return "{$type}$fname$variety$contents$unit_cmd";
+    if (exists($current->{'unit_contents'}));
+  return "{$type}$fname$variety$contents$node_unit_cmd$section_unit_cmd";
 }
 
 # format list for debugging messages
-sub debug_list
-{
+sub debug_list {
   my $label = shift;
   my (@list) = (ref $_[0] && $_[0] =~ /.*ARRAY.*/) ? @{$_[0]} : @_;
 
@@ -1938,8 +2025,7 @@ sub debug_list
 }
 
 # format hash for debugging messages
-sub debug_hash
-{
+sub debug_hash {
   my ($label) = shift;
   my (%hash) = (ref $_[0] && $_[0] =~ /.*HASH.*/) ? %{$_[0]} : @_;
 
@@ -1960,7 +2046,7 @@ sub debug_hash
 # for debugging
 use Data::Dumper;
 
-my @kept_keys = ('contents', 'cmdname', 'type', 'text', 'args',
+my @kept_keys = ('contents', 'cmdname', 'type', 'text',
   'extra', 'info', 'spaces_before_argument',
   'spaces_after_argument', 'comment_at_end', 'index_entry'
 );
@@ -1977,15 +2063,30 @@ foreach my $key (@kept_keys_handle) {
   $kept_keys{$key} = 1;
 }
 sub _filter_print_keys { [grep {$kept_keys{$_}} ( sort keys %{$_[0]} )] };
-sub debug_print_tree($)
-{
+sub debug_print_tree($) {
   my $tree = shift;
+
   local $Data::Dumper::Sortkeys = \&_filter_print_keys;
   local $Data::Dumper::Purity = 1;
   local $Data::Dumper::Indent = 1;
 
-  return Data::Dumper->Dump([$tree]);
+  my $result = Data::Dumper->Dump([$tree]);
+
+  # Tree elements are blessed into the 'Texinfo::TreeElement' class, but
+  # this information is useless clutter for someone reading it.
+  $result =~ s/bless\( //g;
+  $result =~ s/ 'Texinfo::TreeElement' \)//g;
+
+  return $result;
+
 }
+
+# Export debug_print_tree with a short name as a convenience for
+# working on the program.  With this, you can inspect part of the
+# parse tree with "warn print_tree($root);" rather than
+# "warn Texinfo::Common::debug_print_tree($root);", which is more typing.
+*print_tree = \&debug_print_tree;
+push @EXPORT, 'print_tree';
 
 
 1;
@@ -2021,9 +2122,6 @@ hashes with information on Texinfo @-commands, as well as miscellaneous
 methods.
 
 =head1 MISC INFORMATION
-
-Hashes are defined as C<our> variables, and are therefore available
-outside of the module.
 
 Values defined for a Texinfo build independently of any document or
 output format are available by calling C<get_build_constant>:
@@ -2067,7 +2165,19 @@ C<PACKAGE_VERSION>, set to the C<PACKAGE_VERSION> value set by configure.
 
 =back
 
+Hashes are defined as C<our> variables, and are therefore available
+outside of the module.
+
 =over
+
+=item %document_settable_at_commands
+
+Keys are customization options corresponding to @-commands.  For example
+C<frenchspacing> or C<footnotestyle>.
+
+=item %null_device_file
+
+Keys are null devices names, such as C</dev/null> or C<NUL>.
 
 =item %texinfo_output_formats
 X<C<%texinfo_output_formats>>
@@ -2078,8 +2188,6 @@ and C<plaintext>.
 
 =back
 
-TODO: undocumented
-%null_device_file %default_parser_customization_values %multiple_at_command_options %unique_at_command_options %converter_cmdline_options %default_main_program_customization_options %converter_customization_options %document_settable_at_commands %def_map %command_structuring_level %level_to_structuring_command %encoding_name_conversion_map %text_brace_no_arg_commands
 
 =head1 @-COMMAND INFORMATION
 
@@ -2110,12 +2218,6 @@ a true value if the I<argument> on the definition command line can contain
 non-metasyntactic variables.  For instance, it is true for C<deftypevr>
 but false for C<defun>, since C<@defun> I<argument> is supposed to contain
 metasyntactic variables only.
-
-=item %nobrace_symbol_text
-X<C<%nobrace_symbol_text>>
-
-Values are ASCII representation of single character non-alphabetical commands
-without brace such as C<*> or C<:>.  The value may be an empty string.
 
 =item %small_block_associated_command
 X<C<%small_block_associated_command>>
@@ -2177,8 +2279,8 @@ to the @-commands names specified in the I<$commands_list> found
 in I<$tree> by traversing the tree.  The order of the @-commands
 should be kept.
 
-=item $encoding_name = element_associated_processing_encoding($element)
-X<C<element_associated_processing_encoding>>
+=item $encoding_name = associated_processing_encoding($element)
+X<C<associated_processing_encoding>>
 
 Returns the encoding name that can be used for decoding derived
 from the encoding that was set where I<$element> appeared.
@@ -2209,6 +2311,16 @@ appearing on an C<@enumerate> line.  For example
 
 is C<e>.
 
+=item ($contents_element, \@accent_commands) = find_innermost_accent_contents($element)
+X<C<find_innermost_accent_contents>>
+
+I<$element> should be an accent command Texinfo tree element.  Returns
+an element containing the innermost accent @-command contents,
+normally a text element with one or two letter, and an array reference
+containing the accent commands nested in I<$element> (including
+I<$element>).  If there is no argument at all for the accent command,
+I<$contents_element> is C<undef>.
+
 =item $command = find_parent_root_command($object, $tree_element)
 X<C<find_parent_root_command>>
 
@@ -2224,6 +2336,19 @@ prefer an untranslated element.  If the element is an index command like
 C<@cindex> or an C<@ftable> C<@item>, the content element is the argument
 of the command.  If the element is a definition line, the index entry
 element is based on the name and class.
+
+=item $encoding = input_file_name_encoding($name_encoding, $doc_encoding_for_input_file_name, $locale_encoding, $document, $input_file_encoding)
+X<C<input_file_encoding>>
+
+Returns the encoding assumed for input file names.
+I<$name_encoding> is used as encoding name if defined. If
+I<$doc_encoding_for_input_file_name> is set, the encoding is based on the input
+file content encoding, otherwise I<$locale_encoding> is used.  The I<$document>
+argument is an optional Texinfo parsed document used to get the input document
+content encoding.  The I<$input_file_encoding> argument is optional, it will be
+used in priority if the the encoding is based on the input file encoding.  If
+I<$input_file_encoding> is not given, it is recommended to pass I<$document>,
+otherwise there is no way to determine the input document content encoding.
 
 =item $result = is_content_empty($tree, $do_not_ignore_index_entries)
 X<C<is_content_empty>>
@@ -2260,10 +2385,11 @@ X<C<normalize_top_node_name>>
 Normalize the node name string given in argument, by normalizing
 Top node case.
 
-=item $result = remove_from_array($array, $element)
+=item $result = replace_remove_list_element($array, $element, $replacement)
 
 Remove first occurence of I<$element> in the array reference I<$array>.
-Return the removed element, or C<undef> if not found.
+If the optional I<$replacement> argument is given, replace the I<$element>
+by I<$replacement>.  Return the removed element, or C<undef> if not found.
 
 =item $level = section_level($section)
 X<C<section_level>>
@@ -2321,21 +2447,14 @@ X<C<set_output_encoding>>
 If not already set, set C<OUTPUT_ENCODING_NAME> based on input file
 encoding.
 
-=item set_output_perl_encoding($customization_information)
-X<C<set_output_perl_encoding>>
-
-Set C<OUTPUT_PERL_ENCODING> based on C<OUTPUT_ENCODING_NAME>.  In general,
-C<OUTPUT_PERL_ENCODING> should not be set directly by user-defined code such
-that it corresponds to C<OUTPUT_ENCODING_NAME>.
-
 =item $split_contents = split_custom_heading_command_contents($element)
 X<C<split_custom_heading_command_contents>>
 
 Split the I<$element> contents at C<@|> in at max three parts.
 Return an element containing the split parts in contents, or C<undef> if
 the I<$element> has no useful content.  The input I<$element>
-is supposed to be C<< $element->{'args'}->[0] >>
-of C<%Texinfo::Commands::heading_spec_commands> commands such as C<@everyheading>.
+is supposed to be the argument line element of
+C<%Texinfo::Commands::heading_spec_commands> commands such as C<@everyheading>.
 
 =item $status = valid_customization_option($name)
 X<C<valid_option>>
@@ -2346,7 +2465,7 @@ Return true if the I<$name> is a known customization option.
 X<C<valid_tree_transformation>>
 
 Return true if the I<$name> is a known tree transformation name
-that may be passed with C<TREE_TRANSFORMATIONS> to modify a texinfo
+that may be passed with C<TREE_TRANSFORMATIONS> to modify a Texinfo
 tree.
 
 =back
@@ -2357,7 +2476,7 @@ L<Texinfo::Parser>, L<Texinfo::Convert::Converter> and L<Texinfo::Report>.
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 COPYRIGHT AND LICENSE
 

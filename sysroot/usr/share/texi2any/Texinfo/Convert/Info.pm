@@ -1,6 +1,6 @@
 # Info.pm: output tree as Info.
 #
-# Copyright 2010-2024 Free Software Foundation, Inc.
+# Copyright 2010-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,7 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
 #
@@ -30,22 +30,28 @@ use strict;
 
 use Carp qw(cluck);
 
+use File::Spec;
+
 use Texinfo::Common;
+
+use Texinfo::TreeElement;
+
 use Texinfo::OutputUnits;
 use Texinfo::Convert::Text;
 use Texinfo::Convert::Plaintext;
 
-use Texinfo::Convert::Paragraph;
+use Texinfo::Convert::Paragraph qw(add_next add_text get_pending
+                                   set_space_protection);
 
 our @ISA = qw(Texinfo::Convert::Plaintext);
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
 
 my $STDIN_DOCU_NAME = 'stdin';
 
 my $plaintext_defaults
-  = Texinfo::Convert::Plaintext::converter_defaults(undef, undef);
+  = Texinfo::Convert::Plaintext->converter_defaults();
 my $defaults = { %$plaintext_defaults };
 # Customization option variables
 $defaults->{'FORMAT_MENU'} = 'menu';
@@ -60,15 +66,12 @@ $defaults->{'INFO_SPECIAL_CHARS_QUOTE'} = 1;
 # as the Emacs Info reader does not support node names quoting.
 $defaults->{'INFO_SPECIAL_CHARS_WARNING'} = 1;
 
-sub converter_defaults($$)
-{
+sub converter_defaults($;$) {
   return $defaults;
 }
 
-sub output($$)
-{
-  my $self = shift;
-  my $document = shift;
+sub output($$) {
+  my ($self, $document) = @_;
 
   $self->conversion_initialization($document);
 
@@ -105,7 +108,7 @@ sub output($$)
       print STDERR "Output file $output_file\n";
     }
     $fh = _open_info_file($self, $output_file);
-    if (!$fh) {
+    if (!defined($fh)) {
       $self->conversion_finalization();
       return undef;
     }
@@ -120,6 +123,34 @@ sub output($$)
   my $header_bytes = length($header);
   my $complete_header_bytes = $header_bytes;
   my $output_units = Texinfo::OutputUnits::split_by_node($document);
+  $self->register_output_units_lists([$output_units]);
+
+  $self->_cache_node_names($output_units);
+
+  my $elements_images;
+  if ($self->get_conf('INFO_MATH_IMAGES')) {
+    require Texinfo::Convert::LaTeX;
+    Texinfo::Convert::LaTeX->import;
+    my $math_images_dir;
+    if (!defined($destination_directory) or $destination_directory =~ /^\s*$/
+        or $destination_directory eq File::Spec->curdir()) {
+      $math_images_dir = $document_name.'_info_images';
+    } else {
+      $math_images_dir = $destination_directory;
+    }
+    my $elements_images
+        = Texinfo::Convert::LaTeX::convert_math_to_images($self, $document,
+                                                    $document_name.'_info',
+                                                    $math_images_dir);
+    if (defined($elements_images)) {
+      $self->{'elements_images'} = $elements_images;
+    }
+    #if (defined($elements_images)) {
+    #  foreach my $element (%$elements_images) {
+    #    print STDERR "$element $elements_images->{$element}\n";
+    #  }
+    #}
+  }
 
   print STDERR "DOCUMENT\n" if ($self->get_conf('DEBUG'));
 
@@ -127,9 +158,9 @@ sub output($$)
   my @indirect_files;
   if (not defined($output_units->[0]->{'unit_command'})) {
     my $input_file_name;
-    if ($self->{'document'}) {
+    if (exists($self->{'document'})) {
       my $document_info = $self->{'document'}->global_information();
-      if ($document_info) {
+      if (defined($document_info)) {
         $input_file_name = $document_info->{'input_file_name'};
       }
     }
@@ -156,22 +187,22 @@ sub output($$)
     $old_context->{'lines'} += $new_context->{'lines'};
 
     $output = $header.$output;
-    if ($fh) {
+    if (defined($fh)) {
       print $fh $output;
     } else {
       $result = $output;
     }
   } else {
     my $identifiers_target;
-    if ($self->{'document'}) {
+    if (exists($self->{'document'})) {
       $identifiers_target = $self->{'document'}->labels_information();
     }
-    unless ($identifiers_target
-            and $identifiers_target->{'Top'}) {
+    unless (defined($identifiers_target)
+            and exists($identifiers_target->{'Top'})) {
       my $input_file_name;
-      if ($self->{'document'}) {
+      if (exists($self->{'document'})) {
         my $document_info = $self->{'document'}->global_information();
-        if ($document_info) {
+        if (defined($document_info)) {
           $input_file_name = $document_info->{'input_file_name'};
         }
       }
@@ -190,7 +221,7 @@ sub output($$)
           and defined($self->get_conf('SPLIT_SIZE'))
           and $self->{'count_context'}->[-1]->{'bytes'} >
                   $out_file_nr * $self->get_conf('SPLIT_SIZE')
-          and $fh) {
+          and defined($fh)) {
         # Split the output into an additional output file.
         my $close_error;
         if (!close ($fh)) {
@@ -219,6 +250,9 @@ sub output($$)
           }
           # remove the main file from opened files since it was renamed
           # and add the file with a number.
+          # TODO incorrect, should be in
+          # $self->output_files_information(), not in $self, or, better yet
+          # add a function that does that in Texinfo::Convert::Utils
           @{$self->{'opened_files'}} = grep {$_ ne $output_file}
                @{$self->{'opened_files'}};
           push @{$self->{'opened_files'}},
@@ -243,7 +277,7 @@ sub output($$)
                 $output_file.'-'.$out_file_nr."\n";
         }
         $fh = _open_info_file($self, $output_file.'-'.$out_file_nr);
-        if (!$fh) {
+        if (!defined($fh)) {
           $self->conversion_finalization();
           return undef;
         }
@@ -273,7 +307,7 @@ sub output($$)
           $complete_header_bytes += length($self->{'text_before_first_node'});
         }
       }
-      if ($fh) {
+      if (defined($fh)) {
         print $fh $node_text;
       } else {
         $result .= $node_text;
@@ -283,7 +317,7 @@ sub output($$)
   my $tag_text = '';
   if ($out_file_nr > 1) {
     $self->_register_closed_info_file($output_file.'-'.$out_file_nr);
-    if (!close ($fh)) {
+    if (!close($fh)) {
       $self->converter_document_error(
                sprintf(__("error on closing %s: %s"),
                             $output_file.'-'.$out_file_nr, $!));
@@ -294,7 +328,7 @@ sub output($$)
       print STDERR "Outputing the split manual file $output_file\n";
     }
     $fh = _open_info_file($self, $output_file);
-    if (!$fh) {
+    if (!defined($fh)) {
       $self->conversion_finalization();
       return undef;
     }
@@ -312,24 +346,26 @@ sub output($$)
   # This may happen for anchors in @insertcopying
   my %seen_anchors;
   foreach my $label (@{$self->{'count_context'}->[-1]->{'locations'}}) {
-    next unless ($label->{'root'} and $label->{'root'}->{'extra'}
+    next unless (exists($label->{'root'})
+                 and exists($label->{'root'}->{'extra'})
                  and $label->{'root'}->{'extra'}->{'is_target'});
     my $label_element = Texinfo::Common::get_label_element($label->{'root'});
     my $prefix;
 
     if ($label->{'root'}->{'cmdname'} eq 'node') {
       $prefix = 'Node';
-    } else {
+    } else { # anchor and namedanchor
       $prefix = 'Ref';
     }
     my ($label_text, undef) = $self->node_name($label->{'root'});
 
-    if ($seen_anchors{$label_text}) {
+    if (exists($seen_anchors{$label_text})) {
       $self->plaintext_line_error($self,
                                   sprintf(__("\@%s output more than once: %s"),
           $label->{'root'}->{'cmdname'},
-          Texinfo::Convert::Texinfo::convert_to_texinfo({'contents' =>
-                                                  $label_element->{'contents'}})),
+          Texinfo::Convert::Texinfo::convert_to_texinfo(
+            Texinfo::TreeElement::new(
+               {'contents' => $label_element->{'contents'}}))),
         $label->{'root'}->{'source_info'});
       next;
     } else {
@@ -343,21 +379,20 @@ sub output($$)
   my $coding = $self->get_conf('OUTPUT_ENCODING_NAME');
   my $documentlanguage = $self->get_conf('documentlanguage');
 
-  if ($coding or $documentlanguage) {
+  if ($coding or defined($documentlanguage)) {
     # Note: Info readers expect the Local Variables section to be
     # under 1000 bytes in length so not many variables can be added here.
     $tag_text .= "\n\x{1F}\nLocal Variables:\n";
     $tag_text .= "coding: $coding\n" if $coding;
     $tag_text .= "Info-documentlanguage: $documentlanguage\n"
-      if $documentlanguage;
+      if defined($documentlanguage);
     $tag_text .= "End:\n";
   }
-  if ($fh) {
+  if (defined($fh)) {
     print $fh $tag_text;
-    # NOTE it should be possible to close STDOUT.  However this leads to
-    # 'Filehandle STDOUT reopened as FH only for input' if there are files
-    # reopened after closing STDOUT.  So closing STDOUT is handled by the
-    # caller.
+    # Do not close STDOUT now such that the file descriptor is not reused
+    # by open, which uses the lowest-numbered file descriptor not open,
+    # for another filehandle.  Closing STDOUT is handled by the caller.
     unless ($output_file eq '-') {
       $self->_register_closed_info_file($output_file);
       if (!close ($fh)) {
@@ -376,10 +411,8 @@ sub output($$)
 # Wrapper around Texinfo::Convert::Utils::output_files_open_out.  Open the file
 # with any CR-LF conversion disabled.  We need this for tag tables to
 # be correct under MS-Windows.   Return filehandle or undef on failure.
-sub _open_info_file($$)
-{
-  my $self = shift;
-  my $filename = shift;
+sub _open_info_file($$) {
+  my ($self, $filename) = @_;
 
   my ($encoded_filename, $path_encoding)
       = $self->encoded_output_file_name($filename);
@@ -387,10 +420,11 @@ sub _open_info_file($$)
   # the third return information, set if the file has already been used
   # in this files_information is not checked as this cannot happen.
   my ($fh, $error_message) = Texinfo::Convert::Utils::output_files_open_out(
-                               $self->output_files_information(), $self,
-                               $encoded_filename, 'use_binmode');
+                               $self->output_files_information(),
+                               $encoded_filename, 'use_binmode',
+                               $self->get_conf('OUTPUT_ENCODING_NAME'));
 
-  if (!$fh) {
+  if (!defined($fh)) {
     $self->converter_document_error(sprintf(
         __("could not open %s for writing: %s"),
         $filename, $error_message));
@@ -399,10 +433,8 @@ sub _open_info_file($$)
   return $fh;
 }
 
-sub _register_closed_info_file($$)
-{
-  my $self = shift;
-  my $filename = shift;
+sub _register_closed_info_file($$) {
+  my ($self, $filename) = @_;
 
   my ($encoded_filename, $path_encoding)
       = $self->encoded_output_file_name($filename);
@@ -412,16 +444,13 @@ sub _register_closed_info_file($$)
 }
 
 # Return (encoded) info header
-sub _info_header($$$)
-{
-  my $self = shift;
-  my $input_basefile = shift;
-  my $output_filename = shift;
+sub _info_header($$$) {
+  my ($self, $input_basefile, $output_filename) = @_;
 
   push @{$self->{'count_context'}}, {'lines' => 0, 'bytes' => 0,
                                      'locations' => []};
 
-  my $paragraph = Texinfo::Convert::Paragraph->new();
+  my $paragraph = Texinfo::Convert::Paragraph::new();
   my $result = add_text($paragraph, "This is ");
   # This ensures that spaces in file are kept.
   $result .= add_next($paragraph, $output_filename);
@@ -440,13 +469,16 @@ sub _info_header($$$)
   $self->_stream_output($result, $paragraph);
 
   my $global_commands;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $global_commands = $self->{'document'}->global_commands_information();
   }
   # format @copying using the last value of the preamble.
   my @informative_global_commands = $self->get_informative_global_commands();
   $self->set_global_document_commands('preamble', \@informative_global_commands);
-  if ($global_commands and $global_commands->{'copying'}) {
+  Texinfo::Convert::Utils::switch_lang_translations($self,
+                               $self->get_conf('documentlanguage'),
+                            $self->get_conf('COMMAND_LINE_ENCODING'));
+  if (defined($global_commands) and exists($global_commands->{'copying'})) {
     print STDERR "COPYING HEADER\n" if ($self->get_conf('DEBUG'));
     $self->{'in_copying_header'} = 1;
     $self->_convert({'contents' =>
@@ -455,15 +487,17 @@ sub _info_header($$$)
     delete $self->{'in_copying_header'};
   }
   $self->set_global_document_commands('before', \@informative_global_commands);
+  Texinfo::Convert::Utils::switch_lang_translations($self,
+                               $self->get_conf('documentlanguage'),
+                            $self->get_conf('COMMAND_LINE_ENCODING'));
 
-  if ($global_commands->{'dircategory_direntry'}) {
-    $self->{'ignored_commands'}->{'direntry'} = 0;
+  if (exists($global_commands->{'dircategory_direntry'})) {
+    delete $self->{'ignored_commands'}->{'direntry'};
     foreach my $command (@{$global_commands->{'dircategory_direntry'}}) {
       if ($command->{'cmdname'} eq 'dircategory') {
-        if ($command->{'args'} and @{$command->{'args'}}
-            and defined($command->{'args'}->[0]->{'contents'})) {
+        if ($command->{'contents'}->[0]->{'contents'}) {
           my ($converted, undef) = $self->convert_line_new_context(
-             {'contents' => $command->{'args'}->[0]->{'contents'}});
+             {'contents' => $command->{'contents'}->[0]->{'contents'}});
           $self->_stream_output("INFO-DIR-SECTION " . $converted . "\n");
         }
       } elsif ($command->{'cmdname'} eq 'direntry') {
@@ -480,48 +514,42 @@ sub _info_header($$$)
   return $result;
 }
 
-sub format_warn_strong_note($)
-{
+sub format_warn_strong_note($) {
   return 1;
 }
 
-sub format_contents($$$)
-{
-  my $self = shift;
-  my $section_root = shift;
-  my $contents_or_shortcontents = shift;
+sub format_contents($$$) {
+  my ($self, $section_root, $contents_or_shortcontents) = @_;
 
   return ('', 0);
 }
 
-sub format_printindex($$)
-{
-  my $self = shift;
-  my $printindex = shift;
+sub format_printindex($$) {
+  my ($self, $printindex) = @_;
+
   return $self->process_printindex($printindex, 1);
 }
 
-sub format_error_outside_of_any_node($$)
-{
-  my $self = shift;
-  my $element = shift;
-  if (!$self->{'current_node'}) {
+sub format_error_outside_of_any_node($$) {
+  my ($self, $element) = @_;
+
+  if (!exists($self->{'current_node'})) {
     $self->plaintext_line_warn($self,
          sprintf(__("\@%s outside of any node"),
                  $element->{'cmdname'}), $element->{'source_info'});
   }
 }
 
-sub format_ref($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $element = shift;
-  my $formatter = shift;
+sub format_ref($$$) {
+  my ($self, $cmdname, $element) = @_;
+
+  return if (!exists($element->{'contents'}));
+
+  my $formatter = $self->{'formatters'}->[-1];
 
   my @args;
-  for my $arg (@{$element->{'args'}}) {
-    if (defined $arg->{'contents'}) {
+  foreach my $arg (@{$element->{'contents'}}) {
+    if (exists($arg->{'contents'})) {
       push @args, $arg;
     } else {
       push @args, undef;
@@ -529,7 +557,7 @@ sub format_ref($$$$)
   }
   $args[0] = {'text' => ''} if (!defined($args[0]));
 
-  my $node_arg = $element->{'args'}->[0];
+  my $node_arg = $element->{'contents'}->[0];
 
   # normalize node name, to get a ref with the right formatting
   # NOTE as a consequence, the line numbers appearing in case of errors
@@ -538,24 +566,24 @@ sub format_ref($$$$)
   my $target_element;
 
   my $identifiers_target;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $identifiers_target = $self->{'document'}->labels_information();
   }
 
-  if ($node_arg and $node_arg->{'extra'}
-      and !$node_arg->{'extra'}->{'manual_content'}
+  if (exists($node_arg->{'extra'})
+      and !exists($node_arg->{'extra'}->{'manual_content'})
       # excludes external nodes, as only internal refs get an extra normalized
       and defined($node_arg->{'extra'}->{'normalized'})
       # exlude external nodes again, in case internal refs get normalized
       and !defined($args[3])
       and !defined($args[4])
-      and $identifiers_target
-      and $identifiers_target->{$node_arg->{'extra'}->{'normalized'}}) {
+      and defined($identifiers_target)
+      and exists($identifiers_target->{$node_arg->{'extra'}->{'normalized'}})) {
     $target_element
       = $identifiers_target->{$node_arg->{'extra'}->{'normalized'}};
     $label_element
       = Texinfo::Common::get_label_element($target_element);
-    if (defined($label_element) and !$label_element->{'contents'}) {
+    if (defined($label_element) and !exists($label_element->{'contents'})) {
       $label_element = undef;
     }
   }
@@ -566,7 +594,7 @@ sub format_ref($$$$)
   # if it a reference to a float with a label, $arg[1] is
   # set to '$type $number' or '$number' if there is no type.
   if (! defined($args[1])
-      and $target_element and $target_element->{'cmdname'}
+      and defined($target_element) and exists($target_element->{'cmdname'})
       and $target_element->{'cmdname'} eq 'float') {
     my $name = $self->float_type_number($target_element);
     $args[1] = $name;
@@ -594,11 +622,15 @@ sub format_ref($$$$)
               undef, undef, undef, undef, 1);
 
   if ($cmdname eq 'xref') {
-    $self->_convert({'type' => '_stop_upper_case',
-                     'contents' => [{'text' => '*Note '}]});
+    $self->_convert(Texinfo::TreeElement::new(
+                    {'type' => '_stop_upper_case',
+                     'contents' => [
+               Texinfo::TreeElement::new({'text' => '*Note '})]}));
   } else {
-    $self->_convert({'type' => '_stop_upper_case',
-                     'contents' => [{'text' => '*note '}]});
+    $self->_convert(Texinfo::TreeElement::new(
+                    {'type' => '_stop_upper_case',
+                     'contents' => [
+                Texinfo::TreeElement::new({'text' => '*note '})]}));
   }
   my $name;
   if (defined($args[1])) {
@@ -608,12 +640,13 @@ sub format_ref($$$$)
   }
   my $file;
   if (defined($args[3])) {
-    $file = {'contents' => [
-               {'text' => '('},
-               {'type' => '_stop_upper_case',
-                  'contents' => [{'type' => '_code',
-                                   'contents' => [$args[3]]}],},
-               {'text' => ')'},]};
+    $file = Texinfo::TreeElement::new({'contents' => [
+               Texinfo::TreeElement::new({'text' => '('}),
+               Texinfo::TreeElement::new({'type' => '_stop_upper_case',
+                  'contents' => [Texinfo::TreeElement::new(
+                                  {'type' => '_code',
+                                   'contents' => [$args[3]]})],}),
+               Texinfo::TreeElement::new({'text' => ')'}),]});
   } elsif (defined($args[4])) {
     # add a () such that the node is considered to be external,
     # even though the manual name is not known.  This should only
@@ -621,15 +654,12 @@ sub format_ref($$$$)
     $file = {'text' => '()'};
   }
 
-  if ($name) {
-    push @{$self->{'count_context'}}, {'lines' => 0, 'bytes' => 0};
-    $self->_convert($name);
-    my $name_text = $self->_stream_result();
-    # needed, as last word is added only when : is added below
-    # NB this mixes encoded and unencoded strings but is ok for
-    # checking for : only
-    my $name_text_checked = $name_text
-       .get_pending($self->{'formatters'}->[-1]->{'container'});
+  if (defined($name)) {
+    # Convert line for sole purpose of checking if the output contains
+    # a colon.  Output may differ slightly from the current formatting
+    # context (e.g if inside @sc) but this should not make a difference.
+    my ($name_text_checked, undef) = $self->convert_line_new_context($name);
+
     my $quoting_required = 0;
     if ($name_text_checked =~ /:/m) {
       if ($self->{'info_special_chars_warning'}) {
@@ -644,18 +674,14 @@ sub format_ref($$$$)
     my $pre_quote = $quoting_required ? "\x{7f}" : '';
     my $post_quote = $pre_quote;
 
-    $self->_stream_output(
-             add_text($formatter->{'container'}, "$post_quote: "),
-             $formatter->{'container'});
-    my $result = $self->_stream_result();
-
-    # Note post_quote has to be added first to flush output
-    $result =~ s/^(\s*)/$1$pre_quote/ if $pre_quote;
-
-    my $lines_added = $self->{'count_context'}->[-1]->{'lines'};
-    pop @{$self->{'count_context'}};
-    $self->_stream_output_encoded($result);
-    $self->{'count_context'}->[-1]->{'lines'} += $lines_added;
+    if ($pre_quote) {
+      $self->_stream_output_add_text($pre_quote);
+    }
+    $self->_convert($name);
+    if ($post_quote) {
+      $self->_stream_output_add_text($post_quote);
+    }
+    $self->_stream_output_add_text(": ");
   }
 
   if ($file) {
@@ -672,17 +698,17 @@ sub format_ref($$$$)
   # However, it is slow to do this for every node.  So in the most
   # frequent case when the node name is a simple text element, use
   # that text instead.
-  if ($label_element and $label_element->{'contents'}
+  if (defined($label_element) and exists($label_element->{'contents'})
       and scalar(@{$label_element->{'contents'}}) == 1
-      and defined($label_element->{'contents'}->[0]->{'text'})) {
+      and exists($label_element->{'contents'}->[0]->{'text'})) {
     $node_name = $label_element->{'contents'}->[0]->{'text'};
   } else {
     $self->{'silent'} = 0 if (!defined($self->{'silent'}));
     $self->{'silent'}++;
 
     ($node_name, undef) = $self->convert_line_new_context(
-                                  {'type' => '_code',
-                                   'contents' => [$label_element]},
+        Texinfo::TreeElement::new({'type' => '_code',
+                                   'contents' => [$label_element]}),
                                   {'suppress_styles' => 1,
                                     'no_added_eol' => 1});
     $self->{'silent'}--;
@@ -699,7 +725,7 @@ sub format_ref($$$$)
   }
 
   my $check_chars;
-  if ($name) {
+  if (defined($name)) {
     $check_chars = quotemeta ",\t.";
   } else {
     $check_chars = quotemeta ":";
@@ -721,32 +747,27 @@ sub format_ref($$$$)
   my $post_quote = $pre_quote;
 
   # node name
-  $self->_stream_output(
-    add_next($self->{'formatters'}->[-1]->{'container'}, $pre_quote),
-    $self->{'formatters'}[-1]{'container'})
-         if $pre_quote;
+  $self->_stream_output_add_next($pre_quote)
+         if ($pre_quote);
 
   $self->{'formatters'}->[-1]->{'suppress_styles'} = 1;
-  $self->_convert({'type' => '_stop_upper_case',
+  $self->_convert(Texinfo::TreeElement::new(
+                  {'type' => '_stop_upper_case',
                    'contents' => [
-                     {'type' => '_code',
-                      'contents' => [$label_element]}]});
+                     Texinfo::TreeElement::new({'type' => '_code',
+                      'contents' => [$label_element]})]}));
   delete $self->{'formatters'}->[-1]->{'suppress_styles'};
 
-  $self->_stream_output(
-    add_next($self->{'formatters'}->[-1]->{'container'}, $post_quote),
-    $self->{'formatters'}[-1]{'container'})
-         if $post_quote;
+  $self->_stream_output_add_next($post_quote)
+         if ($pre_quote);
 
-  if (!$name) {
-    $self->_stream_output(
-      add_next($self->{'formatters'}->[-1]->{'container'}, '::'),
-      $self->{'formatters'}[-1]{'container'});
+  if (!defined($name)) {
+    $self->_stream_output_add_next('::');
   }
 
   # Check if punctuation follows the ref command with a label
   # argument.  If not, add a full stop.
-  if ($name) {
+  if (defined($name)) {
     # Find next element
     my $next;
     my $current_contents = $element->{'parent'}->{'contents'};
@@ -758,7 +779,7 @@ sub format_ref($$$$)
       }
     }
 
-    if (!($next and $next->{'text'}
+    if (!(defined($next) and exists($next->{'text'})
           and $next->{'text'} =~ /^[\.,]/)) {
       # In the past, it was explicily described in the manual that
       # some punctuation was automatically added for @pxref only,
@@ -778,7 +799,7 @@ sub format_ref($$$$)
       # distinguish if punctuation used in cross reference is
       # part of the text or is added and should be considered as markup.
       if ($cmdname eq 'xref') {
-        if ($next and defined($next->{'text'})
+        if (defined($next) and exists($next->{'text'})
             and $next->{'text'} =~ /\S/) {
           my $text = $next->{'text'};
           $text =~ s/^\s*//;
@@ -799,7 +820,7 @@ sub format_ref($$$$)
       # doesn't help at the end of a line nor when a parenthesis
       # follows the ref command).
       push @added, {'cmdname' => ':'};
-      for my $added_element (@added) {
+      foreach my $added_element (@added) {
         $self->_convert($added_element);
       }
     }
@@ -811,16 +832,14 @@ sub format_ref($$$$)
       if ($formatter->{'w'} == 0);
   }
   set_space_protection($formatter->{'container'},
-    undef,undef,undef,undef,0); # double_width_no_break
+                       undef,undef,undef,undef,0); # double_width_no_break
 }
 
 my @directions = ('Next', 'Prev', 'Up');
-sub format_node($$)
-{
-  my $self = shift;
-  my $node = shift;
+sub format_node($$;$) {
+  my ($self, $node, $node_relations) = @_;
 
-  return '' if (not $node->{'extra'}
+  return '' if (not exists($node->{'extra'})
                 or not $node->{'extra'}->{'is_target'});
 
   my ($node_text, undef) = $self->node_name($node);
@@ -850,20 +869,28 @@ sub format_node($$)
       $post_quote = $pre_quote;
     }
   }
+
   $self->_stream_output_encoded($pre_quote . $node_text . $post_quote);
+
+  if (!defined($node_relations)) {
+    my $nodes_list = $self->{'document'}->nodes_list();
+    $node_relations = $nodes_list->[$node->{'extra'}->{'node_number'} -1];
+  }
   foreach my $direction (@directions) {
-    if ($node->{'extra'}->{'node_directions'}
-        and $node->{'extra'}->{'node_directions'}->{lc($direction)}) {
+    if (exists($node_relations->{'node_directions'})
+        and exists($node_relations->{'node_directions'}->{lc($direction)})) {
       my $node_direction
-          = $node->{'extra'}->{'node_directions'}->{lc($direction)};
+          = $node_relations->{'node_directions'}->{lc($direction)};
       $self->_stream_output(",  $direction: ");
-      if ($node_direction->{'extra'}->{'manual_content'}) {
-        $self->convert_line({'type' => '_code',
-                          'contents' => [{'text' => '('},
+      if (exists($node_direction->{'extra'}->{'manual_content'})) {
+        $self->convert_line(Texinfo::TreeElement::new(
+                         {'type' => '_code',
+                          'contents' => [
+                        Texinfo::TreeElement::new({'text' => '('}),
                              $node_direction->{'extra'}->{'manual_content'},
-                                          {'text' => ')'}]});
+                               Texinfo::TreeElement::new({'text' => ')'})]}));
       }
-      if (defined($node_direction->{'extra'}->{'normalized'})) {
+      if (exists($node_direction->{'extra'}->{'normalized'})) {
         my $pre_quote = '';
         my $post_quote = '';
         my ($node_text, undef) = $self->node_name($node_direction);
@@ -901,32 +928,66 @@ sub format_node($$)
   return;
 }
 
+sub format_image($$$;$$$) {
+  my ($self, $image_file, $text, $alt, $dpi, $depth) = @_;
+
+  my $result = '';
+  if (defined($image_file)) {
+    $image_file =~ s/\\/\\\\/g;
+    $image_file =~ s/\"/\\\"/g;
+  } else {
+    $image_file = '';
+  }
+  $result = "\x{00}\x{08}[image src=\"$image_file\"";
+
+  if (defined($dpi) and $dpi > 0) {
+    # make sure we output a positive integer, regardless of whether
+    # this function is passed a string or value with a fraction.
+    $dpi = int($dpi);
+    $result .= " dpi=$dpi";
+  }
+  if (defined($depth) and $depth >= 0) {
+    # make sure we output a non-negative integer
+    $depth = int($depth);
+    $result .= " depth=$depth";
+  }
+  if (defined($alt) and $alt ne '') {
+    $alt =~ s/\\/\\\\/g;
+    $alt =~ s/\"/\\\"/g;
+    $result .= " alt=\"$alt\"";
+  }
+  if (defined($text)) {
+    $text =~ s/\\/\\\\/g;
+    $text =~ s/\"/\\\"/g;
+    $result .= " text=\"$text\"";
+  }
+  $result .= "\x{00}\x{08}]";
+}
+
 my @image_files_extensions = ('.png', '.jpg');
-sub format_image($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub format_image_element($$) {
+  my ($self, $element) = @_;
+
   my @extensions = @image_files_extensions;
 
   my $lines_count = 0;
 
-  if ($element->{'args'}
-      and $element->{'args'}->[0]->{'contents'}) {
+  if (exists($element->{'contents'})
+      and exists($element->{'contents'}->[0]->{'contents'})) {
     Texinfo::Convert::Text::set_options_code(
                                  $self->{'convert_text_options'});
     my $basefile = Texinfo::Convert::Text::convert_to_text(
-                                         $element->{'args'}->[0],
+                                         $element->{'contents'}->[0],
                                    $self->{'convert_text_options'});
     Texinfo::Convert::Text::reset_options_code(
                                  $self->{'convert_text_options'});
 
-    if (defined($element->{'args'}->[4])
-        and $element->{'args'}->[4]->{'contents'}
-        and @{$element->{'args'}->[4]->{'contents'}}) {
+    if (defined($element->{'contents'}->[4])
+        and exists($element->{'contents'}->[4]->{'contents'})) {
       Texinfo::Convert::Text::set_options_code(
                                  $self->{'convert_text_options'});
       my $extension = Texinfo::Convert::Text::convert_to_text(
-                                         $element->{'args'}->[4],
+                                         $element->{'contents'}->[4],
                                    $self->{'convert_text_options'});
       Texinfo::Convert::Text::reset_options_code(
                                  $self->{'convert_text_options'});
@@ -951,36 +1012,17 @@ sub format_image($$)
     # remove last end of line
     chomp($text) if (defined($text));
     my $alt;
-    if (defined($element->{'args'}->[3])
-        and $element->{'args'}->[3]->{'contents'}
-        and @{$element->{'args'}->[3]->{'contents'}}) {
+    if (defined($element->{'contents'}->[3])
+        and exists($element->{'contents'}->[3]->{'contents'})) {
      $alt = Texinfo::Convert::Text::convert_to_text(
-                                    $element->{'args'}->[3],
+                                    $element->{'contents'}->[3],
                                   $self->{'convert_text_options'});
     }
 
     my $result;
 
     if (defined($image_file) or (defined($text) and defined($alt))) {
-      if (defined($image_file)) {
-        $image_file =~ s/\\/\\\\/g;
-        $image_file =~ s/\"/\\\"/g;
-      } else {
-        $image_file = '';
-      }
-      $result = "\x{00}\x{08}[image src=\"$image_file\"";
-
-      if (defined($alt) and $alt ne '') {
-        $alt =~ s/\\/\\\\/g;
-        $alt =~ s/\"/\\\"/g;
-        $result .= " alt=\"$alt\"";
-      }
-      if (defined($text)) {
-        $text =~ s/\\/\\\\/g;
-        $text =~ s/\"/\\\"/g;
-        $result .= " text=\"$text\"";
-      }
-      $result .= "\x{00}\x{08}]";
+      $result = $self->format_image($image_file, $text, $alt);
       if ($self->{'formatters'}->[-1]->{'_top_formatter'}) {
         $result .= "\n";
       }
@@ -999,7 +1041,7 @@ sub format_image($$)
 1;
 
 __END__
-# Automatically generated from maintain/template.pod
+# Automatically generated from Convert_format_template.pod
 
 =head1 NAME
 
@@ -1010,9 +1052,11 @@ Texinfo::Convert::Info - Convert Texinfo tree to Info
   my $converter
     = Texinfo::Convert::Info->converter({'NUMBER_SECTIONS' => 0});
 
+  # output to files
   $converter->output($document);
-  $converter->convert($document);
-  $converter->convert_tree($tree);
+  # no header nor footer output
+  my $converted = $converter->convert($document);
+
 
 =head1 NOTES
 
@@ -1052,16 +1096,15 @@ Convert a Texinfo parsed document I<$document> and return the resulting output.
 
 Convert a Texinfo tree portion I<$tree> and return the resulting
 output.  This function does not try to output a full document but only
-portions.  For a full document use C<convert>.
-
-In general, this function should be called after the converter has been
-associated to a document by a call to C<output> or C<convert>.
+portions.  In general it is better to call this function when conversion
+is already ongoing, as it requires an association to a document and a suitably
+initialized converter formatting state.
 
 =back
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 COPYRIGHT AND LICENSE
 

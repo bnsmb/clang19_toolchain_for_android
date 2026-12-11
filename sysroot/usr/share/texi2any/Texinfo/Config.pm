@@ -1,6 +1,6 @@
 # Config.pm: namespace used for user configuration (init files) evaluation
 #
-# Copyright 2010-2024 Free Software Foundation, Inc.
+# Copyright 2010-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,7 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
 #
@@ -23,7 +23,7 @@
 # by texinfo_.
 # Functions prefixed by _GNUT_ are private.
 #
-# This package is documented in the customization_api Texinfo manual.  This
+# This package is documented in the texi2any_api Texinfo manual.  This
 # package is integrated with the Texinfo main program and the Texinfo
 # HTML converter, such that it does not make sense to document the
 # public interface separately.
@@ -46,6 +46,35 @@ use Encode;
 # for __( and __p( and some functions
 use Texinfo::Common;
 
+use Texinfo::ConfigXS;
+
+my %XS_overrides = (
+  "Texinfo::Config::texinfo_get_conf"
+    => "Texinfo::ConfigXS::texinfo_get_conf",
+  "Texinfo::Config::texinfo_add_to_option_list"
+    => "Texinfo::ConfigXS::texinfo_add_to_option_list",
+  "Texinfo::Config::texinfo_remove_from_option_list"
+    => "Texinfo::ConfigXS::texinfo_remove_from_option_list",
+  "Texinfo::Config::texinfo_set_from_init_file"
+    => "Texinfo::ConfigXS::texinfo_set_from_init_file",
+  "Texinfo::Config::texinfo_set_format_from_init_file"
+    => "Texinfo::ConfigXS::texinfo_set_format_from_init_file",
+);
+
+our $module_loaded = 0;
+sub import {
+  if (!$module_loaded) {
+    # override only if Perl is embedded
+    if ($Texinfo::XSLoader::embedded_xs) {
+      foreach my $sub (keys(%XS_overrides)) {
+        Texinfo::XSLoader::override($sub, $XS_overrides{$sub});
+      }
+    }
+    $module_loaded = 1;
+  }
+  # The usual import method
+  goto &Exporter::import;
+}
 
 # for error messages, passed from main calling context through initialization
 # function.
@@ -90,6 +119,7 @@ sub GNUT_initialize_customization($$$) {
   $real_command_name = shift;
   $options_defaults = shift;
   $cmdline_options = shift;
+
   # highest precedence options passed for initialization from the main context
   # should only be list options
   foreach my $cmdline_option (keys(%$cmdline_options)) {
@@ -101,15 +131,15 @@ sub GNUT_initialize_customization($$$) {
     $options_as_lists{$cmdline_option} = 1;
   }
 
-  #print STDERR "options_defaults: ".join('|',keys(%$options_defaults))."\n";
-  #print STDERR "cmdline_options: ".join('|',keys(%$cmdline_options))."\n";
+  #print STDERR "options_defaults: ".join('|',sort(keys(%$options_defaults)))."\n";
+  #print STDERR "cmdline_options: ".join('|',sort(keys(%$cmdline_options)))."\n";
   return $init_files_options;
 }
 
 # duplicated from texi2any.pl
-sub _GNUT_encode_message($)
-{
+sub _GNUT_encode_message($) {
   my $text = shift;
+
   my $encoding = texinfo_get_conf('MESSAGE_ENCODING');
   if (defined($encoding)) {
     return Encode::encode($encoding, $text);
@@ -119,8 +149,7 @@ sub _GNUT_encode_message($)
 }
 
 # duplicated from texi2any.pl
-sub _GNUT_decode_input($)
-{
+sub _GNUT_decode_input($) {
   my $text = shift;
 
   my $encoding = texinfo_get_conf('COMMAND_LINE_ENCODING');
@@ -134,8 +163,9 @@ sub _GNUT_decode_input($)
 # duplicated from texi2any.pl
 sub _GNUT_document_warn($) {
   return if (texinfo_get_conf('NO_WARN'));
+
   my $text = shift;
-  chomp ($text);
+
   warn(_GNUT_encode_message(
         sprintf(__p("program name: warning: warning_message",
                    "%s: warning: %s"), $real_command_name, $text)."\n"));
@@ -143,7 +173,7 @@ sub _GNUT_document_warn($) {
 
 sub _GNUT_document_fatal($) {
   my $text = shift;
-  chomp ($text);
+
   warn(_GNUT_encode_message(
         sprintf(__p("program name: error_message",
                    "%s: %s"), $real_command_name, $text)."\n"));
@@ -157,6 +187,7 @@ my @init_file_loading_messages;
 # eval $FILE in the Texinfo::Config namespace. $FILE should be a binary string.
 sub GNUT_load_init_file($) {
   my $file = shift;
+
   push @init_file_loading_messages, [];
 
   my $result = do($file);
@@ -211,6 +242,7 @@ sub GNUT_load_init_file($) {
 # called from init files in case of errors at loading.
 sub texinfo_register_init_loading_error($) {
   my $message = shift;
+
   push @{$init_file_loading_messages[-1]}, {'type' => 'error',
                                             'text' => $message};
 }
@@ -218,16 +250,18 @@ sub texinfo_register_init_loading_error($) {
 # called from init files in case of warnings at loading.
 sub texinfo_register_init_loading_warning($) {
   my $message = shift;
+
   push @{$init_file_loading_messages[-1]}, {'type' => 'warning',
                                             'text' => $message};
 }
 
 # L2H removed in 2021
 # return undef var when there is nothing to set.
-sub _GNUT_map_obsolete_options($$)
-{
-  my $input_var = shift;
-  my $input_value = shift;
+# NOTE this has not been done consistently, many options were renamed
+# without doing something here.
+# NOTE in C there is no mapping of values.
+sub _GNUT_map_obsolete_options($$) {
+  my ($input_var, $input_value) = @_;
 
   my $var = $input_var;
   my $value = $input_value;
@@ -248,8 +282,7 @@ sub _GNUT_map_obsolete_options($$)
 
 # Called from init files to set configuration options.
 sub texinfo_set_from_init_file($$) {
-  my $var = shift;
-  my $value = shift;
+  my ($var, $value) = @_;
 
   ($var, $value) = _GNUT_map_obsolete_options($var, $value);
   if (!defined($var)) {
@@ -262,7 +295,7 @@ sub texinfo_set_from_init_file($$) {
                                 'texinfo_set_from_init_file', $var));
     return 0;
   }
-  return 0 if (defined($cmdline_options->{$var}));
+  return 0 if (exists($cmdline_options->{$var}));
   delete $options_defaults->{$var};
   $init_files_options->{$var} = $value;
   return 1;
@@ -270,10 +303,8 @@ sub texinfo_set_from_init_file($$) {
 
 # set option from the command line, called from main program.
 # Highest precedence.
-sub GNUT_set_from_cmdline($$)
-{
-  my $var = shift;
-  my $value = shift;
+sub GNUT_set_from_cmdline($$) {
+  my ($var, $value) = @_;
 
   ($var, $value) = _GNUT_map_obsolete_options($var, $value);
   if (!defined($var)) {
@@ -283,7 +314,7 @@ sub GNUT_set_from_cmdline($$)
   delete $init_files_options->{$var};
   delete $options_defaults->{$var};
   if (!Texinfo::Common::valid_customization_option($var)) {
-    _GNUT_document_warn(sprintf(__("unknown variable from command line: %s\n"),
+    _GNUT_document_warn(sprintf(__("unknown variable from command line: %s"),
                                $var));
     return 0;
   }
@@ -292,29 +323,24 @@ sub GNUT_set_from_cmdline($$)
 }
 
 # add default based, for instance, on the format.
-sub GNUT_set_customization_default($$)
-{
-  my $var = shift;
-  my $value = shift;
+sub GNUT_set_customization_default($$) {
+  my ($var, $value) = @_;
 
   ($var, $value) = _GNUT_map_obsolete_options($var, $value);
   if (!defined($var)) {
     return 1;
   }
 
-  return 0 if (defined($cmdline_options->{$var})
-    or defined($init_files_options->{$var}));
+  return 0 if (exists($cmdline_options->{$var})
+    or exists($init_files_options->{$var}));
   $options_defaults->{$var} = $value;
   return 1;
 }
 
 # called both from main program and init files, for %options_as_lists
 # options with lists set in main program.
-sub texinfo_add_to_option_list($$;$)
-{
-  my $var = shift;
-  my $values_array_ref = shift;
-  my $prepend = shift;
+sub texinfo_add_to_option_list($$;$) {
+  my ($var, $values_array_ref, $prepend) = @_;
 
   if (not $options_as_lists{$var}) {
     return 0;
@@ -333,10 +359,9 @@ sub texinfo_add_to_option_list($$;$)
 }
 
 # called both from main program and init files.
-sub texinfo_remove_from_option_list($$)
-{
-  my $var = shift;
-  my $values_array_ref = shift;
+sub texinfo_remove_from_option_list($$) {
+  my ($var, $values_array_ref) = @_;
+
   if (not $options_as_lists{$var}) {
     return 0;
   }
@@ -357,12 +382,13 @@ sub texinfo_remove_from_option_list($$)
 # Texinfo::MainConfig package below, but it should not be accessed/used
 # in user defined code (and the Texinfo::MainConfig interface
 # is therefore undocumented).
-sub texinfo_get_conf($)
-{
+sub texinfo_get_conf($) {
   my $var = shift;
+
   confess("BUG: texinfo_get_conf: undef \$cmdline_options."
          ." Call GNUT_initialize_customization")
     if (!$cmdline_options);
+
   if (exists($cmdline_options->{$var})) {
     return $cmdline_options->{$var};
   } elsif (exists($init_files_options->{$var})) {
@@ -374,16 +400,6 @@ sub texinfo_get_conf($)
   }
 }
 
-# to dynamically add customization options from init files
-# FIXME not implementable in XS, would need a type, dynamically added
-# customization variables...
-# Documentation in texi2any api manual is ignored.
-sub texinfo_add_valid_customization_option($)
-{
-  my $option = shift;
-  return Texinfo::Common::add_valid_customization_option($option);
-}
-
 
 ########################################################################
 # Output format API.  Handled differently from customization option
@@ -392,16 +408,20 @@ sub texinfo_add_valid_customization_option($)
 # in init files.
 
 my $init_file_format;
-sub texinfo_set_format_from_init_file($)
-{
+sub texinfo_set_format_from_init_file($) {
   $init_file_format = shift;
 }
 
-sub GNUT_get_format_from_init_file()
-{
+sub GNUT_get_format_from_init_file() {
   return $init_file_format;
 }
 
+
+#####################################################################
+# If another format than HTML can be customized, it may be a good
+# idea to add another level with the format name, maybe change some
+# texinfo_ function names and add the format in GNUT_* functions called
+# from main program.
 
 #####################################################################
 # stages handlers API.  Used in HTML only.
@@ -410,12 +430,9 @@ my @possible_stages = ('setup', 'structure', 'init', 'finish');
 
 my $default_priority = 'default';
 
-# TODO add another level with format?  Not needed now as HTML is
-# the only customizable format for now.
 my $GNUT_stage_handlers;
 
-sub _GNUT_initialize_stage_handlers()
-{
+sub _GNUT_initialize_stage_handlers() {
   $GNUT_stage_handlers = {};
 
   foreach my $stage (@possible_stages) {
@@ -425,14 +442,11 @@ sub _GNUT_initialize_stage_handlers()
 
 _GNUT_initialize_stage_handlers();
 
-sub texinfo_register_handler($$;$)
-{
-  my $stage = shift;
-  my $handler = shift;
-  my $priority = shift;
+sub texinfo_register_handler($$;$) {
+  my ($stage, $handler, $priority) = @_;
 
   if (!$GNUT_stage_handlers->{$stage}) {
-    carp ("Unknown stage $stage\n");
+    carp("Unknown stage $stage\n");
     return 0;
   }
   $priority = $default_priority if (!defined($priority));
@@ -443,8 +457,7 @@ sub texinfo_register_handler($$;$)
 # called from the Converter.  Sort according to priority and return sorted
 # handlers by stage.  (Return actually handler and priority pairs in case the
 # priority name information is interesting).
-sub GNUT_get_stage_handlers()
-{
+sub GNUT_get_stage_handlers() {
   my %sorted_stage_handlers;
   foreach my $stage (keys(%$GNUT_stage_handlers)) {
     $sorted_stage_handlers{$stage} = [];
@@ -473,120 +486,106 @@ my $GNUT_upper_case_commands = {};
 my $GNUT_no_arg_commands_formatting_strings = {};
 my $GNUT_style_commands_formatting_info = {};
 my $GNUT_accent_command_formatting_info = {};
-my $GNUT_types_formatting_info = {};
+my $GNUT_types_code_info = {};
+my $GNUT_types_pre_class = {};
+my $GNUT_global_directions = {};
+my $GNUT_text_directions = {};
 my $GNUT_direction_string_info = {};
 my $GNUT_special_unit_info = {};
 
 # called from init files
-sub texinfo_register_file_id_setting_function($$)
-{
-  my $thing = shift;
-  my $handler = shift;
+sub texinfo_register_file_id_setting_function($$) {
+  my ($thing, $handler) = @_;
+
   $GNUT_file_id_setting_references->{$thing} = $handler;
 }
 
 # called from the Converter
-sub GNUT_get_file_id_setting_references()
-{
+sub GNUT_get_file_id_setting_references() {
   return $GNUT_file_id_setting_references;
 }
 
 # called from init files
-sub texinfo_register_formatting_function($$)
-{
-  my $thing = shift;
-  my $handler = shift;
+sub texinfo_register_formatting_function($$) {
+  my ($thing, $handler) = @_;
+
   $GNUT_formatting_references->{$thing} = $handler;
 }
 
 # called from the Converter
-sub GNUT_get_formatting_references()
-{
+sub GNUT_get_formatting_references() {
   return $GNUT_formatting_references;
 }
 
 # called from init files
-sub texinfo_register_command_formatting($$)
-{
-  my $command = shift;
-  my $reference = shift;
+sub texinfo_register_command_formatting($$) {
+  my ($command, $reference) = @_;
+
   $GNUT_commands_conversion->{$command} = $reference;
 }
 
 # called from the Converter
-sub GNUT_get_commands_conversion()
-{
+sub GNUT_get_commands_conversion() {
   return $GNUT_commands_conversion;
 }
 
 # called from init files
-sub texinfo_register_command_opening($$)
-{
-  my $command = shift;
-  my $reference = shift;
+sub texinfo_register_command_opening($$) {
+  my ($command, $reference) = @_;
+
   $GNUT_commands_open->{$command} = $reference;
 }
 
 # called from the Converter
-sub GNUT_get_commands_open()
-{
+sub GNUT_get_commands_open() {
   return $GNUT_commands_open;
 }
 
 # called from init files
-sub texinfo_register_output_unit_formatting($$)
-{
-  my $command = shift;
-  my $reference = shift;
+sub texinfo_register_output_unit_formatting($$) {
+  my ($command, $reference) = @_;
+
   $GNUT_output_units_conversion->{$command} = $reference;
 }
 
 # called from the Converter
-sub GNUT_get_output_units_conversion()
-{
+sub GNUT_get_output_units_conversion() {
   return $GNUT_output_units_conversion;
 }
 
 # called from init files
-sub texinfo_register_type_formatting($$)
-{
-  my $command = shift;
-  my $reference = shift;
+sub texinfo_register_type_formatting($$) {
+  my ($command, $reference) = @_;
+
   $GNUT_types_conversion->{$command} = $reference;
 }
 
 # called from the Converter
-sub GNUT_get_types_conversion()
-{
+sub GNUT_get_types_conversion() {
   return $GNUT_types_conversion;
 }
 
 # called from init files
-sub texinfo_register_type_opening($$)
-{
-  my $type = shift;
-  my $reference = shift;
+sub texinfo_register_type_opening($$) {
+  my ($type, $reference) = @_;
+
   $GNUT_types_open->{$type} = $reference;
 }
 
 # called from the Converter
-sub GNUT_get_types_open()
-{
+sub GNUT_get_types_open() {
   return $GNUT_types_open;
 }
 
 # called from init files
-sub texinfo_register_formatting_special_unit_body($$)
-{
-  my $special_unit_variety = shift;
-  my $handler = shift;
+sub texinfo_register_formatting_special_unit_body($$) {
+  my ($special_unit_variety, $handler) = @_;
 
   $GNUT_formatting_special_unit_body->{$special_unit_variety} = $handler;
 }
 
 # called from the Converter
-sub GNUT_get_formatting_special_unit_body_references()
-{
+sub GNUT_get_formatting_special_unit_body_references() {
   return $GNUT_formatting_special_unit_body;
 }
 
@@ -594,10 +593,10 @@ my $default_formatting_context = 'normal';
 my @all_possible_formatting_context = ($default_formatting_context,
                                'preformatted', 'string', 'css_string');
 
-sub _GNUT_initialize_no_arg_commands_formatting_strings()
-{
+sub _GNUT_initialize_no_arg_commands_formatting_strings() {
   $GNUT_no_arg_commands_formatting_strings = {};
-  foreach my $possible_formatting_context (@all_possible_formatting_context) {
+  foreach my $possible_formatting_context (@all_possible_formatting_context,
+                                           'translated_to_convert') {
     $GNUT_no_arg_commands_formatting_strings->{$possible_formatting_context} = {};
   }
 }
@@ -607,8 +606,7 @@ my @all_style_commands_formatting_context = ($default_formatting_context,
 
 _GNUT_initialize_no_arg_commands_formatting_strings();
 
-sub _GNUT_initialize_style_commands_formatting_info()
-{
+sub _GNUT_initialize_style_commands_formatting_info() {
   $GNUT_style_commands_formatting_info = {};
   foreach my $possible_formatting_context
                             (@all_style_commands_formatting_context) {
@@ -621,8 +619,7 @@ _GNUT_initialize_style_commands_formatting_info();
 my @all_special_unit_info_types = ('class', 'direction', 'heading', 'order',
                              'file_string', 'target');
 
-sub _GNUT_initialize_special_unit_info()
-{
+sub _GNUT_initialize_special_unit_info() {
   $GNUT_special_unit_info = {};
   foreach my $possible_type (@all_special_unit_info_types) {
     $GNUT_special_unit_info->{$possible_type} = {};
@@ -632,20 +629,15 @@ sub _GNUT_initialize_special_unit_info()
 _GNUT_initialize_special_unit_info();
 
 # $translated_converted_string is supposed to be already formatted.
-sub texinfo_register_no_arg_command_formatting($$;$$$$)
-{
-  my $command = shift;
-  my $context = shift;
-  my $text = shift;
+sub texinfo_register_no_arg_command_formatting($$;$$$) {
+  my ($command, $context, $text,
   # html element
-  my $element = shift;
-  my $translated_converted_string = shift;
-  my $translated_to_convert_string = shift;
+      $element, $translated_converted_string) = @_;
 
   if (!defined($context)) {
     $context = $default_formatting_context;
   } elsif (not defined($GNUT_no_arg_commands_formatting_strings->{$context})) {
-    _GNUT_document_warn(sprintf(__("%s: unknown formatting context %s\n"),
+    _GNUT_document_warn(sprintf(__("%s: unknown formatting context %s"),
                   'texinfo_register_no_arg_command_formatting', $context));
     return 0;
   }
@@ -660,28 +652,33 @@ sub texinfo_register_no_arg_command_formatting($$;$$$$)
     $specification->{'translated_converted'} = $translated_converted_string;
     # NOTE unset 'text'?  A priori not needed, it will be overwritten
   }
-  if (defined($translated_to_convert_string)) {
-    # only need to register in normal context, as the Texinfo code
-    # will be converted in the appropriate context.
-    if ($context ne $default_formatting_context) {
-      return 0;
-    }
-    $specification->{'translated_to_convert'} = $translated_to_convert_string;
-  }
   $GNUT_no_arg_commands_formatting_strings->{$context}->{$command}
     = $specification;
   return 1;
 }
 
-sub GNUT_get_no_arg_command_formatting($;$)
-{
-  my $command = shift;
-  my $context = shift;
+# Independent of context, as the Texinfo code will be converted in
+# the appropriate context.
+sub texinfo_register_no_arg_command_texinfo($$) {
+  my ($command, $translated_to_convert_string) = @_;
+
+  if (defined($translated_to_convert_string)) {
+    $GNUT_no_arg_commands_formatting_strings->{'translated_to_convert'}
+      ->{$command} = $translated_to_convert_string;
+  } else {
+    delete $GNUT_no_arg_commands_formatting_strings->{'translated_to_convert'}
+      ->{$command};
+  }
+  return 1;
+}
+
+sub GNUT_get_no_arg_command_formatting($;$) {
+  my ($command, $context) = @_;
 
   if (!defined($context)) {
     $context = $default_formatting_context;
   } elsif (not defined($GNUT_no_arg_commands_formatting_strings->{$context})) {
-    _GNUT_document_warn(sprintf(__("%s: unknown formatting context %s\n"),
+    _GNUT_document_warn(sprintf(__("%s: unknown formatting context %s"),
                         'GNUT_get_no_arg_command_formatting', $context));
     return undef;
   }
@@ -693,40 +690,64 @@ sub GNUT_get_no_arg_command_formatting($;$)
 }
 
 # called from init files
-sub texinfo_register_style_command_formatting($$;$$)
-{
-  my $command = shift;
-  my $html_element = shift;
-  my $in_quotes = shift;
-  my $context = shift;
+sub texinfo_register_style_command_formatting($$;$) {
+  my ($command, $html_element, $context) = @_;
 
   if (!defined($context)) {
     $context = $default_formatting_context;
   } elsif (not defined($GNUT_style_commands_formatting_info->{$context})) {
-    _GNUT_document_warn(sprintf(__("%s: unknown formatting context %s\n"),
+    _GNUT_document_warn(sprintf(__("%s: unknown formatting context %s"),
                   'texinfo_register_style_command_formatting', $context));
     return 0;
   }
-  my $specification = {};
-  if ($in_quotes) {
-    $specification->{'quote'} = $in_quotes;
+
+  if (!defined($html_element)) {
+    if (exists($GNUT_style_commands_formatting_info->{$context}->{$command})) {
+      delete $GNUT_style_commands_formatting_info->{$context}
+                                           ->{$command}->{'element'};
+    }
+  } else {
+    $GNUT_style_commands_formatting_info->{$context}->{$command} = {}
+      if (!exists($GNUT_style_commands_formatting_info->{$context}->{$command}));
+    $GNUT_style_commands_formatting_info->{$context}->{$command}->{'element'}
+      = $html_element;
   }
-  if (defined($html_element)) {
-    $specification->{'element'} = $html_element;
-  }
-  $GNUT_style_commands_formatting_info->{$context}->{$command} = $specification;
   return 1;
 }
 
-sub GNUT_get_style_command_formatting($;$)
-{
-  my $command = shift;
-  my $context = shift;
+# called from init files
+sub texinfo_style_command_set_quoting($$;$) {
+  my ($command, $in_quotes, $context) = @_;
 
   if (!defined($context)) {
     $context = $default_formatting_context;
   } elsif (not defined($GNUT_style_commands_formatting_info->{$context})) {
-    _GNUT_document_warn(sprintf(__("%s: unknown formatting context %s\n"),
+    _GNUT_document_warn(sprintf(__("%s: unknown formatting context %s"),
+                           'texinfo_style_command_set_quoting', $context));
+    return 0;
+  }
+
+  if (!defined($in_quotes)) {
+    if (exists($GNUT_style_commands_formatting_info->{$context}->{$command})) {
+      delete $GNUT_style_commands_formatting_info->{$context}
+                                           ->{$command}->{'quote'};
+    }
+  } elsif ($in_quotes) {
+    $GNUT_style_commands_formatting_info->{$context}->{$command} = {}
+      if (!exists($GNUT_style_commands_formatting_info->{$context}->{$command}));
+    $GNUT_style_commands_formatting_info->{$context}->{$command}->{'quote'}
+      = $in_quotes;
+  }
+  return 1;
+}
+
+sub GNUT_get_style_command_formatting($;$) {
+  my ($command, $context) = @_;
+
+  if (!defined($context)) {
+    $context = $default_formatting_context;
+  } elsif (not defined($GNUT_style_commands_formatting_info->{$context})) {
+    _GNUT_document_warn(sprintf(__("%s: unknown formatting context %s"),
                         'GNUT_get_style_command_formatting', $context));
     return undef;
   }
@@ -738,10 +759,8 @@ sub GNUT_get_style_command_formatting($;$)
 }
 
 # called from init files
-sub texinfo_register_upper_case_command($$)
-{
-  my $command = shift;
-  my $value = shift;
+sub texinfo_register_upper_case_command($$) {
+  my ($command, $value) = @_;
 
   if ($value) {
     $GNUT_upper_case_commands->{$command} = 1;
@@ -751,17 +770,14 @@ sub texinfo_register_upper_case_command($$)
 }
 
 # called from the Converter
-sub GNUT_get_upper_case_commands_info()
-{
+sub GNUT_get_upper_case_commands_info() {
   return $GNUT_upper_case_commands;
 }
 
 # called from init files
-sub texinfo_register_accent_command_formatting($$$)
-{
-  my $command = shift;
-  my $accent_command_entity = shift;
-  my $accent_command_text_with_entities = shift;
+sub texinfo_register_accent_command_formatting($$$) {
+  my ($command, $accent_command_entity,
+      $accent_command_text_with_entities) = @_;
 
   $GNUT_accent_command_formatting_info->{$command}
     = [$accent_command_entity, $accent_command_text_with_entities];
@@ -769,42 +785,62 @@ sub texinfo_register_accent_command_formatting($$$)
 }
 
 # called from the Converter
-sub GNUT_get_accent_command_formatting($)
-{
+sub GNUT_get_accent_command_formatting($) {
   my $command = shift;
+
   if (exists($GNUT_accent_command_formatting_info->{$command})) {
     return @{$GNUT_accent_command_formatting_info->{$command}};
   }
   return (undef, undef);
 }
 
-# need to give both arguments
-# FIXME is it ok, or should there be two functions?
-sub texinfo_register_type_format_info($$$)
-{
-  my $type = shift;
-  my $code_type = shift;
-  my $pre_class_type = shift;
+sub texinfo_register_type_code($$) {
+  my ($type, $code_type) = @_;
 
-  $GNUT_types_formatting_info->{$type}
-    = {'code' => $code_type, 'pre_class' => $pre_class_type};
+  $GNUT_types_code_info->{$type} = $code_type;
 }
 
-sub GNUT_get_types_formatting_info()
-{
-  # NOTE a deep copy could also be done if needed
-  return { %$GNUT_types_formatting_info };
+sub texinfo_register_type_pre_class($$) {
+  my ($type, $pre_class_type) = @_;
+
+  $GNUT_types_pre_class->{$type} = $pre_class_type;
+}
+
+sub GNUT_get_types_code_info() {
+  return { %$GNUT_types_code_info };
+}
+
+sub GNUT_get_types_pre_class() {
+  return { %$GNUT_types_pre_class };
+}
+
+# if $NODE_TEXI_NAME is undef, the direction is a direction text not
+# associated to an output unit
+sub texinfo_register_global_direction($;$) {
+  my ($direction, $node_texi_name) = @_;
+
+  $GNUT_global_directions->{$direction} = $node_texi_name;
+}
+
+sub texinfo_register_text_direction($) {
+  my $direction = shift;
+
+  $GNUT_text_directions->{$direction} = 1;
+}
+
+sub GNUT_get_global_directions() {
+  return { %$GNUT_global_directions };
+}
+
+sub GNUT_get_text_directions() {
+  return { %$GNUT_text_directions };
 }
 
 # no check on type and direction, but only the ones known in the HTML
 # converted will be used
-sub texinfo_register_direction_string_info($$;$$$)
-{
-  my $direction = shift;
-  my $type = shift;
-  my $converted_string = shift;
-  my $string_to_convert = shift;
-  my $context = shift;
+sub texinfo_register_direction_string_info($$;$$$) {
+  my ($direction, $type, $converted_string,
+      $string_to_convert, $context) = @_;
 
   $context = 'normal' if (!defined($context));
 
@@ -822,20 +858,16 @@ sub texinfo_register_direction_string_info($$;$$$)
   }
 }
 
-sub GNUT_get_direction_string_info()
-{
+sub GNUT_get_direction_string_info() {
   return { %$GNUT_direction_string_info };
 }
 
-sub texinfo_register_special_unit_info($$$)
-{
-  my $type = shift;
-  my $variety = shift;
-  my $thing = shift;
+sub texinfo_register_special_unit_info($$$) {
+  my ($type, $variety, $thing) = @_;
 
   if (not defined($GNUT_special_unit_info->{$type})) {
     _GNUT_document_warn(
-         sprintf(__("%s: unknown special element information type %s\n"),
+         sprintf(__("%s: unknown special element information type %s"),
                   'texinfo_register_special_unit_info', $type));
     return 0;
   }
@@ -845,8 +877,7 @@ sub texinfo_register_special_unit_info($$$)
   return 1;
 }
 
-sub GNUT_get_special_unit_info()
-{
+sub GNUT_get_special_unit_info() {
   return { %$GNUT_special_unit_info };
 }
 
@@ -854,8 +885,7 @@ sub GNUT_get_special_unit_info()
 # Not needed from the main program, as the init files should affect all
 # the manuals, but needed for tests, to have isolated tests.
 
-sub GNUT_reinitialize_init_files()
-{
+sub GNUT_reinitialize_init_files() {
   @init_file_loading_messages = ();
   foreach my $reference ($init_files_options,
      $GNUT_file_id_setting_references,
@@ -863,7 +893,8 @@ sub GNUT_reinitialize_init_files()
      $GNUT_upper_case_commands,
      $GNUT_commands_conversion, $GNUT_commands_open, $GNUT_types_conversion,
      $GNUT_types_open, $GNUT_accent_command_formatting_info,
-     $GNUT_types_formatting_info, $GNUT_direction_string_info) {
+     $GNUT_types_code_info, $GNUT_types_pre_class, $GNUT_direction_string_info,
+     $GNUT_global_directions, $GNUT_text_directions) {
     $reference = {};
   }
   _GNUT_initialize_stage_handlers();
@@ -883,18 +914,15 @@ sub GNUT_reinitialize_init_files()
 # Texinfo::Config::texinfo_get_conf().
 package Texinfo::MainConfig;
 
-sub new()
-{
+sub new() {
   # setup additional config to be used with other Texinfo::Config information.
   my $config = {};
   bless $config;
   return $config;
 }
 
-sub get_conf($$)
-{
-  my $self = shift;
-  my $var = shift;
+sub get_conf($$) {
+  my ($self, $var) = @_;
 
   # as get_conf, but with self having precedence on
   # main calling context defaults
@@ -910,11 +938,9 @@ sub get_conf($$)
   return undef;
 }
 
-sub set_conf($$$)
-{
-  my $self = shift;
-  my $var = shift;
-  my $val = shift;
+sub set_conf($$$) {
+  my ($self, $var, $val) = @_;
+
   $self->{$var} = $val;
 
   return 1;
@@ -924,8 +950,7 @@ sub set_conf($$$)
 # customization variables afterwards as the information on
 # precedence has been lost, so this should be called when all the
 # options have been definitively set.
-sub get_customization_options_hash($)
-{
+sub get_customization_options_hash($) {
   my $self = shift;
 
   my %options = %{$options_defaults};

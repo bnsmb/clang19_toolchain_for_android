@@ -166,7 +166,7 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # pkg-config 0.29
 # pkgconf 2.30
 # gettext 1.0 (autopoint, gettext, etc)
-# texinfo 7.2
+# texinfo 7.3
 # re2c 4.6 (ihttps://re2c.org/)
 # capstone 6.0.0-Alpha11 (https://github.com/capstone-engine/capstone)
 # 
@@ -733,4 +733,5 @@ History
     updated bat to version 0.27.0
     updated dust to version 1.2.8
     updated ripgrep to version 16.0.0
+    updated texinfo to version 7.3
 

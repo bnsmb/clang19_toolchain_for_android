@@ -1,6 +1,6 @@
 # Texinfo.pm: output a Texinfo tree as Texinfo.
 #
-# Copyright 2010-2024 Free Software Foundation, Inc.
+# Copyright 2010-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,12 +13,18 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
-# Parts (also from Patrice Dumas) come from texi2html.pl or texi2html.init.
+
+# ALTIMP perl/XSTexinfo/convert/ConvertToTexinfoXS.xs
+# ALTIMP C/main/convert_to_texinfo.c
 
 package Texinfo::Convert::Texinfo;
+
+# Contains code loading the XS module, Perl code common to XS and NonXS
+# and the Perl implementation of the conversion to Texinfo, as it may be
+# used both with and without XS.
 
 use 5.006;
 use strict;
@@ -32,11 +38,13 @@ use if $] >= 5.014, re => '/a';
 
 use Carp qw(cluck confess);
 
-use Texinfo::Convert::ConvertXS;
 use Texinfo::XSLoader;
 
 # commands definitions
 use Texinfo::Commands;
+
+use Texinfo::TreeElement;
+
 # get_label_element
 use Texinfo::Common;
 
@@ -49,110 +57,83 @@ our @EXPORT_OK = qw(
   target_element_to_texi_label
 );
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
-my $XS_convert = Texinfo::XSLoader::XS_convert_enabled();
 
-our $module_loaded = 0;
-sub import {
-  if (!$module_loaded) {
-    if ($XS_convert) {
-      # We do not simply override, we must check at runtime
-      # that the document tree was stored by the XS parser.
-      Texinfo::XSLoader::override(
-        "Texinfo::Convert::Texinfo::_convert_tree_with_XS",
-        "Texinfo::Convert::ConvertXS::plain_texinfo_convert_tree"
-      );
-    }
-    $module_loaded = 1;
+BEGIN {
+  my $shared_library_name = "ConvertToTexinfoXS";
+  if (!Texinfo::XSLoader::XS_convert_enabled()) {
+    undef $shared_library_name;
   }
-  # The usual import method
-  goto &Exporter::import;
-}
 
-my %brace_commands           = %Texinfo::Commands::brace_commands;
-my %block_commands           = %Texinfo::Commands::block_commands;
-my %def_commands             = %Texinfo::Commands::def_commands;
+  my $loaded_package = Texinfo::XSLoader::init (
+      "Texinfo::Convert::Texinfo",
+      "Texinfo::Convert::TexinfoNonXS",
+      $shared_library_name,
+      "Texinfo::Convert::TexinfoXS",
+      ['texinfo', 'texinfoxs'],
+  );
+}
 
 # used in root_heading_command_to_texinfo
 my %sectioning_heading_commands = %Texinfo::Commands::sectioning_heading_commands;
 
-# This is used if the document is available for XS, but XS is not
-# used (most likely $TEXINFO_XS_CONVERT is 0).
-sub _convert_tree_with_XS($)
-{
-  my $root = shift;
-
-  return _convert_to_texinfo($root);
-}
-
-sub _convert_to_texinfo($);
-# expand a tree to the corresponding texinfo.
-sub convert_to_texinfo($)
-{
-  my $element = shift;
-
-  if (defined($element->{'tree_document_descriptor'})) {
-    return _convert_tree_with_XS($element);
-  }
-  return _convert_to_texinfo($element);
-}
-
 # TODO document?
-sub link_element_to_texi($)
-{
+sub link_element_to_texi($) {
   my $element = shift;
+
   my $result = '';
-  return $result if (!$element->{'extra'});
-  if ($element->{'extra'}->{'manual_content'}) {
+  return $result if (!exists($element->{'extra'}));
+  if (exists($element->{'extra'}->{'manual_content'})) {
     $result = '('.convert_to_texinfo($element->{'extra'}->{'manual_content'})
                     .')';
   }
-  if ($element->{'extra'}->{'node_content'}) {
+  if (exists($element->{'extra'}->{'node_content'})) {
     $result .= convert_to_texinfo($element->{'extra'}->{'node_content'});
   }
   return $result
 }
 
 # TODO document?
-sub target_element_to_texi_label($)
-{
+sub target_element_to_texi_label($) {
   my $element = shift;
+
   my $label_element = Texinfo::Common::get_label_element($element);
   # get_label_element does not handle links to external manuals in menus
   if (!defined($label_element)) {
     return link_element_to_texi($element);
   }
-  return convert_to_texinfo({'contents' => $label_element->{'contents'}});
+  return convert_to_texinfo(
+   Texinfo::TreeElement::new({'contents' => $label_element->{'contents'}}));
 }
 
 # only used in Texinfo::Structuring.  Here and not in Texinfo::Structuring
 # to use re => '/a'.
 # $REFERENCE_NODE should always be a target element associated to
 # a label.
-sub check_node_same_texinfo_code($$)
-{
-  my $reference_node = shift;
-  my $node_content = shift;
+sub check_node_same_texinfo_code($$) {
+  my ($reference_node, $node_content) = @_;
 
   my $reference_node_texi;
   if (defined($reference_node->{'extra'}->{'normalized'})) {
     my $label_element = Texinfo::Common::get_label_element($reference_node);
     $reference_node_texi = convert_to_texinfo(
-                                {'contents' => $label_element->{'contents'}});
+     Texinfo::TreeElement::new({'contents' => $label_element->{'contents'}}));
     $reference_node_texi =~ s/\s+/ /g;
   } else {
     $reference_node_texi = '';
   }
 
   my $node_texi;
-  if ($node_content) {
+  if (defined($node_content)) {
     my $contents_node = $node_content;
     if ($node_content->{'contents'}->[-1]->{'type'}
         and $node_content->{'contents'}->[-1]->{'type'}
                                       eq 'space_at_end_menu_node') {
-      $contents_node = {'contents' => [@{$node_content->{'contents'}}]};
-      pop @{$contents_node->{'contents'}};
+      my $contents = [@{$node_content->{'contents'}}];
+      pop @$contents;
+      $contents_node
+        = Texinfo::TreeElement::new({'contents' => $contents});
     }
     $node_texi = convert_to_texinfo($contents_node);
     $node_texi =~ s/\s+/ /g;
@@ -163,138 +144,200 @@ sub check_node_same_texinfo_code($$)
 }
 
 # for debugging.
-sub root_heading_command_to_texinfo($)
-{
+sub root_heading_command_to_texinfo($) {
   my $element = shift;
+
   my $tree;
-  if ($element->{'cmdname'}) {
+  if (exists($element->{'cmdname'})) {
     if (($element->{'cmdname'} eq 'node'
-         or $sectioning_heading_commands{$element->{'cmdname'}})
-        and $element->{'args'}->[0]->{'contents'}) {
-      $tree = $element->{'args'}->[0]->{'contents'};
+         or exists($sectioning_heading_commands{$element->{'cmdname'}}))
+        and exists($element->{'contents'}->[0]->{'type'})
+        and $element->{'contents'}->[0]->{'type'} eq 'arguments_line'
+        and exists($element->{'contents'}->[0]->{'contents'}->[0]->{'type'})
+        # Should always be true
+        and $element->{'contents'}->[0]->{'contents'}->[0]->{'type'}
+                                                           eq 'line_arg'
+        and exists(
+              $element->{'contents'}->[0]->{'contents'}->[0]->{'contents'})) {
+      $tree = $element->{'contents'}->[0]->{'contents'}->[0];
     }
   } else {
     return "Not a command";
   }
-  if ($tree) {
+  if (defined($tree)) {
     return '@'.$element->{'cmdname'}.' '
-                .convert_to_texinfo({'contents' => $tree});
+                .convert_to_texinfo(
+               Texinfo::TreeElement::new({'contents' => $tree->{'contents'}}));
   } else {
     return '@'.$element->{'cmdname'};
   }
 }
 
-# Following subroutines deal with transforming a texinfo tree into texinfo
-# text.  Should give the text that was used parsed, except for a few cases.
+# The NonXS implementation is here, as it may be called by the Perl
+# code associated with the XS module when there is no C data
+# associated to the element.
 
-sub _convert_to_texinfo($)
-{
+my %brace_commands           = %Texinfo::Commands::brace_commands;
+my %root_commands            = %Texinfo::Commands::root_commands;
+my %block_commands           = %Texinfo::Commands::block_commands;
+my %def_commands             = %Texinfo::Commands::def_commands;
+my %nobrace_commands         = %Texinfo::Commands::nobrace_commands;
+my %line_commands            = %Texinfo::Commands::line_commands;
+
+sub convert_to_texinfoNonXS($);
+
+# convert ELEMENT contents as comma separated arguments
+sub _convert_args($) {
   my $element = shift;
 
-  confess "convert_to_texinfo: element undef" if (!defined($element));
-  confess "convert_to_texinfo: bad element type (".ref($element).") $element"
-     if (ref($element) ne 'HASH');
   my $result = '';
-
-  return '' if ($element->{'info'}
-                and $element->{'info'}->{'inserted'});
-  if (defined($element->{'text'})) {
-    $result .= $element->{'text'};
-  } else {
-    if ($element->{'cmdname'}
-        or ($element->{'type'} and $element->{'type'} eq 'def_line')) {
-      $result .= _expand_cmd_args_to_texi($element);
-    } else {
-      if ($element->{'type'}
-          and ($element->{'type'} eq 'bracketed_arg'
-               or $element->{'type'} eq 'bracketed_linemacro_arg')) {
-        $result .= '{';
-      }
-      if ($element->{'info'}
-          and $element->{'info'}->{'spaces_before_argument'}) {
-        $result .= $element->{'info'}->{'spaces_before_argument'}->{'text'};
-      }
-    }
-    if (defined($element->{'contents'})) {
-      foreach my $child (@{$element->{'contents'}}) {
-        $result .= _convert_to_texinfo($child);
-      }
-    }
-    if ($element->{'info'} and $element->{'info'}->{'spaces_after_argument'}) {
-      $result .= $element->{'info'}->{'spaces_after_argument'}->{'text'};
-    }
-    if ($element->{'info'} and $element->{'info'}->{'comment_at_end'}) {
-      $result .= _convert_to_texinfo($element->{'info'}->{'comment_at_end'})
-    }
-    $result .= '}' if ($element->{'type'}
-                       and ($element->{'type'} eq 'bracketed_arg'
-                            or $element->{'type'} eq 'bracketed_linemacro_arg'));
+  my $arg_nr = 0;
+  foreach my $arg (@{$element->{'contents'}}) {
+    next if ($arg->{'info'} and $arg->{'info'}->{'inserted'});
+    $result .= ',' if ($arg_nr);
+    $arg_nr++;
+    $result .= convert_to_texinfoNonXS($arg);
   }
   return $result;
 }
 
-# expand a command argument as texinfo.
-sub _expand_cmd_args_to_texi($) {
-  my $cmd = shift;
+# Following subroutines deal with transforming a texinfo tree into texinfo
+# text.  Should give the text that was used parsed, except for a few cases.
+sub convert_to_texinfoNonXS($) {
+  my $element = shift;
 
-  my $cmdname = $cmd->{'cmdname'};
-  $cmdname = '' if (! defined($cmd->{'cmdname'}));
+  confess "convert_to_texinfoNonXS: element undef" if (!defined($element));
+
   my $result = '';
-
-  if ($cmdname) {
-    $result = '@'.$cmdname;
-
-    # this is done here otherwise for some constructs, there are
-    # no 'args', and so the space is never readded.
-    if ($cmd->{'info'}
-        and $cmd->{'info'}->{'spaces_after_cmd_before_arg'}) {
-      $result .= $cmd->{'info'}->{'spaces_after_cmd_before_arg'}->{'text'};
+  if (ref($element) ne 'Texinfo::TreeElement') {
+    if (ref($element) eq 'HASH') {
+      $result = 'CTTXI:HASH['
+                  .Texinfo::Common::debug_print_element($element)."]";
+    } else {
+      confess "convert_to_texinfo: bad element type (".
+                    ref($element).") $element";
     }
   }
-  # arg_line set for line_commands with type special and @macro
-  if ($cmd->{'info'} and defined($cmd->{'info'}->{'arg_line'})) {
-    $result .= $cmd->{'info'}->{'spaces_before_argument'}->{'text'}
-      if $cmd->{'info'} and $cmd->{'info'}->{'spaces_before_argument'};
-    $result .= $cmd->{'info'}->{'arg_line'};
-  } elsif ($cmd->{'args'}) {
-    my $braces;
-    $braces = 1 if (scalar(@{$cmd->{'args'}})
-                    and ($cmd->{'args'}->[0]->{'type'}
-                          and ($cmd->{'args'}->[0]->{'type'} eq 'brace_container'
-                               or $cmd->{'args'}->[0]->{'type'} eq 'brace_arg'
-                               or $cmd->{'args'}->[0]->{'type'} eq 'brace_command_context')));
-    $result .= '{' if ($braces);
-    if ($cmdname eq 'verb') {
-      $result .= $cmd->{'info'}->{'delimiter'};
+
+  return '' if ((exists($element->{'info'})
+                 and $element->{'info'}->{'inserted'})
+                or (exists($element->{'type'})
+                    and $element->{'type'} eq 'arguments_line'));
+
+  if (exists($element->{'text'})) {
+    if (exists($element->{'type'})
+        and $element->{'type'} eq 'bracketed_linemacro_arg') {
+      $result .= '{';
     }
-    $result .= $cmd->{'info'}->{'spaces_before_argument'}->{'text'}
-       if ($cmd->{'info'} and $cmd->{'info'}->{'spaces_before_argument'});
-    my $with_commas = 0;
-    if (($block_commands{$cmdname}
-         # block line commands with arguments not separated by commas
-         and not ($def_commands{$cmdname}
-                  or $block_commands{$cmdname} eq 'multitable'))
-        or $cmdname eq 'node'
-        or exists($brace_commands{$cmdname})
-        or ($cmd->{'type'} and $cmd->{'type'} eq 'definfoenclose_command')) {
-      $with_commas = 1;
+    $result .= $element->{'text'};
+    if (exists($element->{'type'})
+        and $element->{'type'} eq 'bracketed_linemacro_arg') {
+      $result .= '}';
     }
-    my $arg_nr = 0;
-    foreach my $arg (@{$cmd->{'args'}}) {
-      next if ($arg->{'info'} and $arg->{'info'}->{'inserted'});
-      if ($with_commas) {
-        $result .= ',' if ($arg_nr);
-        $arg_nr++;
-      }
-      $result .= _convert_to_texinfo($arg);
-    }
-    if ($cmdname eq 'verb') {
-      $result .= $cmd->{'info'}->{'delimiter'};
-    }
-    $result .= '}' if ($braces);
   } else {
-    $result .= $cmd->{'info'}->{'spaces_before_argument'}->{'text'}
-      if $cmd->{'info'} and $cmd->{'info'}->{'spaces_before_argument'};
+    if (exists($element->{'cmdname'})) {
+      my $cmdname = $element->{'cmdname'};
+      my $data_cmdname;
+      if ($cmdname eq 'item' and $element->{'contents'}
+          and exists($element->{'contents'}->[0]->{'type'})
+          and $element->{'contents'}->[0]->{'type'} eq 'line_arg') {
+        $data_cmdname = 'item_LINE';
+      } else {
+        $data_cmdname = $cmdname;
+      }
+
+      $result .= '@'.$cmdname;
+
+      if (exists($element->{'info'})
+          and exists($element->{'info'}->{'spaces_after_cmd_before_arg'})) {
+          $result
+           .= $element->{'info'}->{'spaces_after_cmd_before_arg'}->{'text'};
+      }
+
+      my $spc_before_arg = '';
+      if (exists($element->{'info'})
+          and exists($element->{'info'}->{'spaces_before_argument'})) {
+        $spc_before_arg
+          = $element->{'info'}->{'spaces_before_argument'}->{'text'};
+      }
+
+      if (exists($nobrace_commands{$data_cmdname})) {
+        # the spaces following a command are put in a text element in the
+        # tree, not associated to the command element.
+        # item, tab and headitem are nobrace commands with contents
+        return $result if (!exists($element->{'contents'}));
+      } elsif (exists($element->{'contents'})
+          and (exists($element->{'contents'}->[0]->{'type'})
+               and $element->{'contents'}->[0]->{'type'} eq 'arguments_line')) {
+        # root commands and block commands that are not def commands
+        $result .= $spc_before_arg;
+        $result .= _convert_args($element->{'contents'}->[0]);
+      } elsif (exists($brace_commands{$cmdname})
+               or (exists($element->{'type'})
+                   and ($element->{'type'} eq 'definfoenclose_command'
+                        or $element->{'type'} eq 'macro_call'
+                        or $element->{'type'} eq 'rmacro_call'))) {
+        # contents may not be set for a command without braces.  In that
+        # case it is better if the command is considered as a command without
+        # argument.
+        return $result if (!exists($element->{'contents'}));
+        my $braces = 1;
+        $braces = 0 if ($element->{'contents'}->[0]->{'type'} eq 'following_arg');
+        $result .= '{' if ($braces);
+        if ($cmdname eq 'verb') {
+          $result .= $element->{'info'}->{'delimiter'};
+        }
+        $result .= $spc_before_arg;
+        $result .= _convert_args($element);
+        if ($cmdname eq 'verb') {
+          $result .= $element->{'info'}->{'delimiter'};
+        }
+        $result .= '}' if ($braces);
+        return $result;
+      } elsif (exists($line_commands{$data_cmdname})
+               or (exists($element->{'type'})
+                   and ($element->{'type'} eq 'index_entry_command'
+                        or $element->{'type'} eq 'macro_call_line'
+                        or $element->{'type'} eq 'rmacro_call_line'))) {
+        # line commands that are not root commands
+        $result .= $spc_before_arg;
+        $result .= _convert_args($element);
+        return $result;
+      } elsif (exists($def_commands{$data_cmdname})
+               or (exists($element->{'type'})
+                   and ($element->{'type'} eq 'linemacro_call'))) {
+        # @def* commands (that are also block commands)
+        $result .= $spc_before_arg;
+      } else {
+        warn "BUG: Unknown command type to convert to texinfo: $cmdname\n";
+      }
+    } else {
+      if (exists($element->{'type'})
+          and $element->{'type'} eq 'bracketed_arg') {
+        $result .= '{';
+      }
+      if (exists($element->{'info'})
+          and exists($element->{'info'}->{'spaces_before_argument'})) {
+        $result .= $element->{'info'}->{'spaces_before_argument'}->{'text'};
+      }
+    }
+
+    if (exists($element->{'contents'})) {
+      foreach my $child (@{$element->{'contents'}}) {
+        $result .= convert_to_texinfoNonXS($child);
+      }
+    }
+
+    if (exists($element->{'info'})
+        and exists($element->{'info'}->{'spaces_after_argument'})) {
+      $result .= $element->{'info'}->{'spaces_after_argument'}->{'text'};
+    }
+    if (exists($element->{'info'})
+        and exists($element->{'info'}->{'comment_at_end'})) {
+      $result .= convert_to_texinfoNonXS($element->{'info'}->{'comment_at_end'})
+    }
+    $result .= '}' if (exists($element->{'type'})
+                       and $element->{'type'} eq 'bracketed_arg');
   }
   return $result;
 }
@@ -338,7 +381,7 @@ Converts the Texinfo tree I<$tree> to Texinfo code.
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 COPYRIGHT AND LICENSE
 

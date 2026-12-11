@@ -4,7 +4,7 @@
 #
 # chm.pm: convert to chm intermediate formats hhp, hhc, hhk and html files
 #
-#    Copyright 2004, 2006, 2009, 2011-2024 Free Software Foundation, Inc.
+#    Copyright 2004, 2006, 2009, 2011-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -17,7 +17,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Originally written by Patrice Dumas.
 #
@@ -219,8 +219,9 @@ sub chm_init($)
     = $self->encoded_output_file_name($hhk_file_path_name);
   my ($hhk_fh, $hhk_error_message)
      = Texinfo::Convert::Utils::output_files_open_out(
-                      $self->output_files_information(), $self,
-                      $encoded_hhk_file_path_name);
+                      $self->output_files_information(),
+                      $encoded_hhk_file_path_name, undef,
+                      $self->get_conf('OUTPUT_ENCODING_NAME'));
   if (!defined($hhk_fh)) {
     $self->converter_document_error(
          sprintf(__("chm.pm: could not open %s for writing: %s\n"),
@@ -258,9 +259,15 @@ sub chm_init($)
         my $main_entry_element = $index_entry_ref->{'entry_element'};
         my $entry_index_name = $index_entry_ref->{'index_name'};
         # do not register index entries that do not point to the document
-        next if ($main_entry_element->{'extra'}
-                 and ($main_entry_element->{'extra'}->{'seeentry'}
-                      or $main_entry_element->{'extra'}->{'seealso'}));
+        my $seeentry
+         = Texinfo::Common::index_entry_referred_entry($main_entry_element,
+                                                       'seeentry');
+        next if ($seeentry);
+        my $seealso
+         = Texinfo::Common::index_entry_referred_entry($main_entry_element,
+                                                       'seealso');
+        next if ($seealso);
+
         my $origin_href = $self->command_href($main_entry_element, '');
         my $entry_content_element
               = Texinfo::Common::index_content_element($main_entry_element);
@@ -301,8 +308,9 @@ sub chm_init($)
     = $self->encoded_output_file_name($hhc_file_path_name);
   my ($hhc_fh, $hhc_error_message)
        = Texinfo::Convert::Utils::output_files_open_out(
-                      $self->output_files_information(), $self,
-                      $encoded_hhc_file_path_name);
+                      $self->output_files_information(),
+                      $encoded_hhc_file_path_name, undef,
+                      $self->get_conf('OUTPUT_ENCODING_NAME'));
   if (!defined($hhc_fh)) {
     $self->converter_document_error(
          sprintf(__("chm.pm: could not open %s for writing: %s\n"),
@@ -323,19 +331,20 @@ sub chm_init($)
   }
   print $hhc_fh "</OBJECT>\n";
 
-  if ($sections_list) {
-    my $section_root = $sections_list->[0]
-                                         ->{'extra'}->{'sectioning_root'};
-    my $upper_level = $section_root->{'extra'}->{'section_childs'}->[0]
-                                               ->{'extra'}->{'section_level'};
-    foreach my $top_section (@{$section_root->{'extra'}->{'section_childs'}}) {
+  if ($sections_list and scalar(@$sections_list) > 0) {
+    my $sectioning_root = $document->sectioning_root();
+    my $upper_level = $sectioning_root->{'section_children'}->[0]
+                                  {'element'}->{'extra'}->{'section_level'};
+    foreach my $top_relations (@{$sectioning_root->{'section_children'}}) {
+      my $top_section = $top_relations->{'element'};
       $upper_level = $top_section->{'extra'}->{'section_level'}
-      if ($top_section->{'extra'}->{'section_level'} < $upper_level);
+        if ($top_section->{'extra'}->{'section_level'} < $upper_level);
     }
     $upper_level = 1 if ($upper_level <= 0);
     my $root_level = $upper_level - 1;
     my $level = $root_level;
-    foreach my $section (@{$sections_list}) {
+    foreach my $section_relations (@{$sections_list}) {
+      my $section = $section_relations->{'element'};
       next if ($section->{'cmdname'} eq 'part');
       my $section_level = $section->{'extra'}->{'section_level'};
       $section_level = 1 if ($section_level == 0);
@@ -350,13 +359,14 @@ sub chm_init($)
           $level--;
         }
       }
-      my $text = _chm_convert_tree_to_text($self, $section->{'args'}->[0]);
+      my $line_arg = $section->{'contents'}->[0]->{'contents'}->[0];
+      my $text = _chm_convert_tree_to_text($self, $line_arg);
       # should not be needed as end of lines are not converted, end of line
       # can be added with invalid nestings.
       chomp($text);
-      $text
-        = Texinfo::Convert::Utils::add_heading_number($self,$section, $text,
-                                         $self->get_conf('NUMBER_SECTIONS'));
+      $text = Texinfo::Convert::Utils::add_heading_number($section,
+                           $text, $self->get_conf('NUMBER_SECTIONS'),
+                           $self->{'current_lang_translations'});
       # the empty string as second argument makes sure that the
       # source file is different from the target file.
       my $origin_href = $self->command_href($section, '');
@@ -383,8 +393,9 @@ sub chm_init($)
     = $self->encoded_output_file_name($hhp_file_path_name);
   my ($hhp_fh, $hhp_error_message)
        = Texinfo::Convert::Utils::output_files_open_out(
-                      $self->output_files_information(), $self,
-                      $encoded_hhp_file_path_name);
+                      $self->output_files_information(),
+                      $encoded_hhp_file_path_name, undef,
+                      $self->get_conf('OUTPUT_ENCODING_NAME'));
   if (!defined($hhp_fh)) {
     $self->converter_document_error(
            $self, sprintf(__("chm.pm: could not open %s for writing: %s\n"),
@@ -393,11 +404,15 @@ sub chm_init($)
   }
   print STDERR "# chm: writing HTML Help project in $hhp_file_path_name...\n"
      if ($verbose);
-  my $language = $chm_languages{'en'};
+  my $language = '';
   my $documentlanguage = $self->get_conf('documentlanguage');
-  $documentlanguage =~ s/_.*//;
-  if (exists ($chm_languages{$documentlanguage})) {
-    $language = $chm_languages{$documentlanguage};
+  if (defined($documentlanguage)) {
+    $documentlanguage =~ s/_.*//;
+    if (exists ($chm_languages{$documentlanguage})) {
+      $language = $chm_languages{$documentlanguage};
+    }
+  } else {
+    $language = $chm_languages{Texinfo::Common::DEFAULT_STRINGS_LANG};
   }
   my $title = _chm_convert_tree_to_text($self, $self->get_info('title_tree'));
   my $top_file = '';

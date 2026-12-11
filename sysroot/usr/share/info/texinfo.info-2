@@ -1,11 +1,11 @@
-This is texinfo.info, produced by texi2any version 7.2 from
+This is texinfo.info, produced by texi2any version 7.3 from
 texinfo.texi.
 
-This manual is for GNU Texinfo (version 7.2, 20 December 2024), a
+This manual is for GNU Texinfo (version 7.3, 1 March 2026), a
 documentation system that can produce both online information and a
 printed manual from a single source using semantic markup.
 
-   Copyright © 1988-2024 Free Software Foundation, Inc.
+   Copyright © 1988-2026 Free Software Foundation, Inc.
 
      Permission is granted to copy, distribute and/or modify this
      document under the terms of the GNU Free Documentation License,
@@ -19,12 +19,146 @@ START-INFO-DIR-ENTRY
 * install-info: (texinfo)Invoking install-info. Update info/dir entries.
 * texi2any: (texinfo)Invoking texi2any.         Translate Texinfo source.
 * makeinfo: (texinfo)Invoking texi2any.         Translate Texinfo source.
-* pod2texi: (pod2texi)Invoking pod2texi.        Translate Perl Pod to Texinfo.
+* pod2texi: (texinfo)Invoking pod2texi.         Translate Perl Pod to Texinfo.
 * texi2dvi: (texinfo)Format with texi2dvi.      Print Texinfo documents.
 * texi2pdf: (texinfo)PDF Output.                PDF output for Texinfo.
 * pdftexi2dvi: (texinfo)PDF Output.             PDF output for Texinfo.
 * texindex: (texinfo)Format with tex/texindex.  Sort Texinfo index files.
 END-INFO-DIR-ENTRY
+
+
+File: texinfo.info,  Node: Insertions,  Next: Inserting Math,  Prev: Indices,  Up: Top
+
+11 Special Insertions
+*********************
+
+Texinfo provides several commands for inserting characters that have
+special meaning in Texinfo, such as braces, and for other graphic
+elements that do not correspond to simple characters you can type.
+
+* Menu:
+
+* Special Characters::         Inserting @ {} , \ # &
+* Inserting Quote Characters:: Inserting left and right quotes, in code.
+* Inserting Space::            Inserting the right amount of whitespace.
+* Inserting Accents::          Inserting accents and special characters.
+* Inserting Quotation Marks::  Inserting quotation marks.
+* Inserting Subscripts and Superscripts::  Inserting sub/superscripts.
+* Glyphs for Text::            Inserting dots, bullets, currencies, etc.
+* Glyphs for Programming::     Indicating results of evaluation, expansion of
+                               macros, errors, etc.
+* Inserting Unicode::          Inserting a Unicode character by code point.
+
+
+File: texinfo.info,  Node: Special Characters,  Next: Inserting Quote Characters,  Up: Insertions
+
+11.1 Special Characters: Inserting @ {} , \ # &
+===============================================
+
+‘@’ and curly braces are the basic special characters in Texinfo.  To
+insert these characters so they appear in text, you must put an ‘@’ in
+front of these characters to prevent Texinfo from misinterpreting them.
+Alphabetic commands are also provided.
+
+   The other characters (comma, backslash, hash, ampersand) are special
+only in restricted contexts, as explained in the respective sections.
+
+* Menu:
+
+* Inserting an Atsign::        ‘@@’, ‘@atchar{}’.
+* Inserting Braces::           ‘@{ @}’, ‘@l rbracechar{}’.
+* Inserting a Comma::          , and ‘@comma{}’.
+* Inserting a Backslash::      \ and ‘@backslashchar{}’.
+* Inserting a Hashsign::       # and ‘@hashchar{}’.
+* Inserting an Ampersand::     & and ‘@ampchar{}’.
+
+
+File: texinfo.info,  Node: Inserting an Atsign,  Next: Inserting Braces,  Up: Special Characters
+
+11.1.1 Inserting '@' with ‘@@’ and ‘@atchar{}’
+----------------------------------------------
+
+‘@@’ produces a single ‘@’ character in the output.  Do not put braces
+after an ‘@@’ command.
+
+   ‘@atchar{}’ also produces a single ‘@’ character in the output.  It
+does need following braces, as usual for alphabetic commands.  In inline
+conditionals (*note Inline Conditionals::), it can be necessary to avoid
+using the literal ‘@’ character in the source (and may be clearer in
+other contexts).
+
+
+File: texinfo.info,  Node: Inserting Braces,  Next: Inserting a Comma,  Prev: Inserting an Atsign,  Up: Special Characters
+
+11.1.2 Inserting '{ '}' with ‘@{ @}’ and ‘@l rbracechar{}’
+----------------------------------------------------------
+
+‘@{’ produces a single ‘{’ in the output, and ‘@}’ produces a single
+‘}’.  Do not put braces after either an ‘@{’ or an ‘@}’ command.
+
+   ‘@lbracechar{}’ and ‘@rbracechar{}’ also produce single ‘{’ and ‘}’
+characters in the output.  They do need following braces, as usual for
+alphabetic commands.  In inline conditionals (*note Inline
+Conditionals::), it can be necessary to avoid using literal brace
+characters in the source (and may be clearer in other contexts).
+
+
+File: texinfo.info,  Node: Inserting a Comma,  Next: Inserting a Backslash,  Prev: Inserting Braces,  Up: Special Characters
+
+11.1.3 Inserting ',' with ‘@comma{}’
+------------------------------------
+
+Ordinarily, a comma ',' is a normal character that can be simply typed
+in your input where you need it.
+
+   However, Texinfo uses the comma as a special character only in one
+context: to separate arguments to those Texinfo commands, such as
+‘@node’ (*note Node Line Requirements::), ‘@acronym’ (*note @acronym::)
+and ‘@xref’ (*note Cross References::), as well as user-defined macros
+(*note Defining Macros::), which take more than one argument.
+
+   Since a comma character would confuse Texinfo's parsing for these
+commands, you must use the command ‘@comma{}’ instead if you want to
+pass an actual comma.  Here are some examples:
+
+     @acronym{ABC, A Bizarre @comma{}}
+     @xref{Comma,, The @comma{} symbol}
+     @mymac{One argument@comma{} containing a comma}
+
+   Although ‘@comma{}’ can be used nearly anywhere, there is no need for
+it anywhere except in this unusual case.
+
+   (Incidentally, the name ‘@comma’ lacks the ‘char’ suffix used in its
+companion commands only for historical reasons.  It didn't seem
+important enough to define a synonym.)
+
+
+File: texinfo.info,  Node: Inserting a Backslash,  Next: Inserting a Hashsign,  Prev: Inserting a Comma,  Up: Special Characters
+
+11.1.4 Inserting '\' with ‘@backslashchar{}’
+--------------------------------------------
+
+Ordinarily, a backslash '\' is a normal character in Texinfo that can be
+simply typed in your input where you need it.  The result is to typeset
+the backslash from the typewriter font.
+
+   However, Texinfo uses the backslash as a special character in one
+restricted context: to delimit formal arguments in the bodies of
+user-defined macros (*note Defining Macros::).
+
+   Due to the vagaries of macro argument parsing, it is more reliable to
+pass an alphabetic command that produces a backslash instead of using a
+literal \.  Hence ‘@backslashchar{}’.  Here is an example macro call:
+
+     @mymac{One argument@backslashchar{} with a backslash}
+
+   Texinfo documents may also use \ as a command character inside
+‘@math’ (*note Inserting Math::).  In this case, ‘@\’ or ‘\backslash’
+produce a "math" backslash (from the math symbol font), while
+‘@backslashchar{}’ produces a typewriter backslash as usual.
+
+   Although ‘@backslashchar{}’ can be used nearly anywhere, there is no
+need for it except in these unusual cases.
 
 
 File: texinfo.info,  Node: Inserting a Hashsign,  Next: Inserting an Ampersand,  Prev: Inserting a Backslash,  Up: Special Characters
@@ -69,7 +203,7 @@ typeset the ampersand character.
    However, the ampersand character is treated specially in just one
 restricted context.  In the argument to a definition command (*note
 Definition Commands::), an ampersand followed by a series of letters may
-be typeset specially when processing with TeX (1) (*note Def Cmd
+be typeset specially when processing with TeX(1) (*note Def Cmd
 Conventions::).  For example:
 
      @defun foo integer1 &optional integer2 &rest integers
@@ -488,7 +622,7 @@ case the following aliases would be convenient:
      @alias rgqq = quotedblleft
 
 
-File: texinfo.info,  Node: Inserting Subscripts and Superscripts,  Next: Inserting Math,  Prev: Inserting Quotation Marks,  Up: Insertions
+File: texinfo.info,  Node: Inserting Subscripts and Superscripts,  Next: Glyphs for Text,  Prev: Inserting Quotation Marks,  Up: Insertions
 
 11.6 ‘@sub’ and ‘@sup’: Inserting Subscripts and Superscripts
 =============================================================
@@ -514,10 +648,488 @@ given consecutively.
 better to use TeX's ‘_’ and ‘^’ characters.  See the next section.
 
 
-File: texinfo.info,  Node: Inserting Math,  Next: Glyphs for Text,  Prev: Inserting Subscripts and Superscripts,  Up: Insertions
+File: texinfo.info,  Node: Glyphs for Text,  Next: Glyphs for Programming,  Prev: Inserting Subscripts and Superscripts,  Up: Insertions
 
-11.7 ‘@math’ and ‘@displaymath’: Formatting Mathematics
-=======================================================
+11.7 Glyphs for Text
+====================
+
+Texinfo has support for a few additional glyphs that are commonly used
+in printed text but not available in ASCII.  Of course, there are many
+thousands more.  It is possible to use Unicode characters as-is as far
+as ‘texi2any’ is concerned, but TeX is not so lucky.
+
+* Menu:
+
+* @TeX @LaTeX::                The TeX logos.
+* @copyright::                 The copyright symbol (c in a circle).
+* @registeredsymbol::          The registered symbol (R in a circle).
+* @dots::                      How to insert ellipses: ... and ...
+* @bullet::                    How to insert a bullet: •
+* @euro::                      How to insert the euro currency symbol.
+* @pounds::                    How to insert the pounds currency symbol.
+* @textdegree::                How to insert the degrees symbol.
+* @minus::                     How to insert a minus sign.
+* @geq @leq::                  How to insert greater/less-than-or-equal signs.
+
+
+File: texinfo.info,  Node: @TeX @LaTeX,  Next: @copyright,  Up: Glyphs for Text
+
+11.7.1 ‘@TeX’{} (TeX) and ‘@LaTeX’{} (LaTeX)
+--------------------------------------------
+
+Use the ‘@TeX{}’ command to generate 'TeX'.  In a printed manual, this
+is a special logo that is different from three ordinary letters.  In
+other output formats, it just looks like ‘TeX’.
+
+   Similarly, use the ‘@LaTeX{}’ command to generate 'LaTeX', which is
+even more special in printed manuals (and different from the incorrect
+‘La@TeX{}’.  In other output formats, the result is just ‘LaTeX’.
+
+   The spelling of these commands is unusual for Texinfo, in that they
+use both uppercase and lowercase letters.
+
+
+File: texinfo.info,  Node: @copyright,  Next: @registeredsymbol,  Prev: @TeX @LaTeX,  Up: Glyphs for Text
+
+11.7.2 ‘@copyright{}’ (©)
+-------------------------
+
+Use the ‘@copyright{}’ command to generate the copyright symbol, '©'.
+Where possible, this is a ‘c’ inside a circle; otherwise this is ‘(C)’.
+
+   Legally, it's not necessary to use the copyright symbol; the English
+word 'Copyright' suffices, according to international treaty.
+
+
+File: texinfo.info,  Node: @registeredsymbol,  Next: @dots,  Prev: @copyright,  Up: Glyphs for Text
+
+11.7.3 ‘@registeredsymbol{}’ (®)
+--------------------------------
+
+Use the ‘@registeredsymbol{}’ command to generate the registered symbol,
+'®'.  Where possible, this is an ‘R’ inside a circle; otherwise this is
+‘(R)’.
+
+
+File: texinfo.info,  Node: @dots,  Next: @bullet,  Prev: @registeredsymbol,  Up: Glyphs for Text
+
+11.7.4 ‘@dots’ (...) and ‘@enddots’ (...)
+-----------------------------------------
+
+An “ellipsis” (a sequence of dots) would be spaced wrong when typeset as
+a string of periods, so a special command is used in Texinfo: use the
+‘@dots{}’ command to generate a normal ellipsis, which is three dots in
+a row, appropriately spaced ... like so.  To emphasize: do not simply
+write three periods in the input file; that could work in some output
+formats, but would produce the wrong amount of space between the periods
+in printed manuals.
+
+   The ‘@enddots{}’ command generates an end-of-sentence ellipsis, which
+also has three dots, but with different spacing afterwards, ...  Look
+closely to see the difference.
+
+   Here is an ellipsis: ... Here are three periods in a row: ...
+
+   In printed (and usually HTML) output, the three periods in a row are
+much closer together than the dots in the ellipsis.
+
+
+File: texinfo.info,  Node: @bullet,  Next: @euro,  Prev: @dots,  Up: Glyphs for Text
+
+11.7.5 ‘@bullet’ (•)
+--------------------
+
+Use the ‘@bullet{}’ command to generate a large round dot, or the
+closest possible thing to one.  An asterisk can also be used.  Here is a
+bullet: •
+
+
+File: texinfo.info,  Node: @euro,  Next: @pounds,  Prev: @bullet,  Up: Glyphs for Text
+
+11.7.6 ‘@euro’ (€): Euro Currency Symbol
+----------------------------------------
+
+Use the ‘@euro{}’ command to generate '€'.  Where possible, this is the
+symbol for the Euro currency.  Otherwise, the word ‘Euro’ is used.
+
+   The Euro symbol does not exist in the standard TeX fonts (which were
+designed before the Euro was legislated into existence).  Therefore, TeX
+uses an additional font, named ‘feymr10’ (along with other variables).
+It is freely available, of course; you can download it from
+<http://ctan.org/pkg/eurosym>, among other places.  The distribution
+includes installation instructions.
+
+
+File: texinfo.info,  Node: @pounds,  Next: @textdegree,  Prev: @euro,  Up: Glyphs for Text
+
+11.7.7 ‘@pounds’ (£): Pounds Sterling
+-------------------------------------
+
+Use the ‘@pounds{}’ command to generate '£'.  Where possible, this is
+the symbol for the pounds sterling British currency.
+
+
+File: texinfo.info,  Node: @textdegree,  Next: @minus,  Prev: @pounds,  Up: Glyphs for Text
+
+11.7.8 ‘@textdegree’ (°): Degrees Symbol
+----------------------------------------
+
+Use the ‘@textdegree{}’ command to generate '°'.  Where possible, this
+is the normal symbol for degrees.
+
+
+File: texinfo.info,  Node: @minus,  Next: @geq @leq,  Prev: @textdegree,  Up: Glyphs for Text
+
+11.7.9 ‘@minus’ (−): Inserting a Minus Sign
+-------------------------------------------
+
+Use the ‘@minus{}’ command to generate a minus sign.  Where the
+character encoding and font used in the output allow it, the symbol is
+the customary length for a minus sign--a little longer than a hyphen,
+shorter than an em-dash:
+
+     ‘−’ is a minus sign generated with ‘@minus{}’,
+
+     '-' is a hyphen generated with the character ‘-’,
+
+     '--' is an em-dash for text.
+
+   If you actually want to typeset some math that does a subtraction, it
+is better to use ‘@math’, as in ‘@math{a-b}’ (*note Inserting Math::).
+
+
+File: texinfo.info,  Node: @geq @leq,  Prev: @minus,  Up: Glyphs for Text
+
+11.7.10 ‘@geq’ (≥) and ‘@leq’ (≤): Inserting Relations
+------------------------------------------------------
+
+Use the ‘@geq{}’ and ‘@leq{}’ commands to generate greater-than-or-equal
+and less-than-equal-signs, '≥' and '≤'.  When those symbols are not
+available, the ASCII sequences ‘>=’ and ‘<=’ are output.
+
+
+File: texinfo.info,  Node: Glyphs for Programming,  Next: Inserting Unicode,  Prev: Glyphs for Text,  Up: Insertions
+
+11.8 Glyphs for Programming
+===========================
+
+In Texinfo, code is often illustrated in examples that are delimited by
+‘@example’ and ‘@end example’.  In such examples, you can indicate the
+results of evaluation or an expansion using ‘⇒’ or ‘↦’.  Likewise, there
+are commands to insert glyphs to indicate printed output, error
+messages, equivalence of expressions, the location of point in an
+editor, and GUI operation sequences.
+
+   The glyph-insertion commands do not need to be used within an
+example, but most often they are.  All glyph-insertion commands are
+followed by empty braces.
+
+* Menu:
+
+* Glyphs Summary::             List of the glyph commands.
+* @result::                    How to show the result of expression.
+* @expansion::                 How to indicate an expansion.
+* @print::                     How to indicate generated output.
+* @error::                     How to indicate an error message.
+* @equiv::                     How to indicate equivalence.
+* @point::                     How to indicate the location of point.
+* Click Sequences::            Inserting GUI usage sequences.
+
+
+File: texinfo.info,  Node: Glyphs Summary,  Next: @result,  Up: Glyphs for Programming
+
+11.8.1 Glyphs Summary
+---------------------
+
+Here is a summary of the glyph commands:
+
+⇒
+     ‘@result{}’ indicates the result of an expression.
+
+↦
+     ‘@expansion{}’ indicates the results of a macro expansion.
+
+⊣
+     ‘@print{}’ indicates printed output.
+
+error→
+     ‘@error{}’ indicates the following text is an error message.
+
+≡
+     ‘@equiv{}’ indicates the exact equivalence of two forms.
+
+⋆
+     ‘@point{}’ shows the location of point.
+
+A → B
+     ‘@clicksequence{A @click{} B}’ indicates a GUI operation sequence:
+     first A, then clicking B, or choosing B from a menu, or otherwise
+     selecting it.
+
+
+File: texinfo.info,  Node: @result,  Next: @expansion,  Prev: Glyphs Summary,  Up: Glyphs for Programming
+
+11.8.2 ‘@result{}’ (⇒): Result of an Expression
+-----------------------------------------------
+
+Use the ‘@result{}’ command to indicate the result of evaluating an
+expression.
+
+   The ‘@result{}’ command is displayed as ‘⇒’, either a double stemmed
+arrow or (when that is not available) the ASCII sequence ‘=>’.
+
+   Thus, the following,
+
+     (cdr '(1 2 3))
+         ⇒ (2 3)
+
+may be read as "‘(cdr '(1 2 3))’ evaluates to ‘(2 3)’".
+
+
+File: texinfo.info,  Node: @expansion,  Next: @print,  Prev: @result,  Up: Glyphs for Programming
+
+11.8.3 ‘@expansion{}’ (↦): Indicating an Expansion
+--------------------------------------------------
+
+When an expression is a macro call, it expands into a new expression.
+You can indicate the result of the expansion with the ‘@expansion{}’
+command.
+
+   The ‘@expansion{}’ command is displayed as ‘↦’, either a long arrow
+with a flat base or (when that is not available) the ASCII sequence
+‘==>’.
+
+   For example, the following
+
+     @example lisp
+     (third '(a b c))
+         @expansion{} (car (cdr (cdr '(a b c))))
+         @result{} c
+     @end example
+
+produces
+
+     (third '(a b c))
+         ↦ (car (cdr (cdr '(a b c))))
+         ⇒ c
+
+which may be read as:
+
+     ‘(third '(a b c))’ expands to ‘(car (cdr (cdr '(a b c))))’; the
+     result of evaluating the expression is ‘c’.
+
+Often, as in this case, an example looks better if the ‘@expansion{}’
+and ‘@result{}’ commands are indented.
+
+
+File: texinfo.info,  Node: @print,  Next: @error,  Prev: @expansion,  Up: Glyphs for Programming
+
+11.8.4 ‘@print{}’ (⊣): Indicating Generated Output
+--------------------------------------------------
+
+Sometimes an expression will generate output during its execution.  You
+can indicate such displayed output with the ‘@print{}’ command.
+
+   The ‘@print{}’ command is displayed as ‘⊣’, either a horizontal dash
+butting against a vertical bar or (when that is not available) the ASCII
+sequence ‘-|’.
+
+   In the following example, the printed text is indicated with ‘⊣’, and
+the value of the expression follows on the last line.
+
+     (progn (print 'foo) (print 'bar))
+         ⊣ foo
+         ⊣ bar
+         ⇒ bar
+
+In a Texinfo source file, this example is written as follows:
+
+     @example lisp
+     (progn (print 'foo) (print 'bar))
+         @print{} foo
+         @print{} bar
+         @result{} bar
+     @end example
+
+
+File: texinfo.info,  Node: @error,  Next: @equiv,  Prev: @print,  Up: Glyphs for Programming
+
+11.8.5 ‘@error{}’ (error→): Indicating an Error Message
+-------------------------------------------------------
+
+A piece of code may cause an error when you evaluate it.  You can
+designate the error message with the ‘@error{}’ command.
+
+   The ‘@error{}’ command is displayed as ‘error→’, either the word
+'error' in a box in the printed output, the word error followed by an
+arrow in other formats or (when no arrow is available) ‘error-->’.
+
+   Thus,
+
+     @example lisp
+     (+ 23 'x)
+     @error{} Wrong type argument: integer-or-marker-p, x
+     @end example
+
+produces
+
+     (+ 23 'x)
+     error→ Wrong type argument: integer-or-marker-p, x
+
+This indicates that the following error message is printed when you
+evaluate the expression:
+
+     Wrong type argument: integer-or-marker-p, x
+
+   The word ‘error→’ itself is not part of the error message.
+
+
+File: texinfo.info,  Node: @equiv,  Next: @point,  Prev: @error,  Up: Glyphs for Programming
+
+11.8.6 ‘@equiv{}’ (≡): Indicating Equivalence
+---------------------------------------------
+
+Sometimes two expressions produce identical results.  You can indicate
+the exact equivalence of two forms with the ‘@equiv{}’ command.  The
+‘@equiv{}’ command is displayed as ‘≡’, either a standard mathematical
+equivalence sign (three parallel horizontal lines) or (when that is not
+available) as the ASCII sequence ‘==’.
+
+   Thus,
+
+     @example lisp
+     (make-sparse-keymap) @equiv{} (list 'keymap)
+     @end example
+
+produces
+
+     (make-sparse-keymap) ≡ (list 'keymap)
+
+This indicates that evaluating ‘(make-sparse-keymap)’ produces identical
+results to evaluating ‘(list 'keymap)’.
+
+
+File: texinfo.info,  Node: @point,  Next: Click Sequences,  Prev: @equiv,  Up: Glyphs for Programming
+
+11.8.7 ‘@point{}’ (⋆): Indicating Point in a Buffer
+---------------------------------------------------
+
+Sometimes you need to show an example of text in an Emacs buffer.  In
+such examples, the convention is to include the entire contents of the
+buffer in question between two lines of dashes containing the buffer
+name.
+
+   You can use the ‘@point{}’ command to show the location of point in
+the text in the buffer.  (The symbol for point, of course, is not part
+of the text in the buffer; it indicates the place _between_ two
+characters where point is located.)
+
+   The ‘@point{}’ command is displayed as ‘⋆’, either a pointed star or
+(when that is not available) the ASCII sequence ‘-!-’.
+
+   The following example shows the contents of buffer ‘foo’ before and
+after evaluating a Lisp command to insert the word ‘changed’.
+
+     ---------- Buffer: foo ----------
+     This is the ⋆contents of foo.
+     ---------- Buffer: foo ----------
+
+     (insert "changed ")
+         ⇒ nil
+     ---------- Buffer: foo ----------
+     This is the changed ⋆contents of foo.
+     ---------- Buffer: foo ----------
+
+   In a Texinfo source file, the example is written like this:
+
+     @example
+     ---------- Buffer: foo ----------
+     This is the @point{}contents of foo.
+     ---------- Buffer: foo ----------
+
+     (insert "changed ")
+         @result{} nil
+     ---------- Buffer: foo ----------
+     This is the changed @point{}contents of foo.
+     ---------- Buffer: foo ----------
+     @end example
+
+
+File: texinfo.info,  Node: Click Sequences,  Prev: @point,  Up: Glyphs for Programming
+
+11.8.8 Click Sequences
+----------------------
+
+When documenting graphical interfaces, it is necessary to describe
+sequences such as 'Click on ‘File’, then choose ‘Open’, then ...'.
+Texinfo offers commands ‘@clicksequence’ and ‘click’ to represent this,
+typically used like this:
+
+     ... @clicksequence{File @click{} Open} ...
+
+which produces:
+
+     ... File → Open ...
+
+   The ‘@click’ command produces a right arrow; this glyph is also
+available independently via the command ‘@arrow{}’.
+
+   The ‘@clickstyle’ command that could be used to change the glyph
+produced by ‘@click’ is deprecated, you should not use it anymore.  You
+can use ‘@alias’ (*note @alias::) instead to change the glyph produced
+by ‘@click’.
+
+   You can replace:
+     @clickstyle @result
+   by
+     @alias click=result
+
+   The ‘@clickstyle’ command will be removed in a future release.
+
+
+File: texinfo.info,  Node: Inserting Unicode,  Prev: Glyphs for Programming,  Up: Insertions
+
+11.9 Inserting Unicode: ‘@U’
+============================
+
+The command ‘@U{HEX}’ inserts a representation of the Unicode character
+U+HEX.  For example, ‘@U{0132}’ inserts the Dutch 'IJ' ligature ('Ĳ').
+
+   The HEX value should be at least four hex digits; leading zeros are
+_not_ added.  In general, HEX must specify a valid normal Unicode
+character; e.g., U+10FFFF (the very last code point) is invalid by
+definition, and thus cannot be inserted this way.
+
+   ‘@U’ is useful for inserting occasional glyphs for which Texinfo has
+no dedicated command, while allowing the Texinfo source to remain purely
+7-bit ASCII for maximum portability.
+
+   This command has many limitations--the same limitations as inserting
+Unicode characters in UTF-8 or another binary form.  First and most
+importantly, TeX knows nothing about most of Unicode.  Supporting
+specific additional glyphs upon request is possible, but it's not viable
+for ‘texinfo.tex’ to support whole additional scripts (Japanese, Urdu,
+...).  The ‘@U’ command does nothing to change this.  If the specified
+character is not supported in TeX, an error is given.  LaTeX output has
+more possibilities regarding UTF-8, but could require extra code to load
+fonts and declare how UTF-8 characters are output.  (*Note
+@documentencoding::.)
+
+   In HTML and DocBook, the output from ‘@U’ is always an entity
+reference of the form ‘&#xHEX;’, as in ‘&#x0132;’ for the example above.
+This should work even when an HTML document uses some other encoding
+(say, Latin 1) and the given character is not supported in that
+encoding.
+
+   In Info and plain text, if the output encoding is not UTF-8, the
+output is the ASCII sequence ‘U+HEX’, as in the six ASCII characters
+‘U+0132’ for the example above.
+
+
+File: texinfo.info,  Node: Inserting Math,  Next: Breaks,  Prev: Insertions,  Up: Top
+
+12 Formatting Mathematics
+*************************
 
 You can write a mathematical expression, equation or formula using the
 ‘@math’ command.  Write the TeX math notation between braces, like this:
@@ -526,8 +1138,11 @@ You can write a mathematical expression, equation or formula using the
 
    ‘@math’ is formatted inline when used inside a paragraph, like
 \partial_\alpha \partial^\alpha A^\beta = \mu_0 J^\beta in this example.
-The ‘@math’ command has no special effect on the Info output, merely
-outputting the contents verbatim.
+
+   By default, the ‘@math’ command has no special effect on the Info
+output, merely outputting the contents verbatim.  You can use the
+experimental ‘INFO_MATH_IMAGES’ variable to produce images; see *note
+Info and Plaintext Customization Variables::.
 
    For printed output, ‘@math’ switches into TeX "math mode".  In that
 context, ‘\’ must be used instead of ‘@’ for plain TeX math control
@@ -580,488 +1195,9 @@ occurrence that you want to do this (but only when processing with TeX,
 not when outputting LaTeX nor with any of the ‘HTML_MATH’ options).
 
 
-File: texinfo.info,  Node: Glyphs for Text,  Next: Glyphs for Programming,  Prev: Inserting Math,  Up: Insertions
+File: texinfo.info,  Node: Breaks,  Next: Definition Commands,  Prev: Inserting Math,  Up: Top
 
-11.8 Glyphs for Text
-====================
-
-Texinfo has support for a few additional glyphs that are commonly used
-in printed text but not available in ASCII.  Of course, there are many
-thousands more.  It is possible to use Unicode characters as-is as far
-as ‘texi2any’ is concerned, but TeX is not so lucky.
-
-* Menu:
-
-* @TeX @LaTeX::                The TeX logos.
-* @copyright::                 The copyright symbol (c in a circle).
-* @registeredsymbol::          The registered symbol (R in a circle).
-* @dots::                      How to insert ellipses: ... and ...
-* @bullet::                    How to insert a bullet: •
-* @euro::                      How to insert the euro currency symbol.
-* @pounds::                    How to insert the pounds currency symbol.
-* @textdegree::                How to insert the degrees symbol.
-* @minus::                     How to insert a minus sign.
-* @geq @leq::                  How to insert greater/less-than-or-equal signs.
-
-
-File: texinfo.info,  Node: @TeX @LaTeX,  Next: @copyright,  Up: Glyphs for Text
-
-11.8.1 ‘@TeX’{} (TeX) and ‘@LaTeX’{} (LaTeX)
---------------------------------------------
-
-Use the ‘@TeX{}’ command to generate 'TeX'.  In a printed manual, this
-is a special logo that is different from three ordinary letters.  In
-other output formats, it just looks like ‘TeX’.
-
-   Similarly, use the ‘@LaTeX{}’ command to generate 'LaTeX', which is
-even more special in printed manuals (and different from the incorrect
-‘La@TeX{}’.  In other output formats, the result is just ‘LaTeX’.
-
-   The spelling of these commands is unusual for Texinfo, in that they
-use both uppercase and lowercase letters.
-
-
-File: texinfo.info,  Node: @copyright,  Next: @registeredsymbol,  Prev: @TeX @LaTeX,  Up: Glyphs for Text
-
-11.8.2 ‘@copyright{}’ (©)
--------------------------
-
-Use the ‘@copyright{}’ command to generate the copyright symbol, '©'.
-Where possible, this is a ‘c’ inside a circle; otherwise this is ‘(C)’.
-
-   Legally, it's not necessary to use the copyright symbol; the English
-word 'Copyright' suffices, according to international treaty.
-
-
-File: texinfo.info,  Node: @registeredsymbol,  Next: @dots,  Prev: @copyright,  Up: Glyphs for Text
-
-11.8.3 ‘@registeredsymbol{}’ (®)
---------------------------------
-
-Use the ‘@registeredsymbol{}’ command to generate the registered symbol,
-'®'.  Where possible, this is an ‘R’ inside a circle; otherwise this is
-‘(R)’.
-
-
-File: texinfo.info,  Node: @dots,  Next: @bullet,  Prev: @registeredsymbol,  Up: Glyphs for Text
-
-11.8.4 ‘@dots’ (...) and ‘@enddots’ (...)
------------------------------------------
-
-An “ellipsis” (a sequence of dots) would be spaced wrong when typeset as
-a string of periods, so a special command is used in Texinfo: use the
-‘@dots{}’ command to generate a normal ellipsis, which is three dots in
-a row, appropriately spaced ... like so.  To emphasize: do not simply
-write three periods in the input file; that could work in some output
-formats, but would produce the wrong amount of space between the periods
-in printed manuals.
-
-   The ‘@enddots{}’ command generates an end-of-sentence ellipsis, which
-also has three dots, but with different spacing afterwards, ...  Look
-closely to see the difference.
-
-   Here is an ellipsis: ... Here are three periods in a row: ...
-
-   In printed (and usually HTML) output, the three periods in a row are
-much closer together than the dots in the ellipsis.
-
-
-File: texinfo.info,  Node: @bullet,  Next: @euro,  Prev: @dots,  Up: Glyphs for Text
-
-11.8.5 ‘@bullet’ (•)
---------------------
-
-Use the ‘@bullet{}’ command to generate a large round dot, or the
-closest possible thing to one.  An asterisk can also be used.  Here is a
-bullet: •
-
-
-File: texinfo.info,  Node: @euro,  Next: @pounds,  Prev: @bullet,  Up: Glyphs for Text
-
-11.8.6 ‘@euro’ (€): Euro Currency Symbol
-----------------------------------------
-
-Use the ‘@euro{}’ command to generate '€'.  Where possible, this is the
-symbol for the Euro currency.  Otherwise, the word ‘Euro’ is used.
-
-   The Euro symbol does not exist in the standard TeX fonts (which were
-designed before the Euro was legislated into existence).  Therefore, TeX
-uses an additional font, named ‘feymr10’ (along with other variables).
-It is freely available, of course; you can download it from
-<http://ctan.org/pkg/eurosym>, among other places.  The distribution
-includes installation instructions.
-
-
-File: texinfo.info,  Node: @pounds,  Next: @textdegree,  Prev: @euro,  Up: Glyphs for Text
-
-11.8.7 ‘@pounds’ (£): Pounds Sterling
--------------------------------------
-
-Use the ‘@pounds{}’ command to generate '£'.  Where possible, this is
-the symbol for the pounds sterling British currency.  Otherwise, it is
-‘#’.
-
-
-File: texinfo.info,  Node: @textdegree,  Next: @minus,  Prev: @pounds,  Up: Glyphs for Text
-
-11.8.8 ‘@textdegree’ (°): Degrees Symbol
-----------------------------------------
-
-Use the ‘@textdegree{}’ command to generate '°'.  Where possible, this
-is the normal symbol for degrees.  Otherwise, it is an ‘o’.
-
-
-File: texinfo.info,  Node: @minus,  Next: @geq @leq,  Prev: @textdegree,  Up: Glyphs for Text
-
-11.8.9 ‘@minus’ (−): Inserting a Minus Sign
--------------------------------------------
-
-Use the ‘@minus{}’ command to generate a minus sign.  Where the
-character encoding and font used in the output allow it, the symbol is
-the customary length for a minus sign--a little longer than a hyphen,
-shorter than an em-dash:
-
-     ‘−’ is a minus sign generated with ‘@minus{}’,
-
-     '-' is a hyphen generated with the character ‘-’,
-
-     '--' is an em-dash for text.
-
-   If you actually want to typeset some math that does a subtraction, it
-is better to use ‘@math’, as in ‘@math{a-b}’ (*note Inserting Math::).
-
-
-File: texinfo.info,  Node: @geq @leq,  Prev: @minus,  Up: Glyphs for Text
-
-11.8.10 ‘@geq’ (≥) and ‘@leq’ (≤): Inserting Relations
-------------------------------------------------------
-
-Use the ‘@geq{}’ and ‘@leq{}’ commands to generate greater-than-or-equal
-and less-than-equal-signs, '≥' and '≤'.  When those symbols are not
-available, the ASCII sequences ‘>=’ and ‘<=’ are output.
-
-
-File: texinfo.info,  Node: Glyphs for Programming,  Next: Inserting Unicode,  Prev: Glyphs for Text,  Up: Insertions
-
-11.9 Glyphs for Programming
-===========================
-
-In Texinfo, code is often illustrated in examples that are delimited by
-‘@example’ and ‘@end example’.  In such examples, you can indicate the
-results of evaluation or an expansion using ‘⇒’ or ‘↦’.  Likewise, there
-are commands to insert glyphs to indicate printed output, error
-messages, equivalence of expressions, the location of point in an
-editor, and GUI operation sequences.
-
-   The glyph-insertion commands do not need to be used within an
-example, but most often they are.  All glyph-insertion commands are
-followed by empty braces.
-
-* Menu:
-
-* Glyphs Summary::             List of the glyph commands.
-* @result::                    How to show the result of expression.
-* @expansion::                 How to indicate an expansion.
-* @print::                     How to indicate generated output.
-* @error::                     How to indicate an error message.
-* @equiv::                     How to indicate equivalence.
-* @point::                     How to indicate the location of point.
-* Click Sequences::            Inserting GUI usage sequences.
-
-
-File: texinfo.info,  Node: Glyphs Summary,  Next: @result,  Up: Glyphs for Programming
-
-11.9.1 Glyphs Summary
----------------------
-
-Here is a summary of the glyph commands:
-
-⇒
-     ‘@result{}’ indicates the result of an expression.
-
-↦
-     ‘@expansion{}’ indicates the results of a macro expansion.
-
-⊣
-     ‘@print{}’ indicates printed output.
-
-error→
-     ‘@error{}’ indicates the following text is an error message.
-
-≡
-     ‘@equiv{}’ indicates the exact equivalence of two forms.
-
-⋆
-     ‘@point{}’ shows the location of point.
-
-A → B
-     ‘@clicksequence{A @click{} B}’ indicates a GUI operation sequence:
-     first A, then clicking B, or choosing B from a menu, or otherwise
-     selecting it.
-
-
-File: texinfo.info,  Node: @result,  Next: @expansion,  Prev: Glyphs Summary,  Up: Glyphs for Programming
-
-11.9.2 ‘@result{}’ (⇒): Result of an Expression
------------------------------------------------
-
-Use the ‘@result{}’ command to indicate the result of evaluating an
-expression.
-
-   The ‘@result{}’ command is displayed as ‘⇒’, either a double stemmed
-arrow or (when that is not available) the ASCII sequence ‘=>’.
-
-   Thus, the following,
-
-     (cdr '(1 2 3))
-         ⇒ (2 3)
-
-may be read as "‘(cdr '(1 2 3))’ evaluates to ‘(2 3)’".
-
-
-File: texinfo.info,  Node: @expansion,  Next: @print,  Prev: @result,  Up: Glyphs for Programming
-
-11.9.3 ‘@expansion{}’ (↦): Indicating an Expansion
---------------------------------------------------
-
-When an expression is a macro call, it expands into a new expression.
-You can indicate the result of the expansion with the ‘@expansion{}’
-command.
-
-   The ‘@expansion{}’ command is displayed as ‘↦’, either a long arrow
-with a flat base or (when that is not available) the ASCII sequence
-‘==>’.
-
-   For example, the following
-
-     @example lisp
-     (third '(a b c))
-         @expansion{} (car (cdr (cdr '(a b c))))
-         @result{} c
-     @end example
-
-produces
-
-     (third '(a b c))
-         ↦ (car (cdr (cdr '(a b c))))
-         ⇒ c
-
-which may be read as:
-
-     ‘(third '(a b c))’ expands to ‘(car (cdr (cdr '(a b c))))’; the
-     result of evaluating the expression is ‘c’.
-
-Often, as in this case, an example looks better if the ‘@expansion{}’
-and ‘@result{}’ commands are indented.
-
-
-File: texinfo.info,  Node: @print,  Next: @error,  Prev: @expansion,  Up: Glyphs for Programming
-
-11.9.4 ‘@print{}’ (⊣): Indicating Generated Output
---------------------------------------------------
-
-Sometimes an expression will generate output during its execution.  You
-can indicate such displayed output with the ‘@print{}’ command.
-
-   The ‘@print{}’ command is displayed as ‘⊣’, either a horizontal dash
-butting against a vertical bar or (when that is not available) the ASCII
-sequence ‘-|’.
-
-   In the following example, the printed text is indicated with ‘⊣’, and
-the value of the expression follows on the last line.
-
-     (progn (print 'foo) (print 'bar))
-         ⊣ foo
-         ⊣ bar
-         ⇒ bar
-
-In a Texinfo source file, this example is written as follows:
-
-     @example lisp
-     (progn (print 'foo) (print 'bar))
-         @print{} foo
-         @print{} bar
-         @result{} bar
-     @end example
-
-
-File: texinfo.info,  Node: @error,  Next: @equiv,  Prev: @print,  Up: Glyphs for Programming
-
-11.9.5 ‘@error{}’ (error→): Indicating an Error Message
--------------------------------------------------------
-
-A piece of code may cause an error when you evaluate it.  You can
-designate the error message with the ‘@error{}’ command.
-
-   The ‘@error{}’ command is displayed as ‘error→’, either the word
-'error' in a box in the printed output, the word error followed by an
-arrow in other formats or (when no arrow is available) ‘error-->’.
-
-   Thus,
-
-     @example lisp
-     (+ 23 'x)
-     @error{} Wrong type argument: integer-or-marker-p, x
-     @end example
-
-produces
-
-     (+ 23 'x)
-     error→ Wrong type argument: integer-or-marker-p, x
-
-This indicates that the following error message is printed when you
-evaluate the expression:
-
-     Wrong type argument: integer-or-marker-p, x
-
-   The word ‘error→’ itself is not part of the error message.
-
-
-File: texinfo.info,  Node: @equiv,  Next: @point,  Prev: @error,  Up: Glyphs for Programming
-
-11.9.6 ‘@equiv{}’ (≡): Indicating Equivalence
----------------------------------------------
-
-Sometimes two expressions produce identical results.  You can indicate
-the exact equivalence of two forms with the ‘@equiv{}’ command.  The
-‘@equiv{}’ command is displayed as ‘≡’, either a standard mathematical
-equivalence sign (three parallel horizontal lines) or (when that is not
-available) as the ASCII sequence ‘==’.
-
-   Thus,
-
-     @example lisp
-     (make-sparse-keymap) @equiv{} (list 'keymap)
-     @end example
-
-produces
-
-     (make-sparse-keymap) ≡ (list 'keymap)
-
-This indicates that evaluating ‘(make-sparse-keymap)’ produces identical
-results to evaluating ‘(list 'keymap)’.
-
-
-File: texinfo.info,  Node: @point,  Next: Click Sequences,  Prev: @equiv,  Up: Glyphs for Programming
-
-11.9.7 ‘@point{}’ (⋆): Indicating Point in a Buffer
----------------------------------------------------
-
-Sometimes you need to show an example of text in an Emacs buffer.  In
-such examples, the convention is to include the entire contents of the
-buffer in question between two lines of dashes containing the buffer
-name.
-
-   You can use the ‘@point{}’ command to show the location of point in
-the text in the buffer.  (The symbol for point, of course, is not part
-of the text in the buffer; it indicates the place _between_ two
-characters where point is located.)
-
-   The ‘@point{}’ command is displayed as ‘⋆’, either a pointed star or
-(when that is not available) the ASCII sequence ‘-!-’.
-
-   The following example shows the contents of buffer ‘foo’ before and
-after evaluating a Lisp command to insert the word ‘changed’.
-
-     ---------- Buffer: foo ----------
-     This is the ⋆contents of foo.
-     ---------- Buffer: foo ----------
-
-     (insert "changed ")
-         ⇒ nil
-     ---------- Buffer: foo ----------
-     This is the changed ⋆contents of foo.
-     ---------- Buffer: foo ----------
-
-   In a Texinfo source file, the example is written like this:
-
-     @example
-     ---------- Buffer: foo ----------
-     This is the @point{}contents of foo.
-     ---------- Buffer: foo ----------
-
-     (insert "changed ")
-         @result{} nil
-     ---------- Buffer: foo ----------
-     This is the changed @point{}contents of foo.
-     ---------- Buffer: foo ----------
-     @end example
-
-
-File: texinfo.info,  Node: Click Sequences,  Prev: @point,  Up: Glyphs for Programming
-
-11.9.8 Click Sequences
-----------------------
-
-When documenting graphical interfaces, it is necessary to describe
-sequences such as 'Click on ‘File’, then choose ‘Open’, then ...'.
-Texinfo offers commands ‘@clicksequence’ and ‘click’ to represent this,
-typically used like this:
-
-     ... @clicksequence{File @click{} Open} ...
-
-which produces:
-
-     ... File → Open ...
-
-   The ‘@click’ command produces a right arrow by default; this glyph is
-also available independently via the command ‘@arrow{}’.
-
-   You can change the glyph produced by ‘@click’ with the command
-‘@clickstyle’, which takes a command name as its single argument on the
-rest of the line.  The command should produce a glyph, and the usual
-empty braces ‘{}’ are omitted.  Here's an example:
-
-     @clickstyle @result
-     ... @clicksequence{File @click{} Open} ...
-
-now produces:
-
-     ... File ⇒ Open ...
-
-
-File: texinfo.info,  Node: Inserting Unicode,  Prev: Glyphs for Programming,  Up: Insertions
-
-11.10 Inserting Unicode: ‘@U’
-=============================
-
-The command ‘@U{HEX}’ inserts a representation of the Unicode character
-U+HEX.  For example, ‘@U{0132}’ inserts the Dutch 'IJ' ligature ('Ĳ').
-
-   The HEX value should be at least four hex digits; leading zeros are
-_not_ added.  In general, HEX must specify a valid normal Unicode
-character; e.g., U+10FFFF (the very last code point) is invalid by
-definition, and thus cannot be inserted this way.
-
-   ‘@U’ is useful for inserting occasional glyphs for which Texinfo has
-no dedicated command, while allowing the Texinfo source to remain purely
-7-bit ASCII for maximum portability.
-
-   This command has many limitations--the same limitations as inserting
-Unicode characters in UTF-8 or another binary form.  First and most
-importantly, TeX knows nothing about most of Unicode.  Supporting
-specific additional glyphs upon request is possible, but it's not viable
-for ‘texinfo.tex’ to support whole additional scripts (Japanese, Urdu,
-...).  The ‘@U’ command does nothing to change this.  If the specified
-character is not supported in TeX, an error is given.  LaTeX output has
-more possibilities regarding UTF-8, but could require extra code to load
-fonts and declare how UTF-8 characters are output.  (*Note
-@documentencoding::.)
-
-   In HTML and DocBook, the output from ‘@U’ is always an entity
-reference of the form ‘&#xHEX;’, as in ‘&#x0132;’ for the example above.
-This should work even when an HTML document uses some other encoding
-(say, Latin 1) and the given character is not supported in that
-encoding.
-
-   In Info and plain text, if the output encoding is not UTF-8, the
-output is the ASCII sequence ‘U+HEX’, as in the six ASCII characters
-‘U+0132’ for the example above.
-
-
-File: texinfo.info,  Node: Breaks,  Next: Definition Commands,  Prev: Insertions,  Up: Top
-
-12 Forcing and Preventing Breaks
+13 Forcing and Preventing Breaks
 ********************************
 
 Line and page breaks can sometimes occur in the 'wrong' place in one or
@@ -1093,7 +1229,7 @@ fix problematic line and page breaks.
 
 File: texinfo.info,  Node: Break Commands,  Next: Line Breaks,  Up: Breaks
 
-12.1 Break Commands
+13.1 Break Commands
 ===================
 
 The break commands create or allow line and paragraph breaks:
@@ -1134,7 +1270,7 @@ output formats do not have pages.
 
 File: texinfo.info,  Node: Line Breaks,  Next: @- @hyphenation,  Prev: Break Commands,  Up: Breaks
 
-12.2 ‘@*’ and ‘@/’: Generate and Allow Line Breaks
+13.2 ‘@*’ and ‘@/’: Generate and Allow Line Breaks
 ==================================================
 
 The ‘@*’ command forces a line break in all output formats.  The ‘@/’
@@ -1158,7 +1294,7 @@ formats.
 
 File: texinfo.info,  Node: @- @hyphenation,  Next: @allowcodebreaks,  Prev: Line Breaks,  Up: Breaks
 
-12.3 ‘@-’ and ‘@hyphenation’: Hyphenation in Printed Output
+13.3 ‘@-’ and ‘@hyphenation’: Hyphenation in Printed Output
 ===========================================================
 
 Although TeX's hyphenation algorithm is generally pretty good, it does
@@ -1190,7 +1326,7 @@ any effect in other output formats.
 
 File: texinfo.info,  Node: @allowcodebreaks,  Next: @w,  Prev: @- @hyphenation,  Up: Breaks
 
-12.4 ‘@allowcodebreaks’: Control Line Breaks in ‘@code’
+13.4 ‘@allowcodebreaks’: Control Line Breaks in ‘@code’
 =======================================================
 
 Ordinarily, TeX considers breaking lines at ‘-’ and ‘_’ characters
@@ -1220,7 +1356,7 @@ the breaks, but want them in general, or vice versa.
 
 File: texinfo.info,  Node: @w,  Next: @tie,  Prev: @allowcodebreaks,  Up: Breaks
 
-12.5 ‘@w’{TEXT}: Prevent Line Breaks
+13.5 ‘@w’{TEXT}: Prevent Line Breaks
 ====================================
 
 ‘@w{TEXT}’ outputs TEXT, while prohibiting line breaks within TEXT.
@@ -1252,7 +1388,7 @@ output formats, though.
 
 File: texinfo.info,  Node: @tie,  Next: @sp,  Prev: @w,  Up: Breaks
 
-12.6 ‘@tie{}’: Inserting an Unbreakable Space
+13.6 ‘@tie{}’: Inserting an Unbreakable Space
 =============================================
 
 The ‘@tie{}’ command produces a normal interword space at which a line
@@ -1278,7 +1414,7 @@ produces:
 
 File: texinfo.info,  Node: @sp,  Next: @page,  Prev: @tie,  Up: Breaks
 
-12.7 ‘@sp’ N: Insert Blank Lines
+13.7 ‘@sp N’: Insert Blank Lines
 ================================
 
 A line beginning with and containing only ‘@sp N’ generates N blank
@@ -1288,23 +1424,23 @@ lines of space.  ‘@sp’ also forces a paragraph break.  For example,
 
 generates two blank lines.
 
-   The ‘@sp’ command is most often used in the title page.
+   The ‘@sp’ command is most often used inside a ‘@titlepage’ block.
 
 
 File: texinfo.info,  Node: @page,  Next: @group,  Prev: @sp,  Up: Breaks
 
-12.8 ‘@page’: Start a New Page
+13.8 ‘@page’: Start a New Page
 ==============================
 
 A line containing only ‘@page’ starts a new page in a printed manual.
 In other formats, without the concept of pages, it starts a new
-paragraph.  A ‘@page’ command is often used in the ‘@titlepage’ section
-of a Texinfo file to start the copyright page.
+paragraph.  A ‘@page’ command is often used in a ‘@titlepage’ section of
+a Texinfo file to start the copyright page.
 
 
 File: texinfo.info,  Node: @group,  Next: @need,  Prev: @page,  Up: Breaks
 
-12.9 ‘@group’: Prevent Page Breaks
+13.9 ‘@group’: Prevent Page Breaks
 ==================================
 
 The ‘@group’ command is used to hold an example together on one page.
@@ -1332,7 +1468,7 @@ output.)
 
 File: texinfo.info,  Node: @need,  Prev: @group,  Up: Breaks
 
-12.10 ‘@need MILS’: Prevent Page Breaks
+13.10 ‘@need MILS’: Prevent Page Breaks
 =======================================
 
 A line containing only ‘@need N’ starts a new page in a printed manual
@@ -1353,7 +1489,7 @@ the bottoms of printed pages.
 
 File: texinfo.info,  Node: Definition Commands,  Next: Internationalization,  Prev: Breaks,  Up: Top
 
-13 Definition Commands
+14 Definition Commands
 **********************
 
 The ‘@deffn’ command and the other “definition commands” enable you to
@@ -1384,7 +1520,7 @@ commands.
 
 File: texinfo.info,  Node: Def Cmd Template,  Next: Def Cmd Continuation Lines,  Up: Definition Commands
 
-13.1 The Template for a Definition
+14.1 The Template for a Definition
 ==================================
 
      @deffn CATEGORY NAME ARGUMENTS...
@@ -1443,7 +1579,7 @@ particular kinds of variables.
 
 File: texinfo.info,  Node: Def Cmd Continuation Lines,  Next: Optional Arguments,  Prev: Def Cmd Template,  Up: Definition Commands
 
-13.2 Definition Command Continuation Lines
+14.2 Definition Command Continuation Lines
 ==========================================
 
 The heading line of a definition command can get very long.  Therefore,
@@ -1488,7 +1624,7 @@ Spaces::).
 
 File: texinfo.info,  Node: Optional Arguments,  Next: No Space After Definition Name,  Prev: Def Cmd Continuation Lines,  Up: Definition Commands
 
-13.3 Optional and Repeated Arguments
+14.3 Optional and Repeated Arguments
 ====================================
 
 Some entities take optional or repeated arguments.  One convention for
@@ -1519,7 +1655,7 @@ elements of the form.
 
 File: texinfo.info,  Node: No Space After Definition Name,  Next: @deffnx,  Prev: Optional Arguments,  Up: Definition Commands
 
-13.4 Omitting the Space After a Definition Name
+14.4 Omitting the Space After a Definition Name
 ===============================================
 
 As a matter of style or as demanded by the syntax of a programming
@@ -1528,19 +1664,19 @@ occurring before an opening bracket.  To do this, set the
 ‘txidefnamenospace’ flag (*note @set @value::).  For example, this input
 
      @set txidefnamenospace
-     @deffn Builtin index (string, substring)
+     @deffn Builtin m4_index (string, substring)
      @dots{}
      @end deffn
 
 produces the following:
 
- -- Builtin: index(string, substring)
+ -- Builtin: m4_index(string, substring)
      ...
 
 
 File: texinfo.info,  Node: @deffnx,  Next: Def Cmds in Detail,  Prev: No Space After Definition Name,  Up: Definition Commands
 
-13.5 ‘@deffnx’, et al.: Two or More 'First' Lines
+14.5 ‘@deffnx’, et al.: Two or More 'First' Lines
 =================================================
 
 To create two or more 'first' or header lines for a definition, follow
@@ -1567,7 +1703,7 @@ produces
 
 File: texinfo.info,  Node: Def Cmds in Detail,  Next: Generic Definition Commands,  Prev: @deffnx,  Up: Definition Commands
 
-13.6 The Definition Commands
+14.6 The Definition Commands
 ============================
 
 This section describes all the definition commands of Texinfo.
@@ -1584,7 +1720,7 @@ This section describes all the definition commands of Texinfo.
 
 File: texinfo.info,  Node: Functions Commands,  Next: Typed Functions,  Up: Def Cmds in Detail
 
-13.6.1 Functions and Similar Entities
+14.6.1 Functions and Similar Entities
 -------------------------------------
 
 This section describes the commands for describing functions and similar
@@ -1609,10 +1745,6 @@ entities with simple arguments:
 
      This shows a rather terse definition for a "command" named
      ‘forward-char’ with one argument, NCHARS.
-
-     Where the output format allows, ‘@deffn’ uses a typewriter font for
-     NAME, and a slanted font for the rest of the ARGUMENTS, as would be
-     produced by ‘@var’.
 
      Within the text of the description, write an argument name
      explicitly with ‘@var’ to refer to the value of the argument.  In
@@ -1644,7 +1776,7 @@ entities with simple arguments:
 
 File: texinfo.info,  Node: Typed Functions,  Next: Variables Commands,  Prev: Functions Commands,  Up: Def Cmds in Detail
 
-13.6.2 Functions in Typed Languages
+14.6.2 Functions in Typed Languages
 -----------------------------------
 
 The ‘@deftypefn’ command and its variants are generic commands for
@@ -1681,9 +1813,7 @@ C++.
      When using ‘@deftypefn’ command and variations, you should mark
      parameter names with ‘@var’ to distinguish these from data type
      names, keywords, and other parts of the literal syntax of the
-     programming language.  Where the output format allows, all output
-     on the definition line is in a typewriter font by default.  ‘@var’
-     uses an appropriate font where it occurs.
+     programming language.
 
      If you are describing a procedure in a language that has packages,
      such as Ada, you might consider using ‘@deftypefn’ in the following
@@ -1750,7 +1880,7 @@ commands for object-oriented languages, namely ‘@deftypeop’ and
 
 File: texinfo.info,  Node: Variables Commands,  Next: Typed Variables,  Prev: Typed Functions,  Up: Def Cmds in Detail
 
-13.6.3 Variables and Similar Entities
+14.6.3 Variables and Similar Entities
 -------------------------------------
 
 Here are the commands for defining variables and similar entities:
@@ -1799,7 +1929,7 @@ Here are the commands for defining variables and similar entities:
 
 File: texinfo.info,  Node: Typed Variables,  Next: Data Types,  Prev: Variables Commands,  Up: Def Cmds in Detail
 
-13.6.4 Variables in Typed Languages
+14.6.4 Variables in Typed Languages
 -----------------------------------
 
 Variables in typed languages are handled in a manner similar to
@@ -1840,7 +1970,7 @@ specialized definition command ‘@deftypevar’ corresponds to
 
 File: texinfo.info,  Node: Data Types,  Next: Abstract Objects,  Prev: Typed Variables,  Up: Def Cmds in Detail
 
-13.6.5 Data Types
+14.6.5 Data Types
 -----------------
 
 Here is the command for data types:
@@ -1869,7 +1999,7 @@ Here is the command for data types:
 
 File: texinfo.info,  Node: Abstract Objects,  Prev: Data Types,  Up: Def Cmds in Detail
 
-13.6.6 Object-Oriented Programming
+14.6.6 Object-Oriented Programming
 ----------------------------------
 
 Here are the commands for formatting descriptions about abstract
@@ -1887,7 +2017,7 @@ own value.
 
 File: texinfo.info,  Node: Object-Oriented Variables,  Next: Object-Oriented Methods,  Up: Abstract Objects
 
-13.6.6.1 Object-Oriented Variables
+14.6.6.1 Object-Oriented Variables
 ..................................
 
 These commands allow you to define different sorts of variables in
@@ -1963,7 +2093,7 @@ object-oriented programming languages.
 
 File: texinfo.info,  Node: Object-Oriented Methods,  Prev: Object-Oriented Variables,  Up: Abstract Objects
 
-13.6.6.2 Object-Oriented Methods
+14.6.6.2 Object-Oriented Methods
 ................................
 
 These commands allow you to define different sorts of function-like
@@ -2049,7 +2179,7 @@ Functions.).
 
 File: texinfo.info,  Node: Generic Definition Commands,  Next: Def Cmd Conventions,  Prev: Def Cmds in Detail,  Up: Definition Commands
 
-13.7 Generic Definition Commands
+14.7 Generic Definition Commands
 ================================
 
 Texinfo provides commands for definitions that do not produce automatic
@@ -2103,7 +2233,7 @@ combination with these commands.
 
 File: texinfo.info,  Node: Def Cmd Conventions,  Next: Sample Function Definition,  Prev: Generic Definition Commands,  Up: Definition Commands
 
-13.8 Conventions for Writing Definitions
+14.8 Conventions for Writing Definitions
 ========================================
 
 A manual need not and should not contain more than one definition for a
@@ -2153,7 +2283,7 @@ these usages to be easily changed in the future.
 
 File: texinfo.info,  Node: Sample Function Definition,  Prev: Def Cmd Conventions,  Up: Definition Commands
 
-13.9 A Sample Function Definition
+14.9 A Sample Function Definition
 =================================
 
 Here is a definition from *note (elisp)Calling Functions::, using the
@@ -2222,13 +2352,13 @@ line, by the parameter list.
      in the description of @code{mapcar}.
      @end defun
 
-In this manual, this function is listed in the Command and Variable
-Index under ‘apply’.
+In this manual, this function is listed in the Command Index under
+‘apply’.
 
 
 File: texinfo.info,  Node: Internationalization,  Next: Conditionals,  Prev: Definition Commands,  Up: Top
 
-14 Internationalization
+15 Internationalization
 ***********************
 
 Texinfo has some support for writing in languages other than English,
@@ -2247,7 +2377,7 @@ supports, see *note Inserting Accents::.
 
 File: texinfo.info,  Node: @documentlanguage,  Next: @documentencoding,  Up: Internationalization
 
-14.1 ‘@documentlanguage LL[_CC]’: Set the Document Language
+15.1 ‘@documentlanguage LL[_CC]’: Set the Document Language
 ===========================================================
 
 The ‘@documentlanguage’ command declares the current document locale.
@@ -2255,12 +2385,11 @@ Write it on a line by itself, near the beginning of the file.
 
      @documentlanguage LL[_CC]
 
-   Include a two-letter ISO 639-2 language code (LL) following the
-command name, optionally followed by an underscore and two-letter
-ISO 3166 two-letter country code (CC).  If you have a multilingual
-document, the intent is to be able to use this command multiple times,
-to declare each language change.  If the command is not used at all, the
-default is ‘en_US’ for US English.
+   Include a two-letter (or three-letter) ISO 639-2 language code (LL)
+following the command name, optionally followed by an underscore and
+two-letter ISO 3166 two-letter country code (CC).  If you have a
+multilingual document, the intent is to be able to use this command
+multiple times, to declare each language change.
 
    As with GNU Gettext (*note (gettext)Top::), if the country code is
 omitted, the main dialect is assumed where possible.  For example, ‘de’
@@ -2270,7 +2399,9 @@ is equivalent to ‘de_DE’ (German as spoken in Germany).
 such as "see" in cross-references (*note Cross References::), "Function"
 in defuns (*note Definition Commands::), and so on.  Optionally, this
 command may also affect how ‘texi2any’ sorts indices (*note Global
-Customization Variables::, under ‘DOCUMENTLANGUAGE_COLLATION’).
+Customization Variables::, under ‘DOCUMENTLANGUAGE_COLLATION’).  If the
+document language is not specified, the default English document strings
+are output as they are.
 
    Note that in Info output, some strings, such as "Node:", "Next:",
 "Menu:", etc., are keywords and so are not translated.
@@ -2310,7 +2441,7 @@ official web site for ISO 3166 can be found via
 
 File: texinfo.info,  Node: @documentencoding,  Prev: @documentlanguage,  Up: Internationalization
 
-14.2 ‘@documentencoding ENC’: Set Input Encoding
+15.2 ‘@documentencoding ENC’: Set Input Encoding
 ================================================
 
 By default, the input and output document encoding are assumed to be
@@ -2426,7 +2557,7 @@ be lacking, however, especially for LaTeX output.
 
 File: texinfo.info,  Node: Conditionals,  Next: Defining New Texinfo Commands,  Prev: Internationalization,  Up: Top
 
-15 Conditionally Visible Text
+16 Conditionally Visible Text
 *****************************
 
 The “conditional commands” allow you to use different text for different
@@ -2460,7 +2591,7 @@ the Info output.
 
 File: texinfo.info,  Node: Conditional Commands,  Next: Conditional Not Commands,  Up: Conditionals
 
-15.1 Conditional Commands
+16.1 Conditional Commands
 =========================
 
 Texinfo has an ‘@ifFORMAT’ environment for each output format, to allow
@@ -2545,7 +2676,7 @@ Macro Processors::, for a caveat regarding the line numbers which
 
 File: texinfo.info,  Node: Conditional Not Commands,  Next: Raw Formatter Commands,  Prev: Conditional Commands,  Up: Conditionals
 
-15.2 Conditional Not Commands
+16.2 Conditional Not Commands
 =============================
 
 You can specify text to be included in any output format _other_ than a
@@ -2583,7 +2714,7 @@ Formatter Commands::).
 
 File: texinfo.info,  Node: Raw Formatter Commands,  Next: Inline Conditionals,  Prev: Conditional Not Commands,  Up: Conditionals
 
-15.3 Raw Formatter Commands
+16.3 Raw Formatter Commands
 ===========================
 
 The ‘@if...’ conditionals just described must be used only with normal
@@ -2640,7 +2771,7 @@ remedy is simple: don't do that.
 
 File: texinfo.info,  Node: Inline Conditionals,  Next: @set @clear @value,  Prev: Raw Formatter Commands,  Up: Conditionals
 
-15.4 Inline Conditionals: ‘@inline’, ‘@inlineifelse’, ‘@inlineraw’
+16.4 Inline Conditionals: ‘@inline’, ‘@inlineifelse’, ‘@inlineraw’
 ==================================================================
 
 Texinfo provides a set of conditional commands with arguments given
@@ -2695,7 +2826,7 @@ commands.  Text to be ignored (i.e., for non-TeX) can, though.
 
 File: texinfo.info,  Node: @set @clear @value,  Next: Testing for Texinfo Commands,  Prev: Inline Conditionals,  Up: Conditionals
 
-15.5 Flags: ‘@set’, ‘@clear’, conditionals, and ‘@value’
+16.5 Flags: ‘@set’, ‘@clear’, conditionals, and ‘@value’
 ========================================================
 
 You can direct the Texinfo formatting commands to format or ignore parts
@@ -2735,7 +2866,7 @@ commands.  Here is a summary:
 
 File: texinfo.info,  Node: @set @value,  Next: @ifset @ifclear,  Up: @set @clear @value
 
-15.5.1 ‘@set’ and ‘@value’
+16.5.1 ‘@set’ and ‘@value’
 --------------------------
 
 You use the ‘@set’ command to specify a value for a flag, which is later
@@ -2806,7 +2937,7 @@ into
 
 File: texinfo.info,  Node: @ifset @ifclear,  Next: @inlineifset @inlineifclear,  Prev: @set @value,  Up: @set @clear @value
 
-15.5.2 ‘@ifset’ and ‘@ifclear’
+16.5.2 ‘@ifset’ and ‘@ifclear’
 ------------------------------
 
 When a FLAG is set, the Texinfo formatting commands format text between
@@ -2862,7 +2993,7 @@ and an ‘@end ifclear’ command; rather, they ignore that text.  An
 
 File: texinfo.info,  Node: @inlineifset @inlineifclear,  Next: @value Example,  Prev: @ifset @ifclear,  Up: @set @clear @value
 
-15.5.3 ‘@inlineifset’ and ‘@inlineifclear’
+16.5.3 ‘@inlineifset’ and ‘@inlineifclear’
 ------------------------------------------
 
 ‘@inlineifset’ and ‘@inlineifclear’ provide brace-delimited alternatives
@@ -2882,7 +3013,7 @@ same as with ‘@ifset’ and ‘@ifclear’, described in the previous section.
 
 File: texinfo.info,  Node: @value Example,  Prev: @inlineifset @inlineifclear,  Up: @set @clear @value
 
-15.5.4 ‘@value’ Example
+16.5.4 ‘@value’ Example
 -----------------------
 
 You can use the ‘@value’ command to minimize the number of places you
@@ -2915,15 +3046,12 @@ Automake distributions.
   3. Write text for the title page, for people reading the printed
      manual:
 
-          @titlepage
+          @documentinfo
           @title GNU Make
           @subtitle A Program for Directing Recompilation
           @subtitle Edition @value{EDITION}, ...
           @subtitle @value{UPDATE-MONTH}
-          @page
-          @insertcopying
-          ...
-          @end titlepage
+          @end documentinfo
 
      (On a printed cover, a date listing the month and the year looks
      less fussy than a date listing the day as well as the month and
@@ -2953,7 +3081,7 @@ you do not need to edit the three sections.
 
 File: texinfo.info,  Node: Testing for Texinfo Commands,  Next: Conditional Nesting,  Prev: @set @clear @value,  Up: Conditionals
 
-15.6 Testing for Texinfo Commands: ‘@ifcommanddefined’, ‘@ifcommandnotdefined’
+16.6 Testing for Texinfo Commands: ‘@ifcommanddefined’, ‘@ifcommandnotdefined’
 ==============================================================================
 
 Occasionally, you may want to arrange for your manual to test if a given
@@ -3011,7 +3139,7 @@ general, to avoid unnecessary dependencies between packages (*note
 
 File: texinfo.info,  Node: Conditional Nesting,  Prev: Testing for Texinfo Commands,  Up: Conditionals
 
-15.7 Conditional Nesting
+16.7 Conditional Nesting
 ========================
 
 Texinfo requires that for a failing conditional, the ignored text must
@@ -3036,7 +3164,7 @@ by themselves, with no text (even spaces) before or after.
 
 File: texinfo.info,  Node: Defining New Texinfo Commands,  Next: Include Files,  Prev: Conditionals,  Up: Top
 
-16 Defining New Texinfo Commands
+17 Defining New Texinfo Commands
 ********************************
 
 Texinfo provides several ways to define new commands (in all cases, it's
@@ -3080,7 +3208,7 @@ the simplest approach (*note @set @clear @value::).
 
 File: texinfo.info,  Node: Defining Macros,  Next: Invoking Macros,  Up: Defining New Texinfo Commands
 
-16.1 Defining Macros
+17.1 Defining Macros
 ====================
 
 You use the Texinfo ‘@macro’ command to define a macro, like this:
@@ -3141,7 +3269,7 @@ to undefine a macro that is already undefined.  For example:
 
 File: texinfo.info,  Node: Invoking Macros,  Next: Macro Details,  Prev: Defining Macros,  Up: Defining New Texinfo Commands
 
-16.2 Invoking Macros
+17.2 Invoking Macros
 ====================
 
 After a macro is defined (see the previous section), you can “invoke”
@@ -3267,7 +3395,7 @@ produces simply:
 
 File: texinfo.info,  Node: Macro Details,  Next: @alias,  Prev: Invoking Macros,  Up: Defining New Texinfo Commands
 
-16.3 Macro Details and Caveats
+17.3 Macro Details and Caveats
 ==============================
 
 By design, macro expansion should not happen in the following contexts:
@@ -3317,6 +3445,8 @@ processing, such as M4 (*note External Macro Processors::).
 
    • Macros can't be reliably used in the argument to accent commands
      (*note Inserting Accents::).
+
+   • Macros should not be used in node names.  *Note Node Names::.
 
    • The backslash escape for commas in macro arguments does not work;
      ‘@comma{}’ must be used.
@@ -3463,7 +3593,7 @@ implementation, it would have been parsed as this:
 
 File: texinfo.info,  Node: @alias,  Next: Line Macros,  Prev: Macro Details,  Up: Defining New Texinfo Commands
 
-16.4 ‘@alias NEW=EXISTING’
+17.4 ‘@alias NEW=EXISTING’
 ==========================
 
 The ‘@alias’ command defines a new command to be just like an existing
@@ -3506,7 +3636,7 @@ TeX, letters only should be used.  So, we recommend using only letters.
 
 File: texinfo.info,  Node: Line Macros,  Next: @definfoenclose,  Prev: @alias,  Up: Defining New Texinfo Commands
 
-16.5 Line Macros
+17.5 Line Macros
 ================
 
 You can also define a macro using the ‘@linemacro’ command.  The syntax
@@ -3582,7 +3712,7 @@ with ‘@linemacro’ than for those defined with ‘@macro’.
 
 File: texinfo.info,  Node: @definfoenclose,  Next: External Macro Processors,  Prev: Line Macros,  Up: Defining New Texinfo Commands
 
-16.6 ‘@definfoenclose’: Customized Highlighting
+17.6 ‘@definfoenclose’: Customized Highlighting
 ===============================================
 
 An ‘@definfoenclose’ command may be used to define a highlighting
@@ -3642,7 +3772,7 @@ indirectly.
 
 File: texinfo.info,  Node: External Macro Processors,  Prev: @definfoenclose,  Up: Defining New Texinfo Commands
 
-16.7 External Macro Processors: Line Directives
+17.7 External Macro Processors: Line Directives
 ===============================================
 
 Texinfo macros (and its other text substitution facilities) work fine in
@@ -3673,7 +3803,7 @@ directive.  Texinfo supports this.
 
 File: texinfo.info,  Node: #line Directive,  Next: #line and TeX,  Up: External Macro Processors
 
-16.7.1 ‘#line’ Directive
+17.7.1 ‘#line’ Directive
 ------------------------
 
 An input line such as this:
@@ -3712,7 +3842,7 @@ verbatim blocks.
 
 File: texinfo.info,  Node: #line and TeX,  Next: #line Syntax Details,  Prev: #line Directive,  Up: External Macro Processors
 
-16.7.2 ‘#line’ and TeX
+17.7.2 ‘#line’ and TeX
 ----------------------
 
 As mentioned, ‘texi2any’ recognizes the ‘#line’ directives described in
@@ -3741,7 +3871,7 @@ rather than the preprocessor-specified line numbers.
 
 File: texinfo.info,  Node: #line Syntax Details,  Prev: #line and TeX,  Up: External Macro Processors
 
-16.7.3 ‘#line’ Syntax Details
+17.7.3 ‘#line’ Syntax Details
 -----------------------------
 
 Syntax details for the ‘#line’ directive: the ‘#’ character can be
@@ -3774,7 +3904,7 @@ lines might match which you wouldn't expect, e.g.,
 
 File: texinfo.info,  Node: Include Files,  Next: Hardcopy with TeX,  Prev: Defining New Texinfo Commands,  Up: Top
 
-17 Include Files
+18 Include Files
 ****************
 
 When a Texinfo processor sees an ‘@include’ command in a Texinfo file,
@@ -3793,7 +3923,7 @@ conveniently small parts.
 
 File: texinfo.info,  Node: Using Include Files,  Next: Sample Include File,  Up: Include Files
 
-17.1 How to Use Include Files
+18.1 How to Use Include Files
 =============================
 
 To include another file within a Texinfo file, write the ‘@include’
@@ -3826,7 +3956,7 @@ Update Multiple Files::.
 
 File: texinfo.info,  Node: Sample Include File,  Next: @verbatiminclude,  Prev: Using Include Files,  Up: Include Files
 
-17.2 Sample File with ‘@include’
+18.2 Sample File with ‘@include’
 ================================
 
 Here is an example of an outer Texinfo file with ‘@include’ files within
@@ -3866,7 +3996,7 @@ master menu with 417 entries and a list of 41 ‘@include’ files.
 
 File: texinfo.info,  Node: @verbatiminclude,  Prev: Sample Include File,  Up: Include Files
 
-17.3 ‘@verbatiminclude’ FILE: Include a File Verbatim
+18.3 ‘@verbatiminclude’ FILE: Include a File Verbatim
 =====================================================
 
 You can include the exact contents of a file in the document with the
@@ -3897,7 +4027,7 @@ see the end of the section on ‘@verbatim’.
 
 File: texinfo.info,  Node: Hardcopy with TeX,  Next: Generic Translator texi2any,  Prev: Include Files,  Up: Top
 
-18 Formatting and Printing with TeX
+19 Formatting and Printing with TeX
 ***********************************
 
 Running the ‘texi2dvi’ or ‘texi2pdf’ command is the simplest way to
@@ -3936,7 +4066,7 @@ Emacs::.
 
 File: texinfo.info,  Node: Use TeX,  Next: Format with texi2dvi or texi2pdf,  Up: Hardcopy with TeX
 
-18.1 Use TeX
+19.1 Use TeX
 ============
 
 The typesetting program called TeX is used to format a Texinfo document
@@ -3953,7 +4083,7 @@ you can get it over the Internet or on physical media.  See
 
 File: texinfo.info,  Node: Format with texi2dvi or texi2pdf,  Next: Format with tex/texindex,  Prev: Use TeX,  Up: Hardcopy with TeX
 
-18.2 Format with ‘texi2dvi’ or ‘texi2pdf’
+19.2 Format with ‘texi2dvi’ or ‘texi2pdf’
 =========================================
 
 The ‘texi2dvi’ program takes care of all the steps for producing a TeX
@@ -4083,7 +4213,7 @@ language.
 
 File: texinfo.info,  Node: Format with tex/texindex,  Next: Preparing for TeX,  Prev: Format with texi2dvi or texi2pdf,  Up: Hardcopy with TeX
 
-18.3 Format with ‘tex’/‘texindex’
+19.3 Format with ‘tex’/‘texindex’
 =================================
 
 You can do the basic formatting of a Texinfo file with the shell command
@@ -4168,7 +4298,7 @@ examples above.
 
 File: texinfo.info,  Node: Formatting Partial Documents,  Next: Details of texindex,  Up: Format with tex/texindex
 
-18.3.1 Formatting Partial Documents
+19.3.1 Formatting Partial Documents
 -----------------------------------
 
 Sometimes you may wish to print a document while you know it is
@@ -4196,7 +4326,7 @@ document.
 
 File: texinfo.info,  Node: Details of texindex,  Prev: Formatting Partial Documents,  Up: Format with tex/texindex
 
-18.3.2 Details of ‘texindex’
+19.3.2 Details of ‘texindex’
 ----------------------------
 
 In Texinfo version 6, released in 2015, the ‘texindex’ program was
@@ -4225,7 +4355,7 @@ long-time maintainer of ‘gawk’ (GNU Awk, *note (gawk)Top::).  The file
 
 File: texinfo.info,  Node: Preparing for TeX,  Next: Overfull hboxes,  Prev: Format with tex/texindex,  Up: Hardcopy with TeX
 
-18.4 Preparing for TeX
+19.4 Preparing for TeX
 ======================
 
 TeX needs to find the ‘texinfo.tex’ file that the ‘\input texinfo’
@@ -4234,13 +4364,13 @@ to handle @-commands; it is included in all standard GNU distributions.
 The latest version released for general use is available from the usual
 GNU servers and mirrors:
 
-     <http://ftp.gnu.org/gnu/texinfo/texinfo.tex>
-     <http://ftpmirror.gnu.org/texinfo/texinfo.tex>
+     <https://ftp.gnu.org/gnu/texinfo/texinfo.tex>
+     <https://ftpmirror.gnu.org/texinfo/texinfo.tex>
 
    The latest development version is available from the Texinfo source
 repository:
 
-     <http://git.savannah.gnu.org/cgit/texinfo.git/plain/doc/texinfo.tex>
+     <https://git.savannah.gnu.org/cgit/texinfo.git/plain/doc/texinfo.tex>
 
    ‘texinfo.tex’ is essentially a standalone file, so, if you need or
 want to try a newer version than came with your system, it nearly always
@@ -4289,7 +4419,7 @@ directories at that point.)
 
 File: texinfo.info,  Node: Overfull hboxes,  Next: Printing Japanese and Chinese,  Prev: Preparing for TeX,  Up: Hardcopy with TeX
 
-18.5 Overfull "hboxes"
+19.5 Overfull "hboxes"
 ======================
 
 TeX is sometimes unable to typeset a line within the normal margins.
@@ -4334,14 +4464,14 @@ if you are correcting a draft.
 
    To prevent such a monstrosity from marring your final printout, write
 the following in the beginning of the Texinfo file on a line of its own,
-before the ‘@titlepage’ command:
+before the ‘@maketitle’ or ‘@titlepage’ command:
 
      @finalout
 
 
 File: texinfo.info,  Node: Printing Japanese and Chinese,  Prev: Overfull hboxes,  Up: Hardcopy with TeX
 
-18.6 Printing Japanese and Chinese
+19.6 Printing Japanese and Chinese
 ==================================
 
 Texinfo comes with support files for processing input in the Japanese
@@ -4376,7 +4506,7 @@ page (https://tug.org/xetex/) and the LuaTeX website
 
 File: texinfo.info,  Node: Generic Translator texi2any,  Next: Creating and Installing Info Files,  Prev: Hardcopy with TeX,  Up: Top
 
-19 ‘texi2any’: The Translator for Texinfo
+20 ‘texi2any’: The Translator for Texinfo
 *****************************************
 
 ‘texi2any’ is the generic translator for Texinfo that can produce
@@ -4399,8 +4529,19 @@ behavior based on the name.
 change many aspects of the output.  Beyond that, initialization files
 provide even more control over the final output--nearly anything not
 specified in the Texinfo input file.  Initialization files are written
-in Perl, like the main program, and anything which can be specified on
-the command line can also be specified within a initialization file.
+in Perl, and anything which can be specified on the command line can
+also be specified within a initialization file.
+
+   Two functionally equivalent implementations of ‘texi2any’ can be
+built in GNU Texinfo, one in Perl and another in compiled native code
+(in C). The native code implementation is still experimental.  The Perl
+program can use Perl extension modules in compiled native code, while
+the native code program embeds a Perl interpreter for the parts that
+require Perl.
+
+   In the default case, the Perl implementation is installed.  You can
+select the experimental C implementation instead at build time by
+passing the ‘--enable-using-c-texi2any’ option to ‘configure’.
 
 * Menu:
 
@@ -4416,7 +4557,7 @@ the command line can also be specified within a initialization file.
 
 File: texinfo.info,  Node: Invoking texi2any,  Next: texi2any Environment Variables,  Up: Generic Translator texi2any
 
-19.1 Invoking ‘texi2any’ from a Shell
+20.1 Invoking ‘texi2any’ from a Shell
 =====================================
 
 To process a Texinfo file, invoke ‘texi2any’ followed by the name of the
@@ -4612,11 +4753,26 @@ and would also set the fill column to 70.)
 
 ‘--internal-links=FILE’
      In HTML mode, output a tab-separated file containing three columns:
-     the internal link to an indexed item or item in the table of
-     contents, the name of the index (or table of contents) in which it
-     occurs, and the term which was indexed or entered.  The items are
-     in the natural sorting order for the given element.  This dump can
-     be useful for post-processors.
+     the internal link to an item, the type of the item and the name of
+     the item or the term corresponding to the item which was indexed or
+     entered.
+
+     The items output are:
+     output units
+          Output units are the main unit of output documents.  Output
+          units contain the content associated with a node or a
+          sectioning command.  The item name is the associated node or a
+          sectioning command name.
+     sectioning commands
+          The command name without ‘@’, adjusted for raise/lowersections
+          is prepended to the item name.
+     nodes, anchors and floats
+          The type of the element is the command name without ‘@’.
+     index entries
+          The type of the element is the name of the index.
+
+     The items are in the natural sorting order for the given element.
+     This dump can be useful for post-processors.
 
 ‘--latex’
      Generate LaTeX output.
@@ -4807,9 +4963,18 @@ and would also set the fill column to 70.)
      make it easier to collect the sources of a Texinfo manual.)
 
 ‘--transliterate-file-names’
-     Enable transliteration of non-ASCII characters in node names for
-     the purpose of file name creation.  *Note HTML Xref 8-bit Character
-     Expansion::.
+     Enable transliteration of non-ASCII characters in node and
+     sectioning commands names for the purpose of file name and
+     sectioning commands identifiers creation.  The file names and
+     identifiers obtained that way are platform and processor dependent.
+     *Note HTML Xref 8-bit Character Expansion::.
+
+     Redirection files for anchors and nodes are not affected, therefore
+     if ‘--node-files’ is enabled, files with non-translitered names are
+     created too.  It is recommended to have non-translitered file names
+     created for nodes such that cross-references to the generated
+     manual succeed.  *Note --node-files::.  *Note HTML Xref
+     Configuration::.
 
 ‘-U VAR’
      Cause VAR to be undefined.  This is equivalent to ‘@clear VAR’ in
@@ -4834,7 +4999,7 @@ and would also set the fill column to 70.)
 
 File: texinfo.info,  Node: texi2any Environment Variables,  Next: texi2any Printed Output,  Prev: Invoking texi2any,  Up: Generic Translator texi2any
 
-19.2 Environment Variables Recognized by ‘texi2any’
+20.2 Environment Variables Recognized by ‘texi2any’
 ===================================================
 
 ‘texi2any’ also reads the environment variable ‘TEXINFO_OUTPUT_FORMAT’
@@ -4846,22 +5011,22 @@ option.  The value should be one of:
    If not set or otherwise specified, Info output is the default.
 
    ‘TEXINFO_OUTPUT_FORMAT’ may take some other special values, which do
-not correspond to any command-line settable output format (*note
-Customization Variables and Options::).
+not correspond to any command-line settable output format (*note Output
+Format Selection::).
 
    The customization variable of the same name is also read; if set,
 that overrides an environment variable setting, but not a command-line
-option.  *Note Customization Variables and Options::.
+option.  *Note Output Format Selection::.
 
-   You can control ‘texi2any’'s use of Perl extension modules by setting
-the ‘TEXINFO_XS’ environment variable.  These modules are compiled
-native code that the interpreted Perl code can use.  Ideally, these
-extension modules should just work, and the only noticeable difference
-they should make is that ‘texi2any’ finishes running sooner.  However,
-you can use this environment variable for the purposes of
-troubleshooting: for example, if you have problems with the output of
-‘texi2any’ varying depending on whether the extension modules are in
-use.
+   You can control the Perl ‘texi2any’ implementation's use of Perl
+extension modules by setting the ‘TEXINFO_XS’ environment variable.
+These modules are compiled native code that the interpreted Perl code
+can use.  Ideally, these extension modules should just work, and the
+only noticeable difference they should make is that ‘texi2any’ finishes
+running sooner.  However, you can use this environment variable for the
+purposes of troubleshooting: for example, if you have problems with the
+output of ‘texi2any’ varying depending on whether the extension modules
+are in use.
 
    The following values of ‘TEXINFO_XS’ are recognized by ‘texi2any’:
 
@@ -4874,6 +5039,10 @@ use.
      message before falling back to the interpreted Perl
      implementations.
 
+‘required’
+     Try to load extension modules, and if this fails, give a message
+     and abort.
+
 ‘debug’
      Try to load extension modules, printing many messages while doing
      so.
@@ -4881,17 +5050,49 @@ use.
 ‘omit’
      Do not use extension modules.
 
-   Set ‘TEXINFO_XS_PARSER’ to ‘0’ to disable the use of the native code
-implementation of the parser module.  This is the part of ‘texi2any’
-that converts Texinfo input into an internal tree format used for
-further processing into output formats.  This may be useful for working
-around bugs or incompatibilities between the native code implementation
-and the implementation in pure Perl code.
+   You can disable the use of the native code implementation in the Perl
+‘texi2any’ implementation for the main processing steps more finely.  If
+native code modules are not used for a step, they cannot be used for the
+following steps.  Three steps are distinguished, each associated with an
+environment variable:
+
+_parsing_
+     Corresponds to the conversion of Texinfo input into an internal
+     tree format used for further processing.  Set ‘TEXINFO_XS_PARSER’
+     to ‘0’ to disable the use of the native code implementation of the
+     parser module.
+_structure_
+     Corresponds to the determination of sectioning and node structures.
+     Set ‘TEXINFO_XS_STRUCTURE’ to ‘0’ to disable the use of the native
+     code implementation of Perl modules in that step.
+_conversion_
+     Set ‘TEXINFO_XS_CONVERT’ to ‘0’ to disable the use of the native
+     code for conversion of the tree to output format.  Note that many
+     output formats do not have a native code implementation for this
+     step.
+
+   This may be useful for working around bugs or incompatibilities
+between the native code implementation and the implementation in pure
+Perl code.
+
+   The C ‘texi2any’ implementation uses only native code for the
+_parsing_ and _structure_ steps.  For the _conversion_ step, native code
+is used if possible.  If Perl code is called, the program always try to
+load available Perl extension modules.  Failing to load an extension is
+reported and the program aborts.  Setting ‘TEXINFO_XS’ to ‘debug’ may
+still be useful to get more information.  Setting ‘TEXINFO_XS’ to ‘omit’
+with the C ‘texi2any’ implementation is an error.
+
+   You can control the C ‘texi2any’ implementation's use of embedded
+Perl, by setting the ‘TEXINFO_C_EMBED_PERL’ environment variable to ‘0’
+to disable the use of embedded Perl.  Set with care, as HTML
+customization initialization files, conversion to most output formats
+and optimal index sorting require Perl.
 
 
 File: texinfo.info,  Node: texi2any Printed Output,  Next: Customization Variables,  Prev: texi2any Environment Variables,  Up: Generic Translator texi2any
 
-19.3 ‘texi2any’ Printed Output
+20.3 ‘texi2any’ Printed Output
 ==============================
 
 To justify the name Texinfo-to-_any_, ‘texi2any’ has basic support for
@@ -4939,7 +5140,7 @@ Multiple Formats::).  As you might guess, the default is ‘texi2dvi’.
 
 File: texinfo.info,  Node: Customization Variables,  Next: Internationalization of Document Strings,  Prev: texi2any Printed Output,  Up: Generic Translator texi2any
 
-19.4 Customization Variables
+20.4 Customization Variables
 ============================
 
      Warning: These customization variable names and meanings may change
@@ -4980,6 +5181,7 @@ special "undefined" Perl value.
 
 * Commands: Customization Variables for @-Commands.
 * Options:  Customization Variables and Options.
+* Format:   Output Format Selection.
 * Global:   Global Customization Variables.
 * Info:     Info and Plaintext Customization Variables.
 * LaTeX:    LaTeX Customization Variables.
@@ -4989,7 +5191,7 @@ special "undefined" Perl value.
 
 File: texinfo.info,  Node: Customization Variables for @-Commands,  Next: Customization Variables and Options,  Up: Customization Variables
 
-19.4.1 Customization Variables for @-Commands
+20.4.1 Customization Variables for @-Commands
 ---------------------------------------------
 
 Each of the following @-commands has an associated customization
@@ -4997,7 +5199,7 @@ variable with the same name (minus the leading ‘@’):
 
      @afivepaper            @afourpaper        @afourlatex
      @afourwide             @allowcodebreaks   @bsixpaper
-     @contents              @clickstyle        @codequotebacktick
+     @contents              @codequotebacktick
      @codequoteundirected   @deftypefnnewline  @documentdescription
      @documentencoding      @documentlanguage  @evenfooting
      @evenfootingmarks      @evenheading       @evenheadingmarks
@@ -5023,9 +5225,9 @@ example, for HTML for ‘documentdescription’.
 not be passed on to TeX.
 
 
-File: texinfo.info,  Node: Customization Variables and Options,  Next: Global Customization Variables,  Prev: Customization Variables for @-Commands,  Up: Customization Variables
+File: texinfo.info,  Node: Customization Variables and Options,  Next: Output Format Selection,  Prev: Customization Variables for @-Commands,  Up: Customization Variables
 
-19.4.2 Customization Variables and Options
+20.4.2 Customization Variables and Options
 ------------------------------------------
 
 The following table gives the customization variables associated with
@@ -5060,10 +5262,16 @@ Option                               Variable
 the same as specifying the ‘--OPT=foo’ if the option takes an argument,
 or ‘--OPT’ if not.
 
-   In addition, the customization variable ‘TEXINFO_OUTPUT_FORMAT’
-allows specifying what ‘texi2any’ outputs, either one of the usual
-output formats that can be specified with options, or various other
-forms:
+
+File: texinfo.info,  Node: Output Format Selection,  Next: Global Customization Variables,  Prev: Customization Variables and Options,  Up: Customization Variables
+
+20.4.3 Output Format Selection
+------------------------------
+
+The customization variable ‘TEXINFO_OUTPUT_FORMAT’ takes the value of
+the format output by ‘texi2any’.  This can be one of the usual output
+formats that can be specified with options, or various other special
+output formats:
 
 ‘docbook’
 ‘dvi’
@@ -5116,12 +5324,12 @@ forms:
      ‘detexinfo’ script setting this is in the ‘util’ directory of the
      Texinfo source as an example.  It's one line:
 
-          exec texi2any -c TEXINPUT_OUTPUT_FORMAT=textcontent "$@"
+          exec texi2any -c TEXINFO_OUTPUT_FORMAT=textcontent "$@"
 
 
-File: texinfo.info,  Node: Global Customization Variables,  Next: Info and Plaintext Customization Variables,  Prev: Customization Variables and Options,  Up: Customization Variables
+File: texinfo.info,  Node: Global Customization Variables,  Next: Info and Plaintext Customization Variables,  Prev: Output Format Selection,  Up: Customization Variables
 
-19.4.3 Global Customization Variables
+20.4.4 Global Customization Variables
 -------------------------------------
 
 This table gives the customization variables which affect the global
@@ -5136,7 +5344,7 @@ behavior of ‘texi2any’.
      Warn if the node pointers (either explicitly or automatically set)
      are not consistent with the order of node menu entries.  This is a
      more thorough structure check than that provided by
-     ‘CHECK_MISSING_MENU_ENTRY’.  Off by default.
+     ‘CHECK_MISSING_MENU_ENTRY’.  On by default.
 
 ‘COLLATION_LANGUAGE’
      By default, ‘texi2any’ sorts document indices according to the
@@ -5160,12 +5368,17 @@ behavior of ‘texi2any’.
      below.
 
 ‘COMMAND_LINE_ENCODING’
-     Encoding used to decode command-line arguments.  Default is based
-     on the locale encoding.  This may affect file names inserted into
-     output files or error messages printed by the program.
+     Encoding used to decode and encode command-line arguments.  Default
+     is based on the locale encoding.  This may affect file names
+     inserted into output files or error messages printed by the
+     program.
 
      Note that some file and directory names from the command line may
      not be decoded immediately, and may not be decoded at all.
+
+     It is also used to encode command-line argument passed to commands
+     called from ‘texi2any’.  For example, ‘latex2html’ will be called
+     from ‘texi2any’ if ‘HTML_MATH’ is set to ‘l2h’.
 
 ‘CPP_LINE_DIRECTIVES’
      Recognize ‘#line’ directives in a "preprocessing" pass (*note
@@ -5204,6 +5417,11 @@ behavior of ‘texi2any’.
      also the ‘COLLATION_LANGUAGE’ variable, described above.  (*Note
      @documentlanguage::.)
 
+‘DUMP_STRUCTURE’
+     For debugging.  If set, the tree constructed upon parsing a Texinfo
+     document and determining the document structure is output to the
+     file; if set to ‘-’ output to standard error.  Default false.
+
 ‘DUMP_TEXI’
      For debugging.  If set, no conversion is done, only parsing and
      macro expansion.  If the option ‘--macro-expand’ is set, the
@@ -5212,14 +5430,18 @@ behavior of ‘texi2any’.
 
 ‘DUMP_TREE’
      For debugging.  If set, the tree constructed upon parsing a Texinfo
-     document is output to standard error; default false.
+     document is output to the file; if set to ‘-’ output to standard
+     error.  For backward compatibility, for one release, also output to
+     standard error if set to ‘1’.  Default false.
 
 ‘FORMAT_MENU’
      If set to ‘menu’, output Texinfo menus.  This is the default for
      Info.  ‘sectiontoc’ is the default setting for HTML, where instead
      of the contents of ‘@menu’ blocks being output, a list of
-     subordinate sections is output in each node.  If set to ‘nomenu’,
-     do not output menus.
+     subordinate sections is output in each node.  Set to
+     ‘menu_no_detailmenu’ instead of ‘menu’ in HTML if you want menus
+     but no automatically generated ‘@detailmenu’ in the Top node master
+     menu.  If set to ‘nomenu’, do not output menus.
 
      This variable is set to ‘nomenu’ when generating DocBook, or when
      ‘--no-headers’ is specified.
@@ -5248,10 +5470,6 @@ behavior of ‘texi2any’.
 ‘MESSAGE_ENCODING’
      Encoding used to encode messages output by ‘texi2any’.  Default is
      based on the locale encoding.
-
-     It is also used for command-line argument passed to commands called
-     from ‘texi2any’.  For example, ‘latex2html’ will be called from
-     ‘texi2any’ if ‘HTML_MATH’ is set to ‘l2h’.
 
 ‘NO_INDEX’
      If set, index entries are not recorded and @-commands related to
@@ -5314,16 +5532,23 @@ behavior of ‘texi2any’.
      word counts instead of line counts; default false.
 
 ‘TEST’
-     If set to true, some variables which are normally dynamically
-     generated anew for each run (date, program name, version) are set
-     to fixed and given values.  This is useful to compare the output to
-     a reference file, as is done for the tests.  The default is false.
+     If set to a positive integer, some variables which are normally
+     dynamically generated anew for each run (date, program name,
+     version) are set to fixed and given values.  Some file names may
+     also have the directory part removed.  Also code that gives more
+     reproducible output may be selected.  This is useful to compare the
+     output to a reference file, as is done for the tests.  Features not
+     selected in the default case but interesting for tests are also
+     enabled.  For example, code related to memory release and checks on
+     released memory.  If the value is higher, more checks are enabled,
+     which may require additional Perl modules installation.  The
+     default is undef.
 
 ‘TEXINFO_OUTPUT_FORMAT’
      The generated output format.  Set from command line with options
      such as ‘--html’, as the ‘TEXINFO_OUTPUT_FORMAT’ environment
      variable value (*note texi2any Environment Variables::) or as a
-     customization option.  *Note Customization Variables and Options::
+     customization option.  *Note Output Format Selection::
 
      The value set in the ‘TEXINFO_OUTPUT_FORMAT’ variable is in general
      the same as the name used to set the format, but not always.  If
@@ -5420,12 +5645,12 @@ behavior of ‘texi2any’.
 
 ‘USE_UNIDECODE’
      If set to false, do not use the ‘Text::Unidecode’ Perl module to
-     transliterate more characters; default true.
+     transliterate more characters from Perl code; default true.
 
 
 File: texinfo.info,  Node: Info and Plaintext Customization Variables,  Next: LaTeX Customization Variables,  Prev: Global Customization Variables,  Up: Customization Variables
 
-19.4.4 Info and Plaintext Customization Variables
+20.4.5 Info and Plaintext Customization Variables
 -------------------------------------------------
 
 This table gives the customization variables which apply to Info and
@@ -5445,7 +5670,7 @@ Plaintext formats only.
      sequences.  Off by default.
 
 ‘ASCII_PUNCTUATION’
-     Avoid any unncessary or gratuitious non-ASCII, UTF-8 sequences in
+     Avoid any unnecessary or gratuitous non-ASCII, UTF-8 sequences in
      the output.  Implies both ‘ASCII_DASHES_AND_QUOTES’ and
      ‘ASCII_GLYPH’ and additionally affects the output of commands such
      as ‘@samp’ which output quotation marks.
@@ -5475,6 +5700,23 @@ Plaintext formats only.
      readers can still relatively easily find their way to the node in
      question.
 
+‘INFO_MATH_IMAGES’
+     (Experimental.)  If set, convert the contents of ‘@math’ and
+     ‘@displaymath’ into images, and reference these in the produced
+     Info file.  This variable requires a working TeX installation, the
+     ‘preview’ package of LaTeX, as well as the ‘dvipng’ program.  It
+     may be suitable for math-heavy documents that are unlikely to be
+     viewed in a text terminal.
+
+     This feature is marked as experimental as it would require extra
+     support in Info-viewing programs (currently, only the Info mode of
+     Emacs) to view the images correctly.  The images should be visible
+     with existing versions of Emacs, but they may be the wrong size or
+     appear misaligned with surrounding text.  It is possible that we
+     will change the output for this option given further feedback.
+     *Note Info Format Image:: for more details about how images are
+     currently output with this option.
+
 ‘INFO_SPECIAL_CHARS_QUOTE’
      If set, whenever there are problematic characters for Info output
      in places such as node names or menu items, surround the part of
@@ -5499,7 +5741,7 @@ Plaintext formats only.
 
 File: texinfo.info,  Node: LaTeX Customization Variables,  Next: Other Formats Customization Variables,  Prev: Info and Plaintext Customization Variables,  Up: Customization Variables
 
-19.4.5 LaTeX Customization Variables
+20.4.6 LaTeX Customization Variables
 ------------------------------------
 
      warning: LaTeX output customization is experimental.  Nothing is
@@ -5555,7 +5797,7 @@ output only.
 
 File: texinfo.info,  Node: Other Formats Customization Variables,  Next: Customization Variables for Multiple Formats,  Prev: LaTeX Customization Variables,  Up: Customization Variables
 
-19.4.6 Other Formats Customization Variables
+20.4.7 Other Formats Customization Variables
 --------------------------------------------
 
 This table gives the customization which apply to specific formats only,
@@ -5582,7 +5824,7 @@ section.
 
 File: texinfo.info,  Node: Customization Variables for Multiple Formats,  Prev: Other Formats Customization Variables,  Up: Customization Variables
 
-19.4.7 Customization Variables for Multiple Formats
+20.4.8 Customization Variables for Multiple Formats
 ---------------------------------------------------
 
 This table gives the customization which apply to multiple formats.
@@ -5625,9 +5867,9 @@ This table gives the customization which apply to multiple formats.
      For DocBook, ‘NO_TOP_NODE_OUTPUT’ is set to true.  Setting
      ‘NO_TOP_NODE_OUTPUT’ to false causes the Top node content to be
      output.  It is not recommended to output the Top node in DocBook as
-     the title and copying informations are always output.  This option
-     is kept for DocBook for compatibility, as before 2022 the Top node
-     was output in DocBook.  It could be removed in the future.
+     the title and copying texts are always output.  This option is kept
+     for DocBook for compatibility, as before 2022 the Top node was
+     output in DocBook.  It could be removed in the future.
 
 ‘OPEN_QUOTE_SYMBOL’
      When an opening quote is needed, e.g., for ‘@samp’ output, use the
@@ -5665,7 +5907,7 @@ This table gives the customization which apply to multiple formats.
      sectioning command is associated with a previous node; they both
      together make up the output unit.
 
-     For Plaintext and HTML. Preferentially use nodes to decide where
+     For Plaintext and HTML.  Preferentially use nodes to decide where
      output units are separated if ‘USE_NODES’ is set.  If set to false,
      preferentially use sectioning to decide where output units are
      separated.  The default is true.
@@ -5677,7 +5919,7 @@ This table gives the customization which apply to multiple formats.
 
 File: texinfo.info,  Node: Internationalization of Document Strings,  Next: Invoking pod2texi,  Prev: Customization Variables,  Up: Generic Translator texi2any
 
-19.5 Internationalization of Document Strings
+20.5 Internationalization of Document Strings
 =============================================
 
 ‘texi2any’ writes fixed strings into the output document at various
@@ -5746,7 +5988,7 @@ available if needed.  It is also possible to use the system
 
 File: texinfo.info,  Node: Invoking pod2texi,  Next: texi2html,  Prev: Internationalization of Document Strings,  Up: Generic Translator texi2any
 
-19.6 Invoking ‘pod2texi’: Convert Pod to Texinfo
+20.6 Invoking ‘pod2texi’: Convert Pod to Texinfo
 ================================================
 
 The ‘pod2texi’ program translates Perl Pod documentation file(s) to
@@ -5769,7 +6011,7 @@ example of ‘pod2texi’ use, as it is converted from Pod using ‘pod2texi’.
 
 File: texinfo.info,  Node: pod2texi manual page,  Up: Invoking pod2texi
 
-19.6.1 pod2texi
+20.6.1 pod2texi
 ---------------
 
 pod2texi NAME
@@ -5918,7 +6160,7 @@ Texinfo home page: <https://www.gnu.org/software/texinfo/>
 pod2texi COPYRIGHT AND LICENSE
 ..............................
 
-Copyright 2012-2024 Free Software Foundation, Inc.
+Copyright 2012-2026 Free Software Foundation, Inc.
 
    This program is free software; you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by the
@@ -5935,7 +6177,7 @@ Patrice Dumas <bug-texinfo@gnu.org>.
 
 File: texinfo.info,  Node: texi2html,  Prev: Invoking pod2texi,  Up: Generic Translator texi2any
 
-19.7 ‘texi2html’: Ancestor of ‘texi2any’
+20.7 ‘texi2html’: Ancestor of ‘texi2any’
 ========================================
 
 Conceptually, the ‘texi2html’ program is the parent of today's
@@ -6004,7 +6246,7 @@ Texinfo source repository.
 
 File: texinfo.info,  Node: Creating and Installing Info Files,  Next: Generating HTML,  Prev: Generic Translator texi2any,  Up: Top
 
-20 Creating and Installing Info Files
+21 Creating and Installing Info Files
 *************************************
 
 This chapter gives some information on the Info output and describes how
@@ -6023,7 +6265,7 @@ technical specification of the Info format.
 
 File: texinfo.info,  Node: Installing an Info File,  Next: Tag and Split Files,  Up: Creating and Installing Info Files
 
-20.1 Installing an Info File
+21.1 Installing an Info File
 ============================
 
 Info files are usually kept in the ‘info’ directory.  You can read Info
@@ -6043,7 +6285,7 @@ Emacs.  (*Note (info)Top::, for an introduction to Info.)
 
 File: texinfo.info,  Node: Directory File,  Next: New Info File,  Up: Installing an Info File
 
-20.1.1 The Directory File ‘dir’
+21.1.1 The Directory File ‘dir’
 -------------------------------
 
 For Info to work, the ‘info’ directory must contain a file that serves
@@ -6088,7 +6330,7 @@ large sample ‘dir’ file.
 
 File: texinfo.info,  Node: New Info File,  Next: Other Info Directories,  Prev: Directory File,  Up: Installing an Info File
 
-20.1.2 Listing a New Info File
+21.1.2 Listing a New Info File
 ------------------------------
 
 To add a new Info file to your system, you must write a menu entry to
@@ -6117,7 +6359,7 @@ as well.
 
 File: texinfo.info,  Node: Other Info Directories,  Next: Installing Dir Entries,  Prev: New Info File,  Up: Installing an Info File
 
-20.1.3 Info Files in Other Directories
+21.1.3 Info Files in Other Directories
 --------------------------------------
 
 If an Info file is not in the ‘info’ directory, there are three ways to
@@ -6188,7 +6430,7 @@ change the ‘Info-directory-list’ variable.  For example:
 
 File: texinfo.info,  Node: Installing Dir Entries,  Next: Invoking install-info,  Prev: Other Info Directories,  Up: Installing an Info File
 
-20.1.4 Installing Info Directory Files
+21.1.4 Installing Info Directory Files
 --------------------------------------
 
 When you install an Info file onto your system, you can use the program
@@ -6198,10 +6440,19 @@ Info file into its proper installed location.
 
    In order for the Info file to work with ‘install-info’, you include
 the commands ‘@dircategory’ and ‘@direntry’...‘@end direntry’ in the
-Texinfo source file.  Use ‘@direntry’ to specify the menu entries to add
-to the Info directory file.  Use ‘@dircategory’ to specify a category
-for the manual, which determines which part of the Info directory to put
-it in.  *Note Directory Category::.
+Texinfo source file.
+
+   Use ‘@dircategory’ to specify a category for the manual, which
+determines which part of the Info directory to put it in.  (*Note
+Directory Category::.)  Use ‘@direntry’ to specify the menu entry, or
+entries, to add to the Info directory file.  Some manuals (such as the
+manual you are reading now, or that of GNU Coreutils; *note
+(coreutils)Top::) will have several entries.  It is typical to have one
+dir entry for each program that a package installs, usually to the
+program's 'Invoking' node.  This lets users easily find the
+documentation for the different programs they can run.  Likewise, a
+manual for a C library may install a dir entry for each function it
+provides.
 
    Here is how these commands are used in this manual:
 
@@ -6241,15 +6492,10 @@ options in *note Invoking install-info::.
 usage specifies the 'current' category; any subsequent ‘@direntry’
 commands will add to that category.
 
-   Each 'Invoking' node for every program installed should have a
-corresponding ‘@direntry’.  This lets users easily find the
-documentation for the different programs they can run, as with the
-traditional ‘man’ system.
-
 
 File: texinfo.info,  Node: Invoking install-info,  Prev: Installing Dir Entries,  Up: Installing an Info File
 
-20.1.5 Invoking ‘install-info’
+21.1.5 Invoking ‘install-info’
 ------------------------------
 
 ‘install-info’ inserts menu entries from an Info file into the top-level
@@ -6427,7 +6673,7 @@ exist, ‘install-info’ tries to open ‘DIR-FILE.gz’, ‘DIR-FILE.xz’,
 
 File: texinfo.info,  Node: Tag and Split Files,  Next: Info Format FAQ,  Prev: Installing an Info File,  Up: Creating and Installing Info Files
 
-20.2 Tag Files and Split Files
+21.2 Tag Files and Split Files
 ==============================
 
 Info files always contain a “tag table”, to be able to jump to nodes
@@ -6499,7 +6745,7 @@ the nodes, see *note Using Info-validate::.
 
 File: texinfo.info,  Node: Info Format FAQ,  Prev: Tag and Split Files,  Up: Creating and Installing Info Files
 
-20.3 Info Format FAQ
+21.3 Info Format FAQ
 ====================
 
 Here are some questions that have been frequently asked on the project
@@ -6595,7 +6841,7 @@ Can the Info format be extended to support fonts, colors or reflowable text?
 
 File: texinfo.info,  Node: Generating HTML,  Next: @-Command Details,  Prev: Creating and Installing Info Files,  Up: Top
 
-21 Generating HTML
+22 Generating HTML
 ******************
 
 ‘texi2any’ generates Info output by default, but given the ‘--html’
@@ -6633,7 +6879,7 @@ customization files is in a separate manual.  *Note (texi2any_api)Top::.
 
 File: texinfo.info,  Node: HTML Translation,  Next: HTML Splitting,  Up: Generating HTML
 
-21.1 HTML Translation
+22.1 HTML Translation
 =====================
 
 The HTML generated by ‘texi2any’ generates standard HTML output.  The
@@ -6677,7 +6923,7 @@ dropped...).
 
 File: texinfo.info,  Node: HTML Splitting,  Next: HTML CSS,  Prev: HTML Translation,  Up: Generating HTML
 
-21.2 HTML Splitting
+22.2 HTML Splitting
 ===================
 
 When splitting output at nodes (which is the default), ‘texi2any’ writes
@@ -6705,8 +6951,8 @@ support cross-references to that manual (*note HTML Xref::).
 
    When splitting, the HTML output files are written into a
 subdirectory.  The subdirectory name is derived from the base name (that
-is, any extension is removed), with ‘_html’ postpended.  For example,
-HTML output for ‘gcc.texi’ would be written into a subdirectory named
+is, any extension is removed), with ‘_html’ appended.  For example, HTML
+output for ‘gcc.texi’ would be written into a subdirectory named
 ‘gcc_html/’.  The subdirectory name is based on ‘@setfilename’ or on the
 input file name (*note Setting the Output File Name::).
 
@@ -6721,7 +6967,7 @@ input file name as a last resort (*note Setting the Output File Name::).
 
 File: texinfo.info,  Node: HTML CSS,  Next: @documentdescription,  Prev: HTML Splitting,  Up: Generating HTML
 
-21.3 HTML CSS
+22.3 HTML CSS
 =============
 
 Cascading Style Sheets (CSS) is an Internet standard for influencing the
@@ -6812,7 +7058,7 @@ the built-in default CSS rules on the standard output and exit, like:
 
 File: texinfo.info,  Node: @documentdescription,  Next: Generating EPUB,  Prev: HTML CSS,  Up: Generating HTML
 
-21.4 ‘@documentdescription’: Summary Text
+22.4 ‘@documentdescription’: Summary Text
 =========================================
 
 When producing HTML output for a document, a ‘<meta>’ element is written
@@ -6832,7 +7078,7 @@ This will produce the following output in the ‘<head>’ of the HTML:
 
 File: texinfo.info,  Node: Generating EPUB,  Next: Syntax Highlighting,  Prev: @documentdescription,  Up: Generating HTML
 
-21.5 Generating EPUB
+22.5 Generating EPUB
 ====================
 
 EPUB is a format designed for reading electronic books on portable
@@ -6863,7 +7109,7 @@ customization variable to 1.
 
 File: texinfo.info,  Node: EPUB Output File and Directory,  Next: EPUB Cross-References,  Up: Generating EPUB
 
-21.5.1 Container Directory and Output Files
+22.5.1 Container Directory and Output Files
 -------------------------------------------
 
 A directory containing the files and directories needed for the EPUB
@@ -6900,7 +7146,7 @@ left after the final EPUB file has been generated if
 
 File: texinfo.info,  Node: EPUB Cross-References,  Next: EPUB Conformance,  Prev: EPUB Output File and Directory,  Up: Generating EPUB
 
-21.5.2 EPUB Cross-References
+22.5.2 EPUB Cross-References
 ----------------------------
 
 The EPUB format does not support references from an EPUB file to another
@@ -6915,7 +7161,7 @@ unwanted, set ‘CHECK_HTMLXREF’ to 0.
 
 File: texinfo.info,  Node: EPUB Conformance,  Next: EPUB HTML,  Prev: EPUB Cross-References,  Up: Generating EPUB
 
-21.5.3 Achieving strict EPUB conformance
+22.5.3 Achieving strict EPUB conformance
 ----------------------------------------
 
 By default, ‘texi2any’ produces EPUB expected by conformance checkers as
@@ -6934,7 +7180,7 @@ achieve full conformance to:
 
 File: texinfo.info,  Node: EPUB HTML,  Prev: EPUB Conformance,  Up: Generating EPUB
 
-21.5.4 HTML Generated for EPUB
+22.5.4 HTML Generated for EPUB
 ------------------------------
 
 The HTML generated for EPUB is XHTML conformant, UTF-8 encoded, and
@@ -6961,35 +7207,48 @@ with any customization set by the user.
 
 File: texinfo.info,  Node: Syntax Highlighting,  Next: HTML Xref,  Prev: Generating EPUB,  Up: Generating HTML
 
-21.6 Code Examples Syntax Highlighting in HTML
+22.6 Code Examples Syntax Highlighting in HTML
 ==============================================
 
-     Warning: Source highlighting is experimental; feedback is welcomed.
-     The syntax of ‘HIGHLIGHT_SYNTAX’ is very likely to change in future
-     release.
+You can use the ‘HIGHLIGHT_SYNTAX’ variable for syntax highlighting of
+source code in ‘@example’ blocks for the HTML output, with the help of
+external software.  You can set ‘HIGHLIGHT_SYNTAX’ to one of several
+special values:
 
-   Support for source code syntax highlighting is available in
-‘texi2any’ for the HTML output, with the help of external software.
-This feature is turned on by setting ‘HIGHLIGHT_SYNTAX’.  Source code
-highlighting is set up for ‘@example’ blocks.  The language specified
-for syntax highlighting is the first argument on the ‘@example’ line
-(*note @example::), or ‘HIGHLIGHT_SYNTAX_DEFAULT_LANGUAGE’ if set and
-there is no first argument.
-
-   The ‘HIGHLIGHT_SYNTAX’ value determines the command used for
-highlighting:
 ‘highlight’
      Use ‘highlight’ from
-     <http://www.andre-simon.de/doku/highlight/en/highlight.php>;
+     <http://www.andre-simon.de/doku/highlight/en/highlight.php>.
 ‘pygments’
-     Use ‘pygmentize’ from <https://pygments.org/>;
+     Use ‘pygmentize’ from <https://pygments.org/>.
 ‘source-highlight’
      Use ‘source-highlight’ (*note (source-highlight)Top::).
+
+   The first argument on an ‘@example’ line (*note @example::) gives the
+name of the language used for syntax highlighting.  ‘@example’ blocks
+without such an argument are only highlighted if
+‘HIGHLIGHT_SYNTAX_DEFAULT_LANGUAGE’ if set, which variable gives the
+language to use for highlighting such blocks.
+
+   If you use a value for ‘HIGHLIGHT_SYNTAX’ that is not listed above,
+it is a template for a command line that is executed to highlight code.
+This gives you more control over the exact command-line options used for
+the highlighting program, and allows you use other programs than those
+listed above.  In this template, the name of the highlighted language is
+substituted for occurrences of ‘%l’, and ‘%’ is substituted for ‘%%’.
+‘texi2any’ passes the content of each ‘@example’ block (converted to
+simple text) on standard input, and the highlighted HTML is read from
+the standard output.
+
+   For example, if you set ‘HIGHLIGHT_SYNTAX’ to ‘colorcode -l=%l’ and
+there is an ‘@example C++’ block in the document, the ‘colorcode -l=C++’
+command line is executed with the ‘@example’ block passed to the
+standard input of the executed command, and the result is read from the
+standard output of the executed command.
 
 
 File: texinfo.info,  Node: HTML Xref,  Next: HTML Output Customization,  Prev: Syntax Highlighting,  Up: Generating HTML
 
-21.7 HTML Cross-references
+22.7 HTML Cross-references
 ==========================
 
 Cross-references between Texinfo manuals in HTML format become standard
@@ -7014,290 +7273,6 @@ contained in one file, and a “split” manual has a file for each node.
 * Node Expansion:    HTML Xref Node Name Expansion.
 * Command Expansion: HTML Xref Command Expansion.
 * 8-bit Expansion:   HTML Xref 8-bit Character Expansion.
-* Configuration:     HTML Xref Configuration.  ‘htmlxref.cnf’.
-
-
-File: texinfo.info,  Node: HTML Xref Link Basics,  Next: HTML Xref Node Name Expansion,  Up: HTML Xref
-
-21.7.1 HTML Cross-reference Link Basics
----------------------------------------
-
-For our purposes, an HTML link consists of four components: a host name,
-a directory part, a file part, and a target part.  We always assume the
-‘http’ protocol.  For example:
-
-     http://HOST/DIR/FILE.html#TARGET
-
-   The information to construct a link comes from the node name and
-manual name in the cross-reference command in the Texinfo source (*note
-Cross References::), and from “external information” (*note HTML Xref
-Configuration::).
-
-   In the usual case of HTML manuals published on the World Wide Web, in
-order to have working cross-references, external information is required
-to define the values of HOST and DIR.  This is detailed later on (*note
-HTML Xref Configuration::).
-
-   If no external information is available for a manual, then defaults
-are used for HOST and DIR which correspond to cross-reference links
-among a collection of manuals located side-by-side on a single host.  In
-this case, HOST is hardwired to be the local host.  This could either be
-the literal string ‘localhost’, or be omitted entirely along with
-‘http://’, according to the rules for HTML links.
-
-   The DIR and FILE parts depend both on the relative split/mono nature
-of the manual being processed, and on the manual to which the
-cross-reference refers:
-
-   • If the present manual is split, and the referent manual is also
-     split, the directory is ‘../REFERENT_html/’ and the file is the
-     expanded node name (described later).
-
-   • If the present manual is split, and the referent manual is mono,
-     the directory is ‘../’ and the file is ‘REFERENT.html’.
-
-   • If the present manual is mono, and the referent manual is split,
-     the directory is ‘REFERENT_html/’ and the file is the expanded node
-     name.
-
-   • If the present manual is mono, and the referent manual is also
-     mono, the directory is ‘./’ (or just the empty string), and the
-     file is ‘REFERENT.html’.
-
-   The underlying idea is that there is one directory for Texinfo
-manuals in HTML, and a given MANUAL is either available as a monolithic
-file ‘MANUAL.html’, or as a split subdirectory ‘MANUAL_html/*.html’.
-
-   Another rule, which only holds for file names, is that base file
-names are truncated to 245 characters to allow for an extension to be
-appended and still comply with the 255-character limit which is common
-to many filesystems.  Although technically this can be changed with the
-‘BASEFILENAME_LENGTH’ customization variable (*note File Names and Links
-Customization for HTML::), doing so would make cross-manual references
-to such nodes invalid.
-
-   Any directory part in the file name argument of the source cross
-reference command is ignored.  Thus, ‘@xref{,,,../foo}’ and
-‘@xref{,,,foo}’ both use ‘foo’ as the manual name.  This is because any
-such attempted hardwiring of the directory is very unlikely to be useful
-for all the output formats that use the manual name.
-
-   Finally, the TARGET part is always the expanded node name.
-
-   Whether the present manual is output as split or mono is determined
-by how you run ‘texi2any’; the default is to split, with the
-‘--no-split’ option overriding this.
-
-   By default, ‘texi2any’ generates links to a referent manual using the
-same form as as the present manual: if the present manual is generated
-as split, then links to other manuals are to their split forms by
-default; likewise for mono output.
-
-   However, the form of the referent manual (mono or split) should
-usually be specified in a configuation file (*note HTML Xref
-Configuration::).  This ensures that there is no mismatch between the
-format of the referent manual that the generating software assumes, and
-the format it's actually present in.
-
-
-File: texinfo.info,  Node: HTML Xref Node Name Expansion,  Next: HTML Xref Command Expansion,  Prev: HTML Xref Link Basics,  Up: HTML Xref
-
-21.7.2 HTML Cross-reference Node Name Expansion
------------------------------------------------
-
-As mentioned in the previous section, the key part of the HTML cross
-reference algorithm is the conversion of node names in the Texinfo
-source into strings suitable for XHTML identifiers and file names.  The
-restrictions are similar for each: plain ASCII letters, numbers, and the
-‘-’ and ‘_’ characters are all that can be used.  (Although HTML anchors
-can contain most characters, XHTML is more restrictive.)
-
-   Cross-references in Texinfo can refer either to nodes, anchors (*note
-@anchor::) or float labels (*note @float::).  However, anchors and float
-labels are treated identically to nodes in this context, so we'll
-continue to say "node" names for simplicity.
-
-   A special exception: the Top node (*note The Top Node::) is always
-mapped to the file ‘index.html’, to match web server software.  However,
-the HTML _target_ is ‘Top’.  Thus (in the split case):
-
-     @xref{Top,,, emacs, The GNU Emacs Manual}.
-     ⇒ <a href="../emacs_html/index.html#Top">
-
-  1. The standard ASCII letters (a-z and A-Z) are not modified.  All
-     other characters may be changed as specified below.
-
-  2. The standard ASCII numbers (0-9) are not modified except when a
-     number is the first character of the node name.  In that case, see
-     below.
-
-  3. Multiple consecutive space, tab and newline characters are
-     transformed into just one space.
-
-  4. Leading and trailing spaces are removed.
-
-  5. After the above has been applied, each remaining space character is
-     converted into a ‘-’ character.
-
-  6. Other ASCII 7-bit characters are transformed into ‘_00XX’, where XX
-     is the ASCII character code in (lowercase) hexadecimal.  This
-     includes ‘_’, which is mapped to ‘_005f’.
-
-  7. If the node name does not begin with a letter, the literal string
-     ‘g_t’ is prefixed to the result.  (Due to the rules above, that
-     string can never occur otherwise; it is an arbitrary choice,
-     standing for "GNU Texinfo".)  This is necessary because XHTML
-     requires that identifiers begin with a letter.
-
-   For example:
-
-     @node A  node --- with _'%
-     ⇒ A-node-_002d_002d_002d-with-_005f_0027_0025
-
-   Example translations of common characters:
-
-   • ‘_’ ⇒ ‘_005f’
-   • ‘-’ ⇒ ‘_002d’
-   • ‘A node’ ⇒ ‘A-node’
-
-   On case-folding computer systems, nodes differing only by case will
-be mapped to the same file.  In particular, as mentioned above, Top
-always maps to the file ‘index.html’.  Thus, on a case-folding system,
-Top and a node named 'Index' will both be written to ‘index.html’.
-Fortunately, the targets serve to distinguish these cases, since HTML
-target names are always case-sensitive, independent of operating system.
-
-
-File: texinfo.info,  Node: HTML Xref Command Expansion,  Next: HTML Xref 8-bit Character Expansion,  Prev: HTML Xref Node Name Expansion,  Up: HTML Xref
-
-21.7.3 HTML Cross-reference Command Expansion
----------------------------------------------
-
-Node names may contain @-commands (*note Node Line Requirements::).
-This section describes how they are handled.
-
-   First, comments are removed.
-
-   Next, any ‘@value’ commands (*note @set @value::) and macro
-invocations (*note Invoking Macros::) are fully expanded.
-
-   Then, for the following commands, the command name and braces are
-removed, and the text of the argument is recursively transformed:
-
-     @asis @b @cite @code @command @dfn @dmn @dotless
-     @emph @env @file @i @indicateurl @kbd @key
-     @samp @sansserif @sc @slanted @strong @sub @sup
-     @t @U @var @verb @w
-
-   In addition, the following commands are replaced by constant text, as
-shown below.  If any of these commands have non-empty arguments, as in
-‘@TeX{bad}’, it is an error, and the result is unspecified.  In this
-table, '(space)' means a space character and '(nothing)' means the empty
-string.  The notation 'U+HHHH' means Unicode code point HHHH (in hex, as
-usual).
-
-   There are further transformations of many of these expansions to
-yield the final file or other target name, such as space characters to
-‘-’, etc., according to the other rules.
-
-‘@(newline)’           (space)
-‘@(space)’             (space)
-‘@(tab)’               (space)
-‘@!’                   ‘!’
-‘@*’                   (space)
-‘@-’                   (nothing)
-‘@.’                   ‘.’
-‘@:’                   (nothing)
-‘@?’                   ‘?’
-‘@@’                   ‘@’
-‘@{’                   ‘{’
-‘@}’                   ‘}’
-‘@LaTeX’               ‘LaTeX’
-‘@TeX’                 ‘TeX’
-‘@arrow’               U+2192
-‘@bullet’              U+2022
-‘@comma’               ‘,’
-‘@copyright’           U+00A9
-‘@dots’                U+2026
-‘@enddots’             ‘...’
-‘@equiv’               U+2261
-‘@error’               ‘error-->’
-‘@euro’                U+20AC
-‘@exclamdown’          U+00A1
-‘@expansion’           U+21A6
-‘@geq’                 U+2265
-‘@leq’                 U+2264
-‘@minus’               U+2212
-‘@ordf’                U+00AA
-‘@ordm’                U+00BA
-‘@point’               U+22C6
-‘@pounds’              U+00A3
-‘@print’               U+22A3
-‘@questiondown’        U+00BF
-‘@registeredsymbol’    U+00AE
-‘@result’              U+21D2
-‘@textdegree’          U+00B0
-‘@tie’                 (space)
-
-   Quotation mark @-commands (‘@quotedblright{}’ and the like), are
-likewise replaced by their Unicode values.  Normal quotation
-_characters_ (e.g., ASCII ' and ') are not altered.  *Note Inserting
-Quotation Marks::.
-
-   Any ‘@acronym’, ‘@abbr’, ‘@email’, and ‘@image’ commands are replaced
-by their first argument.  (For these commands, all subsequent arguments
-are optional, and ignored here.)  *Note @acronym::, and *note @email::,
-and *note Images::.
-
-   Accents are handled according to the next section.
-
-   Any other command is an error, and the result is unspecified.
-
-
-File: texinfo.info,  Node: HTML Xref 8-bit Character Expansion,  Next: HTML Xref Configuration,  Prev: HTML Xref Command Expansion,  Up: HTML Xref
-
-21.7.4 HTML Cross-reference 8-bit Character Expansion
------------------------------------------------------
-
-Usually, characters other than plain 7-bit ASCII are transformed into
-the corresponding Unicode code point(s) in Normalization Form C, which
-uses precomposed characters where available.  (This is the normalization
-form recommended by the W3C and other bodies.)  This holds when that
-code point is ‘0xffff’ or less, as it almost always is.
-
-   These will then be further transformed by the rules above into the
-string ‘_HHHH’, where HHHH is the code point in hex.
-
-   For example, combining this rule and the previous section:
-
-     @node @b{A} @TeX{} @u{B} @point{}@enddots{}
-     ⇒ A-TeX-B_0306-_22C6_002e_002e_002e
-
-   Notice: 1) ‘@enddots’ expands to three periods which in turn expands
-to three ‘_002e’'s; 2) ‘@u{B}’ is a 'B' with a breve accent, which does
-not exist as a pre-accented Unicode character, therefore expands to
-‘B_0306’ (B with combining breve).
-
-   When the Unicode code point is above ‘0xffff’, the transformation is
-‘__XXXXXX’, that is, two leading underscores followed by six hex digits.
-Since Unicode has declared that their highest code point is ‘0x10ffff’,
-this is sufficient.  (We felt it was better to define this extra escape
-than to always use six hex digits, since the first two would nearly
-always be zeros.)
-
-   This method works fine if the node name consists mostly of ASCII
-characters and contains only few 8-bit ones.  But if the document is
-written in a language whose script is not based on the Latin alphabet
-(for example, Ukrainian), it will create file names consisting almost
-entirely of ‘_XXXX’ notations, which is inconvenient and all but
-unreadable.  To handle such cases, ‘texi2any’ offers the
-‘--transliterate-file-names’ command line option.  This option enables
-“transliteration” of node names into ASCII characters for the purposes
-of file name creation and referencing.  The transliteration is based on
-phonetic principles, which makes the generated file names more easily
-understandable.
-
-   For the definition of Unicode Normalization Form C, see Unicode
-report UAX#15, <http://www.unicode.org/reports/tr15/>.  Many related
-documents and implementations are available elsewhere on the web.
+* Configuration:     HTML Xref Configuration.  ‘htmlxref.cnf’ and
+                               ‘htmlxref.d/*.cnf’.
 

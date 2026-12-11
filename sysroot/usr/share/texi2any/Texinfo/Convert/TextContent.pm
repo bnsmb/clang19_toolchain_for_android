@@ -1,6 +1,6 @@
 # TextContent.pm: return the text contents stripped of commands
 #
-# Copyright 2012-2024 Free Software Foundation, Inc.
+# Copyright 2012-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,7 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
 
@@ -26,14 +26,14 @@ use strict;
 #no autovivification qw(fetch delete exists store strict);
 
 use Texinfo::Commands;
-use Texinfo::Common;
+use Texinfo::CommandsValues;
 use Texinfo::Convert::Utils;
 use Texinfo::Convert::Text;
 use Texinfo::Convert::Converter;
 
 our @ISA = qw(Texinfo::Convert::Converter);
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
 
 my %ignored_brace_commands;
@@ -49,11 +49,21 @@ foreach my $ignored_command (
 }
 
 my %ignored_types;
-foreach my $type ('ignorable_spaces_after_command',
-            'postamble_after_end',
-            'preamble_before_beginning',
+
+foreach my $type (
+            'ignorable_spaces_after_command',
+            'ignorable_spaces_before_command',
+            'spaces_at_end',
+            'space_at_end_menu_node',
             'spaces_before_paragraph',
             'spaces_after_close_brace') {
+  $ignored_types{$type} = 1;
+}
+
+foreach my $type (
+            'postamble_after_end',
+            'preamble_before_beginning',
+            'preamble_before_setfilename') {
   $ignored_types{$type} = 1;
 }
 
@@ -64,8 +74,7 @@ my %defaults = (
   'OUTFILE'              => '-',
 );
 
-sub converter_defaults($$)
-{
+sub converter_defaults($;$) {
   return \%defaults;
 }
 
@@ -76,8 +85,7 @@ foreach my $def_command (keys(%Texinfo::Commands::def_commands)) {
   }
 }
 
-sub converter_initialize($)
-{
+sub converter_initialize($) {
   my $self = shift;
 
   %{$self->{'formatted_line_commands'}}
@@ -88,26 +96,20 @@ sub converter_initialize($)
   }
 }
 
-sub output($$)
-{
-  my $self = shift;
-  my $document = shift;
+sub output($$) {
+  my ($self, $document) = @_;
 
   return $self->output_tree($document);
 }
 
-sub convert_tree($$)
-{
-  my $self = shift;
-  my $root = shift;
+sub convert_tree($$) {
+  my ($self, $root) = @_;
 
   return $self->_convert($root);
 }
 
-sub convert($$)
-{
-  my $self = shift;
-  my $document = shift;
+sub convert($$) {
+  my ($self, $document) = @_;
 
   my $root = $document->tree();
 
@@ -116,46 +118,59 @@ sub convert($$)
 
 sub _convert($$);
 
-sub _convert($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _convert($$) {
+  my ($self, $element) = @_;
 
   # determine name used to check command properties
   my $data_cmdname;
-  if ($element->{'cmdname'}) {
-    if ($element->{'cmdname'} eq 'item' and $element->{'parent'}->{'type'}
-        and $element->{'parent'}->{'type'} eq 'table_term') {
+  if (exists($element->{'cmdname'})) {
+    if ($element->{'cmdname'} eq 'item'
+        and exists($element->{'contents'})
+        and exists($element->{'contents'}->[0]->{'type'})
+        and $element->{'contents'}->[0]->{'type'} eq 'line_arg') {
       $data_cmdname = 'item_LINE';
     } else {
       $data_cmdname = $element->{'cmdname'};
     }
   }
 
-  return '' if (!($element->{'type'} and $element->{'type'} eq 'def_line')
-     and (($element->{'type'} and $ignored_types{$element->{'type'}})
-          or ($element->{'cmdname'}
-             and ($ignored_brace_commands{$element->{'cmdname'}}
-                 or ($ignored_block_commands{$element->{'cmdname'}}
-                     and !(defined($self->{'expanded_formats'})
+  return ''
+  if (!(exists($element->{'type'})
+        and $element->{'type'} eq 'def_line')
+     and ((exists($element->{'type'})
+           and exists($ignored_types{$element->{'type'}}))
+          or (exists($element->{'type'})
+              and $element->{'type'} eq 'arguments_line'
+              and exists($Texinfo::Commands::blockitem_commands{
+                                $element->{'parent'}->{'cmdname'}}))
+          or (exists($element->{'cmdname'})
+             and (exists($ignored_brace_commands{$element->{'cmdname'}})
+                 or (exists($ignored_block_commands{$element->{'cmdname'}})
+                     and !(exists($self->{'expanded_formats'})
                            and $self->{'expanded_formats'}->{$element->{'cmdname'}}))
-                 or ($Texinfo::Commands::inline_format_commands{$element->{'cmdname'}}
-                     and (!$element->{'extra'}->{'format'}
-                          or !$self->{'expanded_formats'}->{$element->{'extra'}->{'format'}}))
-                 or ($element->{'cmdname'} eq 'menu' and $self->get_conf('FORMAT_MENU') eq 'nomenu')
+                 or (exists(
+             $Texinfo::Commands::inline_format_commands{$element->{'cmdname'}})
+                     and (!exists($element->{'extra'}->{'format'})
+                          or !$self->{'expanded_formats'}
+                                        ->{$element->{'extra'}->{'format'}}))
+                 or ($element->{'cmdname'} eq 'menu'
+                     and $self->get_conf('FORMAT_MENU') eq 'nomenu')
              # here ignore most of the line commands
-                 or ($element->{'args'} and $element->{'args'}->[0]
-                     and $element->{'args'}->[0]->{'type'}
-                     and ($element->{'args'}->[0]->{'type'} eq 'line_arg'
-                          or $element->{'args'}->[0]->{'type'} eq 'rawline_arg')
-                     and !$self->{'formatted_line_commands'}->{$data_cmdname})))));
-  if (defined($element->{'text'})) {
+                 or (exists($element->{'contents'})
+                     and exists($element->{'contents'}->[0]->{'type'})
+                     and ($element->{'contents'}->[0]->{'type'} eq 'line_arg'
+                          or $element->{'contents'}->[0]->{'type'} eq 'rawline_arg')
+                     and !exists(
+                      $self->{'formatted_line_commands'}->{$data_cmdname}))))));
+  if (exists($element->{'text'})) {
     return $element->{'text'};
   }
 
-  if (defined($element->{'cmdname'})) {
-    if (exists($Texinfo::Common::nobrace_symbol_text{$element->{'cmdname'}})) {
-      return $Texinfo::Common::nobrace_symbol_text{$element->{'cmdname'}};
+  if (exists($element->{'cmdname'})) {
+    if (exists($Texinfo::CommandsValues::nobrace_symbol_text{
+                                                    $element->{'cmdname'}})) {
+      return $Texinfo::CommandsValues::nobrace_symbol_text{
+                                                        $element->{'cmdname'}};
     } elsif ($element->{'cmdname'} eq 'today') {
       if ($self->get_conf('TEST')) {
         return 'a sunny day';
@@ -164,44 +179,40 @@ sub _convert($$)
         = localtime(time);
       $year += ($year < 70) ? 2000 : 1900;
       return "$Texinfo::Convert::Utils::month_name[$mon] $mday, $year";
-    } elsif (defined($Texinfo::Common::text_brace_no_arg_commands{$element->{'cmdname'}})) {
+    } elsif (defined($Texinfo::CommandsValues::text_brace_no_arg_commands{
+                                                      $element->{'cmdname'}})) {
       return Texinfo::Convert::Text::brace_no_arg_command($element, undef);
-    } elsif ($Texinfo::Commands::accent_commands{$element->{'cmdname'}}) {
+    } elsif (exists($Texinfo::Commands::accent_commands{$element->{'cmdname'}})) {
       my $result = Texinfo::Convert::Text::text_accents($element,
                   $self->{'convert_text_options'}->{'enabled_encoding'});
       return $result;
     }
   }
   my $result = '';
-  if ($element->{'args'}
-      and (!$element->{'cmdname'}
-           or !$Texinfo::Commands::blockitem_commands{$element->{'cmdname'}})) {
-    my $args;
-    if ($element->{'cmdname'}
-        and $Texinfo::Commands::inline_format_commands{$element->{'cmdname'}}) {
-      my @args = @{$element->{'args'}};
-      shift @args;
-      $args = \@args;
-    } else {
-      $args = $element->{'args'};
+  if (exists($element->{'contents'})) {
+    my $contents_nr = scalar(@{$element->{'contents'}});
+
+    my $start = 0;
+    if (exists($element->{'cmdname'})
+        and exists(
+          $Texinfo::Commands::inline_format_commands{$element->{'cmdname'}})) {
+      # TODO there is no test for that code
+      $start = 1;
     }
-    foreach my $arg (@{$args}) {
-      $result .= _convert($self, $arg);
-      if ($arg->{'type'}
-          and $arg->{'type'} eq 'block_line_arg'
-          and $arg->{'info'} and $arg->{'info'}->{'spaces_after_argument'}
+    for (my $i = $start; $i < $contents_nr; $i++) {
+      my $content = $element->{'contents'}->[$i];
+      $result .= _convert($self, $content);
+      if (exists($content->{'type'})
+          and $content->{'type'} eq 'block_line_arg'
+          and exists($content->{'info'})
+          and exists($content->{'info'}->{'spaces_after_argument'})
           and $result =~ /\S/) {
-        $result .= $arg->{'info'}->{'spaces_after_argument'}->{'text'};
+        $result .= $content->{'info'}->{'spaces_after_argument'}->{'text'};
       }
     }
   }
-  if ($element->{'contents'}) {
-    foreach my $content (@{$element->{'contents'}}) {
-      $result .= _convert($self, $content);
-    }
-  }
 
-  if ($element->{'type'} and $element->{'type'} eq 'line_arg') {
+  if (exists($element->{'type'}) and $element->{'type'} eq 'line_arg') {
     $result .= "\n";
   }
 

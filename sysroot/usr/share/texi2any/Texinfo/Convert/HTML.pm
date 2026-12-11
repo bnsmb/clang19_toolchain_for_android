@@ -1,6 +1,6 @@
 # HTML.pm: output tree as HTML.
 #
-# Copyright 2011-2024 Free Software Foundation, Inc.
+# Copyright 2011-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,7 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 #
 # The documentation of the HTML customization API which is both
@@ -28,6 +28,10 @@
 # in_preformatted_context, preformatted_classes_stack and similar functions.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
+
+# ALTIMP XSTexinfo/convert/ConvertXS.xs
+# ALTIMP C/convert/*.[ch]
+
 
 package Texinfo::Convert::HTML;
 
@@ -55,6 +59,10 @@ use Carp qw(cluck confess);
 
 use File::Copy qw(copy);
 
+use File::Spec;
+
+my $updir = File::Spec->updir();
+
 use Storable;
 
 use Encode qw(find_encoding decode encode);
@@ -65,8 +73,15 @@ use Texinfo::XSLoader;
 
 use Texinfo::Commands;
 use Texinfo::Options;
-use Texinfo::Common;
+use Texinfo::CommandsValues;
+use Texinfo::UnicodeData;
 use Texinfo::HTMLData;
+use Texinfo::HTMLDataCSS;
+
+use Texinfo::TreeElement;
+
+use Texinfo::Common;
+
 use Texinfo::Config;
 use Texinfo::Convert::Unicode;
 use Texinfo::Convert::Texinfo;
@@ -91,7 +106,7 @@ require Exporter;
 
 our @ISA = qw(Texinfo::Convert::Converter);
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
 my $XS_convert = Texinfo::XSLoader::XS_convert_enabled();
 
@@ -118,29 +133,13 @@ my %XS_conversion_overrides = (
   "Texinfo::Convert::HTML::convert"
    => "Texinfo::Convert::ConvertXS::html_convert",
 
-  # following are not called when output and convert are overriden
+  # Not used by output or convert.  May be called on a converter when
+  # output nor convert are used.  Happens in tests.
   "Texinfo::Convert::HTML::conversion_initialization"
    => "Texinfo::Convert::ConvertXS::html_conversion_initialization",
-  "Texinfo::Convert::HTML::_setup_convert"
-   => "Texinfo::Convert::ConvertXS::html_setup_convert",
-  "Texinfo::Convert::HTML::_setup_output"
-   => "Texinfo::Convert::ConvertXS::html_setup_output",
-  "Texinfo::Convert::HTML::conversion_finalization"
-   => "Texinfo::Convert::ConvertXS::html_conversion_finalization",
-  "Texinfo::Convert::HTML::_prepare_simpletitle"
-   => "Texinfo::Convert::ConvertXS::html_prepare_simpletitle",
-  "Texinfo::Convert::HTML::_prepare_converted_output_info"
-   => "Texinfo::Convert::ConvertXS::html_prepare_converted_output_info",
 
-  # not called when _prepare_conversion_units is overriden
-  "Texinfo::Convert::HTML::_register_id"
-   => "Texinfo::Convert::ConvertXS::html_register_id",
-  "Texinfo::Convert::HTML::_id_is_registered"
-   => "Texinfo::Convert::ConvertXS::html_id_is_registered",
-
-  # only called from overriden functions
-  "Texinfo::Convert::HTML::_get_target"
-   => "Texinfo::Convert::ConvertXS::html_get_target",
+  "Texinfo::Convert::HTML::output_internal_links"
+    => "Texinfo::Convert::ConvertXS::html_output_internal_links",
 
   "Texinfo::Convert::HTML::command_id"
    => "Texinfo::Convert::ConvertXS::html_command_id",
@@ -160,14 +159,18 @@ my %XS_conversion_overrides = (
    => "Texinfo::Convert::ConvertXS::html_internal_command_href",
   "Texinfo::Convert::HTML::command_contents_href"
    => "Texinfo::Convert::ConvertXS::html_command_contents_href",
-  "Texinfo::Convert::HTML::_internal_command_tree"
-   => "Texinfo::Convert::ConvertXS::html_internal_command_tree",
   "Texinfo::Convert::HTML::_internal_command_text"
    => "Texinfo::Convert::ConvertXS::html_internal_command_text",
+  "Texinfo::Convert::HTML::_internal_command_name"
+   => "Texinfo::Convert::ConvertXS::html_internal_command_name",
   "Texinfo::Convert::HTML::command_description"
    => "Texinfo::Convert::ConvertXS::html_command_description",
+  "Texinfo::Convert::HTML::special_unit_info_text",
+   => "Texinfo::Convert::ConvertXS::html_special_unit_info_text",
   "Texinfo::Convert::HTML::global_direction_unit"
    => "Texinfo::Convert::ConvertXS::html_global_direction_unit",
+  "Texinfo::Convert::HTML::global_direction_text"
+   => "Texinfo::Convert::ConvertXS::html_global_direction_text",
 
   "Texinfo::Convert::HTML::_XS_set_shared_conversion_state"
    => "Texinfo::Convert::ConvertXS::html_set_shared_conversion_state",
@@ -177,6 +180,10 @@ my %XS_conversion_overrides = (
   "Texinfo::Convert::HTML::get_info"
    => "Texinfo::Convert::ConvertXS::html_get_info",
 
+  # Following functions are sometimes called from converting functions,
+  # but mainly from within calls of convert_tree called from
+  # converting functions.  The make sure that the formatting contexts
+  # accessed and modified are only the formatting contexts in C data.
   "Texinfo::Convert::HTML::_open_command_update_context"
    => "Texinfo::Convert::ConvertXS::html_open_command_update_context",
   "Texinfo::Convert::HTML::_convert_command_update_context",
@@ -241,8 +248,8 @@ my %XS_conversion_overrides = (
    => "Texinfo::Convert::ConvertXS::html_preformatted_classes_stack",
   "Texinfo::Convert::HTML::in_align"
    => "Texinfo::Convert::ConvertXS::html_in_align",
-  "Texinfo::Convert::HTML::in_multi_expanded"
-   => "Texinfo::Convert::ConvertXS::html_in_multi_expanded",
+  "Texinfo::Convert::HTML::multi_expanded_region"
+   => "Texinfo::Convert::ConvertXS::html_multi_expanded_region",
   "Texinfo::Convert::HTML::current_filename"
    => "Texinfo::Convert::ConvertXS::html_current_filename",
   "Texinfo::Convert::HTML::current_output_unit"
@@ -260,6 +267,8 @@ my %XS_conversion_overrides = (
    => "Texinfo::Convert::ConvertXS::html_register_opened_section_level",
   "Texinfo::Convert::HTML::close_registered_sections_level"
    => "Texinfo::Convert::ConvertXS::html_close_registered_sections_level",
+  "Texinfo::Convert::HTML::set_global_direction"
+   => "Texinfo::Convert::ConvertXS::html_set_global_direction",
   "Texinfo::Convert::HTML::html_attribute_class"
    => "Texinfo::Convert::ConvertXS::html_attribute_class",
   "Texinfo::Convert::HTML::html_get_css_elements_classes"
@@ -298,31 +307,14 @@ my %XS_conversion_overrides = (
   "Texinfo::Convert::HTML::_translate_names"
    => "Texinfo::Convert::ConvertXS::html_translate_names",
 
-  # following are not called when output and convert are overriden
-  "Texinfo::Convert::HTML::_prepare_conversion_units"
-   => "Texinfo::Convert::ConvertXS::html_prepare_conversion_units",
-  "Texinfo::Convert::HTML::_prepare_units_directions_files"
-   => "Texinfo::Convert::ConvertXS::html_prepare_units_directions_files",
-  "Texinfo::Convert::HTML::_prepare_output_units_global_targets"
-   => "Texinfo::Convert::ConvertXS::html_prepare_output_units_global_targets",
-  "Texinfo::Convert::HTML::_prepare_title_titlepage"
-   => "Texinfo::Convert::ConvertXS::html_prepare_title_titlepage",
-  "Texinfo::Convert::HTML::_html_convert_convert"
-   => "Texinfo::Convert::ConvertXS::html_convert_convert",
-  "Texinfo::Convert::HTML::_html_convert_output"
-   => "Texinfo::Convert::ConvertXS::html_convert_output",
+  # Cannot be overriden, in general the trees are not registered in Perl
   #"Texinfo::Convert::HTML::_XS_html_convert_tree"
   # => "Texinfo::Convert::ConvertXS::html_convert_tree",
-  "Texinfo::Convert::HTML::_prepare_node_redirection_page"
-   => "Texinfo::Convert::ConvertXS::html_prepare_node_redirection_page",
-  "Texinfo::Convert::HTML::_node_redirections"
-   => "Texinfo::Convert::ConvertXS::html_node_redirections",
 );
 
-# XS initialization independent of customization and of Perl
-# variables setup.
-sub _XS_format_setup()
-{
+# HTML C data initialization independent of customization and of Perl
+# default variables.
+sub _XS_format_setup() {
 }
 
 our $module_loaded = 0;
@@ -336,8 +328,10 @@ sub import {
       foreach my $sub (keys %XS_conversion_overrides) {
         Texinfo::XSLoader::override ($sub, $XS_conversion_overrides{$sub});
       }
+      # initialize HTML C data
       _XS_format_setup();
     }
+
     $module_loaded = 1;
   }
   # The usual import method
@@ -346,7 +340,7 @@ sub import {
 
 my %nobrace_commands = %Texinfo::Commands::nobrace_commands;
 my %line_commands = %Texinfo::Commands::line_commands;
-my %nobrace_symbol_text = %Texinfo::Common::nobrace_symbol_text;
+my %nobrace_symbol_text = %Texinfo::CommandsValues::nobrace_symbol_text;
 my %accent_commands = %Texinfo::Commands::accent_commands;
 my %sectioning_heading_commands = %Texinfo::Commands::sectioning_heading_commands;
 my %def_commands = %Texinfo::Commands::def_commands;
@@ -369,7 +363,8 @@ my %default_index_commands = %Texinfo::Commands::default_index_commands;
 my %small_block_associated_command = %Texinfo::Common::small_block_associated_command;
 
 foreach my $def_command (keys(%def_commands)) {
-  $formatted_line_commands{$def_command} = 1 if ($line_commands{$def_command});
+  $formatted_line_commands{$def_command} = 1
+     if (exists($line_commands{$def_command}));
 }
 
 my %HTML_align_commands;
@@ -398,33 +393,45 @@ foreach my $misc_context_command('tab', 'item', 'itemx', 'headitem') {
 
 # API for html formatting
 
-sub _collect_css_element_class($$)
-{
-  my $self = shift;
-  my $element_class = shift;
+# similar to texinfo_register_global_direction in Texinfo::Config, to be
+# used to modify global directions after the converter initialization,
+# but before association of global directions with output units
+sub set_global_direction($$;$) {
+  my ($self, $direction, $node_texi_name) = @_;
 
-  #if (not $self->{'document_global_context'}
-  #    and not defined($self->{'current_filename'})) {
+  if (!$self->{'all_directions'}->{$direction}) {
+    $self->converter_document_warn(
+        sprintf(__("not setting an unknown direction: %s"), $direction));
+    return;
+  }
+  $self->{'customized_global_directions'} = {}
+    if (!exists($self->{'customized_global_directions'}));
+  $self->{'customized_global_directions'}->{$direction} = $node_texi_name;
+  return;
+}
+
+sub _collect_css_element_class($$) {
+  my ($self, $element_class) = @_;
+
+  #if (not $self->{'document_global_context_counter'}
+  #    and not exists($self->{'current_filename'})) {
   #  cluck "BUG: $element_class: CSS no current file";
   #}
 
-  if (defined($self->{'css_element_class_styles'}->{$element_class})) {
-    if ($self->{'document_global_context'}) {
+  if (exists($self->{'css_element_class_styles'}->{$element_class})) {
+    if ($self->{'document_global_context_counter'}) {
       $self->{'document_global_context_css'}->{$element_class} = 1;
-    } elsif (defined($self->{'current_filename'})) {
+    } elsif (exists($self->{'current_filename'})) {
       $self->{'page_css'}->{$self->{'current_filename'}} = {}
-        if (!$self->{'page_css'}->{$self->{'current_filename'}});
+        if (!exists($self->{'page_css'}->{$self->{'current_filename'}}));
       $self->{'page_css'}->{$self->{'current_filename'}}->{$element_class} = 1;
     }
   }
 }
 
 # $classes should be an array reference or undef
-sub html_attribute_class($$;$)
-{
-  my $self = shift;
-  my $element = shift;
-  my $classes = shift;
+sub html_attribute_class($$;$) {
+  my ($self, $element, $classes) = @_;
 
   if (defined($classes) and ref($classes) ne 'ARRAY') {
     confess("html_attribute_class: $classes not an array ref (for $element)");
@@ -444,9 +451,9 @@ sub html_attribute_class($$;$)
     my @styles = ();
     foreach my $style_class (@$classes) {
       if (not defined($style_class)) {
-        confess ("class not defined (for $element)");
+        confess("class not defined (for $element)");
       }
-      if (defined($self->{'css_element_class_styles'}
+      if (exists($self->{'css_element_class_styles'}
                                    ->{"$element.$style_class"})) {
         push @styles,
           $self->{'css_element_class_styles'}->{"$element.$style_class"};
@@ -460,7 +467,7 @@ sub html_attribute_class($$;$)
       if (not defined($style_class)) {
         confess ("class not defined (for $element)");
       }
-      $self->_collect_css_element_class("$element.$style_class");
+      _collect_css_element_class($self, "$element.$style_class");
     }
   }
   my $class_str = join(' ', map {_protect_class_name($self, $_)} @$classes);
@@ -468,18 +475,16 @@ sub html_attribute_class($$;$)
 }
 
 # returns an array of CSS element.class seen in the $FILENAME
-sub html_get_css_elements_classes($;$)
-{
-  my $self = shift;
-  my $filename = shift;
+sub html_get_css_elements_classes($;$) {
+  my ($self, $filename) = @_;
 
   my %css_elements_classes;
-  if ($self->{'document_global_context_css'}) {
+  if (exists($self->{'document_global_context_css'})) {
     %css_elements_classes = ( %{$self->{'document_global_context_css'}} );
   }
 
-  if (defined($filename) and $self->{'page_css'}
-      and $self->{'page_css'}->{$filename}) {
+  if (defined($filename) and exists($self->{'page_css'})
+      and exists($self->{'page_css'}->{$filename})) {
     %css_elements_classes = ( %css_elements_classes,
                               %{$self->{'page_css'}->{$filename}} );
   }
@@ -493,8 +498,8 @@ sub html_get_css_elements_classes($;$)
 }
 
 sub close_html_lone_element($$) {
-  my $self = shift;
-  my $html_element = shift;
+  my ($self, $html_element) = @_;
+
   if ($self->get_conf('USE_XML_SYNTAX')) {
     return $html_element . '/>';
   }
@@ -505,10 +510,8 @@ my $xml_named_entity_nbsp = '&nbsp;';
 
 my $html_default_entity_nbsp = $xml_named_entity_nbsp;
 
-sub substitute_html_non_breaking_space($$)
-{
-  my $self = shift;
-  my $text = shift;
+sub substitute_html_non_breaking_space($$) {
+  my ($self, $text) = @_;
 
   my $non_breaking_space = $self->get_info('non_breaking_space');
   # using \Q \E on the substitution leads to spurious \
@@ -522,13 +525,8 @@ my @image_files_extensions = ('.png', '.jpg', '.jpeg', '.gif');
 # files.  In general the result of image formatting cannot
 # be used to get an image file name path, as the path is not
 # used in the output.
-sub html_image_file_location_name($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $image_basefile = shift;
-  my $args = shift;
+sub html_image_file_location_name($$$$$) {
+  my ($self, $cmdname, $command, $image_basefile, $args) = @_;
 
   my @extensions = @image_files_extensions;
 
@@ -574,11 +572,8 @@ sub html_image_file_location_name($$$$$)
           $image_path_encoding);
 }
 
-sub css_add_info($$$)
-{
-  my $self = shift;
-  my $spec = shift;
-  my $css_info = shift;
+sub css_add_info($$$) {
+  my ($self, $spec, $css_info) = @_;
 
   if ($spec eq 'rules') {
     push @{$self->{'css_rule_lines'}}, $css_info;
@@ -587,18 +582,18 @@ sub css_add_info($$$)
   }
 }
 
-sub css_set_selector_style($$$)
-{
-  my $self = shift;
-  my $css_info = shift;
-  my $css_style = shift;
+sub css_set_selector_style($$$) {
+  my ($self, $css_info, $css_style) = @_;
 
-  $self->{'css_element_class_styles'}->{$css_info} = $css_style;
+  if (!defined($css_style)) {
+    delete($self->{'css_element_class_styles'}->{$css_info});
+  } else {
+    $self->{'css_element_class_styles'}->{$css_info} = $css_style;
+  }
 }
 
 sub css_get_info($$) {
-  my $self = shift;
-  my $spec = shift;
+  my ($self, $spec) = @_;
 
   my @empty_array;
 
@@ -620,27 +615,28 @@ sub css_get_info($$) {
   }
 }
 
-sub css_get_selector_style($$)
-{
-  my $self = shift;
-  my $css_info = shift;
+sub css_get_selector_style($$) {
+  my ($self, $css_info) = @_;
 
-  if ($self->{'css_element_class_styles'}->{$css_info}) {
+  if (exists($self->{'css_element_class_styles'}->{$css_info})) {
     return $self->{'css_element_class_styles'}->{$css_info};
   } else {
     return undef;
   }
 }
 
+# flags used to specify the conversion contexts.  Use flags to avoid
+# passing multiple arguments or hashes, and also could be easier for
+# passing to C.
+our $CTXF_string = 0x0001;
+our $CTXF_code = 0x0002;
+
 my %default_css_string_commands_conversion;
 my %default_css_string_types_conversion;
 my %default_css_string_formatting_references;
 
-sub html_convert_css_string($$$)
-{
-  my $self = shift;
-  my $element = shift;
-  my $context_str = shift;
+sub html_convert_css_string($$$) {
+  my ($self, $element, $context_str) = @_;
 
   my $saved_commands = {};
   my $saved_types = {};
@@ -663,11 +659,10 @@ sub html_convert_css_string($$$)
       = $default_css_string_formatting_references{$formatting_reference};
   }
   my $css_string_context_str = 'CSS string '.$context_str;
-  $self->_new_document_context($css_string_context_str);
-  _set_string_context($self);
+  _new_document_context($self, $css_string_context_str, $CTXF_string);
   my $result
    = $self->convert_tree($element, "new_fmt_ctx C($css_string_context_str)");
-  $self->_pop_document_context();
+  _pop_document_context($self);
 
   foreach my $cmdname (keys (%default_css_string_commands_conversion)) {
     $self->{'commands_conversion'}->{$cmdname} = $saved_commands->{$cmdname};
@@ -694,151 +689,145 @@ my %special_list_mark_css_string_no_arg_command = (
   'minus' => '\2212 ',
 );
 
-sub html_convert_css_string_for_list_mark($$;$)
-{
-  my $self = shift;
-  my $element = shift;
-  my $explanation = shift;
+sub html_convert_css_string_for_list_mark($$;$) {
+  my ($self, $element, $explanation) = @_;
 
   my $saved_css_string_no_arg_command = {};
-  foreach my $command (keys(%special_list_mark_css_string_no_arg_command)) {
-    $saved_css_string_no_arg_command->{$command}
-      = $self->{'no_arg_commands_formatting'}->{$command}->{'css_string'};
-    $self->{'no_arg_commands_formatting'}->{$command}->{'css_string'}
-      = $special_list_mark_css_string_no_arg_command{$command};
+  foreach my $cmdname (keys(%special_list_mark_css_string_no_arg_command)) {
+    $saved_css_string_no_arg_command->{$cmdname}
+      = $self->{'no_arg_commands_formatting'}->{$cmdname}->{'css_string'};
+    $self->{'no_arg_commands_formatting'}->{$cmdname}->{'css_string'}
+      = $special_list_mark_css_string_no_arg_command{$cmdname};
   }
   my $result = $self->html_convert_css_string($element, $explanation);
-  foreach my $command (keys(%special_list_mark_css_string_no_arg_command)) {
-    $self->{'no_arg_commands_formatting'}->{$command}->{'css_string'}
-      = $saved_css_string_no_arg_command->{$command};
+  foreach my $cmdname (keys(%special_list_mark_css_string_no_arg_command)) {
+    $self->{'no_arg_commands_formatting'}->{$cmdname}->{'css_string'}
+      = $saved_css_string_no_arg_command->{$cmdname};
   }
   return $result;
 }
 
 # API to access converter state for conversion
 
-sub in_math($)
-{
+sub in_math($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'math'};
 }
 
 # set if in menu or preformatted command
-sub in_preformatted_context($)
-{
+sub in_preformatted_context($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'preformatted_context'}->[-1];
 }
 
-sub inside_preformatted($)
-{
+sub inside_preformatted($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'inside_preformatted'};
 }
 
-sub in_upper_case($)
-{
+sub in_upper_case($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'formatting_context'}->[-1]
                                                               ->{'upper_case'};
 }
 
-sub in_non_breakable_space($)
-{
+sub in_non_breakable_space($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'formatting_context'}->[-1]
                                                          ->{'no_break'};
 }
 
-sub in_space_protected($)
-{
+sub in_space_protected($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'formatting_context'}->[-1]
                                                          ->{'space_protected'};
 }
 
-sub in_code($)
-{
+sub in_code($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'monospace'}->[-1];
 }
 
-sub in_string($)
-{
+sub in_string($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'string'};
 }
 
-sub in_verbatim($)
-{
+sub in_verbatim($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'verbatim'};
 }
 
-sub in_raw($)
-{
+sub in_raw($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'raw'};
 }
 
-sub in_multiple_conversions($)
-{
+sub in_multiple_conversions($) {
   my $self = shift;
-  return $self->{'multiple_conversions'};
+
+  return scalar(@{$self->{'multiple_pass'}});
 }
 
-sub paragraph_number($)
-{
+sub paragraph_number($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'formatting_context'}->[-1]
                                                      ->{'paragraph_number'};
 }
 
-sub preformatted_number($)
-{
+sub preformatted_number($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'formatting_context'}->[-1]
                                                   ->{'preformatted_number'};
 }
 
-sub top_block_command($)
-{
+sub top_block_command($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'block_commands'}->[-1];
 }
 
-sub preformatted_classes_stack($)
-{
+sub preformatted_classes_stack($) {
   my $self = shift;
+
   return $self->{'document_context'}->[-1]->{'preformatted_classes'};
 }
 
-sub in_align($)
-{
+sub in_align($) {
   my $self = shift;
+
   my $context
        = $self->{'document_context'}->[-1]->{'composition_context'}->[-1];
-  if ($HTML_align_commands{$context}) {
+  if (exists($HTML_align_commands{$context})) {
     return $context;
   } else {
     return undef;
   }
 }
 
-sub in_multi_expanded($)
-{
+sub multi_expanded_region($) {
   my $self = shift;
+
   if (scalar(@{$self->{'multiple_pass'}})) {
     return $self->{'multiple_pass'}->[-1];
   }
   return undef;
 }
 
-sub count_elements_in_filename($$$)
-{
-  my $self = shift;
-  my $spec = shift;
-  my $filename = shift;
+sub count_elements_in_filename($$$) {
+  my ($self, $spec, $filename) = @_;
 
   if (!defined($filename)) {
     confess("count_elements_in_filename: filename undef");
@@ -861,12 +850,22 @@ sub count_elements_in_filename($$$)
   return undef;
 }
 
-sub is_format_expanded($$)
-{
-  my $self = shift;
-  my $format = shift;
+sub is_format_expanded($$) {
+  my ($self, $format) = @_;
 
   return $self->{'expanded_formats'}->{$format};
+}
+
+sub _set_code_context($$) {
+  my ($self, $code) = @_;
+
+  push @{$self->{'document_context'}->[-1]->{'monospace'}}, $code;
+}
+
+sub _pop_code_context($) {
+  my $self = shift;
+
+  pop @{$self->{'document_context'}->[-1]->{'monospace'}};
 }
 
 # the main data structure of the element target API is a hash reference, called
@@ -911,15 +910,14 @@ sub is_format_expanded($$)
 
 # $COMMAND should be a tree element which is a possible target of a link.
 # return the target information.
-sub _get_target($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub _get_target($$) {
+  my ($self, $command) = @_;
+
   if (!defined($command)) {
     cluck("_get_target command argument not defined");
   }
 
-  if ($self->{'targets'}->{$command}) {
+  if (exists($self->{'targets'}->{$command})) {
     return $self->{'targets'}->{$command};
   }
 
@@ -929,51 +927,44 @@ sub _get_target($$)
 # API for links and elements directions formatting
 
 # This returns the id specific of the $COMMAND tree element
-sub command_id($$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $target = $self->_get_target($command);
-  if ($target) {
+sub command_id($$) {
+  my ($self, $command) = @_;
+
+  my $target = _get_target($self, $command);
+  if (defined($target)) {
     return $target->{'target'};
   } else {
     return undef;
   }
 }
 
-sub command_contents_target($$$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $contents_or_shortcontents = shift;
+sub command_contents_target($$$) {
+  my ($self, $command, $contents_or_shortcontents) = @_;
+
   $contents_or_shortcontents = 'shortcontents'
     if ($contents_or_shortcontents eq 'summarycontents');
 
-  my $target = $self->_get_target($command);
-  if ($target) {
+  my $target = _get_target($self, $command);
+  if (defined($target)) {
     return $target->{$contents_or_shortcontents .'_target'};
   } else {
     return undef;
   }
 }
 
-sub _get_footnote_location_target($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub _get_footnote_location_target($$) {
+  my ($self, $command) = @_;
 
-  if (defined($self->{'special_targets'})
-      and defined($self->{'special_targets'}->{'footnote_location'})
-      and defined($self->{'special_targets'}->{'footnote_location'}->{$command})) {
+  if (exists($self->{'special_targets'})
+      and exists($self->{'special_targets'}->{'footnote_location'})
+      and exists($self->{'special_targets'}->{'footnote_location'}->{$command})) {
     return $self->{'special_targets'}->{'footnote_location'}->{$command};
   }
   return undef;
 }
 
-sub footnote_location_target($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub footnote_location_target($$) {
+  my ($self, $command) = @_;
 
   my $footnote_location_special_target_info
     = _get_footnote_location_target($self, $command);
@@ -983,13 +974,11 @@ sub footnote_location_target($$)
   return undef;
 }
 
-sub command_filename($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub command_filename($$) {
+  my ($self, $command) = @_;
 
-  my $target = $self->_get_target($command);
-  if ($target) {
+  my $target = _get_target($self, $command);
+  if (defined($target)) {
     if (exists($target->{'filename'})) {
       return $target->{'filename'};
     }
@@ -997,7 +986,7 @@ sub command_filename($$)
     # exists.  This is best, the special element filename is the footnote
     # filename.
     my ($root_element, $root_command)
-           = $self->_html_get_tree_root_element($command, 1);
+           = _html_get_tree_root_element($self, $command, 1);
 
     if (defined($root_element)
         and exists($root_element->{'unit_filename'})) {
@@ -1011,21 +1000,19 @@ sub command_filename($$)
   return undef;
 }
 
-sub command_root_element_command($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub command_root_element_command($$) {
+  my ($self, $command) = @_;
 
-  my $target = $self->_get_target($command);
-  if ($target) {
+  my $target = _get_target($self, $command);
+  if (defined($target)) {
     if (not exists($target->{'root_element_command'})) {
       # in contrast with command_filename() we find the root element through
       # the location holding the @footnote command.  It is better, as the
       # footnote special element is not associated with a root command,
       # it is better to stay in the document to find a root element.
       my ($root_element, $root_command)
-        = $self->_html_get_tree_root_element($command);
-      if ($root_element and $root_element->{'unit_type'} eq 'unit') {
+        = _html_get_tree_root_element($self, $command);
+      if (defined($root_element) and $root_element->{'unit_type'} eq 'unit') {
         $target->{'root_element_command'}
           = $root_element->{'unit_command'};
       } else {
@@ -1037,26 +1024,27 @@ sub command_root_element_command($$)
   return undef;
 }
 
-sub command_node($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub command_node($$) {
+  my ($self, $command) = @_;
 
-  my $target = $self->_get_target($command);
-  if ($target) {
+  my $target = _get_target($self, $command);
+  if (defined($target)) {
     if (not exists($target->{'node_command'})) {
       # this finds a special element for footnote command if
       # such an element exists
       my ($root_element, $root_command)
-           = $self->_html_get_tree_root_element($command, 1);
-      if (defined($root_command)) {
-        if ($root_command->{'cmdname'} and $root_command->{'cmdname'} eq 'node') {
+           = _html_get_tree_root_element($self, $command, 1);
+      if (defined($root_command) and exists($root_command->{'cmdname'})) {
+        if ($root_command->{'cmdname'} eq 'node') {
           $target->{'node_command'} = $root_command;
-        }
-        if ($root_command->{'extra'}
-            and $root_command->{'extra'}->{'associated_node'}) {
-          $target->{'node_command'}
-                = $root_command->{'extra'}->{'associated_node'};
+        } elsif (exists($self->{'document'})) {
+          my $sections_list = $self->{'document'}->sections_list();
+          my $section_relations
+            = $sections_list->[$root_command->{'extra'}->{'section_number'} -1];
+          if (exists($section_relations->{'associated_node'})) {
+            $target->{'node_command'}
+              = $section_relations->{'associated_node'}->{'element'};
+          }
         }
       } else {
         $target->{'node_command'} = undef;
@@ -1067,27 +1055,55 @@ sub command_node($$)
   return undef;
 }
 
-sub _internal_command_href($$;$$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $source_filename = shift;
-  # to specify explicitly the target
-  my $specified_target = shift;
+# $SPECIFIED_TARGET can be used to specify explicitly the target
+sub _internal_command_href($$;$$) {
+  my ($self, $command, $source_filename, $specified_target) = @_;
 
-  $source_filename = $self->{'current_filename'} if (!defined($source_filename));
+  $source_filename = $self->{'current_filename'}
+    if (!defined($source_filename));
 
   my $target;
   if (defined($specified_target)) {
     $target = $specified_target;
   } else {
     my $target_command = $command;
-    # for sectioning command prefer the associated node
-    if ($command->{'extra'} and $command->{'extra'}->{'associated_node'}) {
-      $target_command = $command->{'extra'}->{'associated_node'};
+    # for sectioning command prefer the associated node.  If there is no
+    # associated node, use the associated_anchor_command.  This order
+    # is important for sectioning commands, it means that in the following
+    # case the @chapter href will be given by the @node, even if there is
+    # an @xrefname in-between.
+    #
+    # @node my node
+    # @xrefname name for my node
+    #
+    # @chapter Chapter without directly associated node
+    if (exists($self->{'document'}) and exists($command->{'extra'})) {
+      if ($command->{'extra'}->{'section_number'}) {
+        my $sections_list = $self->{'document'}->sections_list();
+        my $section_relations
+          = $sections_list->[$command->{'extra'}->{'section_number'} -1];
+
+        if (exists($section_relations->{'associated_node'})) {
+          $target_command
+            = $section_relations->{'associated_node'}->{'element'};
+        } elsif (exists($section_relations->{'associated_anchor_command'})) {
+          $target_command
+            = $section_relations->{'associated_anchor_command'}->{'element'};
+        }
+      } elsif ($command->{'extra'}->{'heading_number'}) {
+        my $headings_list = $self->{'document'}->headings_list();
+        my $heading_relations
+          = $headings_list->[$command->{'extra'}->{'heading_number'} -1];
+
+        if (exists($heading_relations->{'associated_anchor_command'})) {
+          $target_command
+            = $heading_relations->{'associated_anchor_command'}->{'element'};
+        }
+      }
     }
-    my $target_information = $self->_get_target($target_command);
-    $target = $target_information->{'target'} if ($target_information);
+
+    my $target_information = _get_target($self, $target_command);
+    $target = $target_information->{'target'} if (defined($target_information));
   }
   return undef if (!defined($target));
   my $href = '';
@@ -1097,7 +1113,7 @@ sub _internal_command_href($$;$$)
     # Happens if there are no pages, for example if OUTPUT is set to ''
     # as in the test cases.  Also for things in @titlepage when
     # titlepage is not output.
-    if ($self->{'document_units'}->[0]->{'unit_filename'}) {
+    if (exists($self->{'document_units'}->[0]->{'unit_filename'})) {
       # In that case use the first page.
       $target_filename
         = $self->{'document_units'}->[0]->{'unit_filename'};
@@ -1112,17 +1128,30 @@ sub _internal_command_href($$;$$)
       my $command_root_element_command
                = $self->command_root_element_command($command);
       if (defined($source_filename)
-          and defined($command_root_element_command)
-          and ($command_root_element_command eq $command
-               or (defined($command_root_element_command->{'extra'})
-                   and defined($command_root_element_command->{'extra'}
-                                                    ->{'associated_section'})
-                   and $command_root_element_command->{'extra'}->{'associated_section'}
-                    eq $command))) {
-        my $count_elements_in_file
-           = $self->count_elements_in_filename('total', $target_filename);
-        if (defined($count_elements_in_file) and $count_elements_in_file == 1) {
-          $target = '';
+          and defined($command_root_element_command)) {
+        my $possible_empty_target = 0;
+        if ($command_root_element_command eq $command) {
+          $possible_empty_target = 1;
+        } elsif (exists($command_root_element_command->{'cmdname'})
+                 and $command_root_element_command->{'cmdname'} eq 'node'
+                 and exists($command_root_element_command->{'extra'})
+                 and $command_root_element_command->{'extra'}->{'node_number'}
+                 and exists($self->{'document'})) {
+          my $nodes_list = $self->{'document'}->nodes_list();
+          my $node_relations
+            = $nodes_list->[$command_root_element_command
+                                      ->{'extra'}->{'node_number'} -1];
+          if (exists($node_relations->{'associated_section'})
+       and $node_relations->{'associated_section'}->{'element'} eq $command) {
+            $possible_empty_target = 1;
+          }
+        }
+        if ($possible_empty_target) {
+          my $count_elements_in_file
+             = $self->count_elements_in_filename('total', $target_filename);
+          if (defined($count_elements_in_file) and $count_elements_in_file == 1) {
+            $target = '';
+          }
         }
       }
     }
@@ -1136,17 +1165,14 @@ sub _internal_command_href($$;$$)
 }
 
 # Return string for linking to $COMMAND with <a href>
-sub command_href($$;$$$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $source_filename = shift;
-  # for messages only
-  my $source_command = shift;
-  # to specify explicitly the target
-  my $specified_target = shift;
+# $SOURCE_COMMAND is only used for messages
+# $SPECIFIED_TARGET can be set to specify explicitly the target
+sub command_href($$;$$$) {
+  my ($self, $command, $source_filename, $source_command,
+      $specified_target) = @_;
 
-  if ($command->{'extra'} and $command->{'extra'}->{'manual_content'}) {
+  if (exists($command->{'extra'})
+      and exists($command->{'extra'}->{'manual_content'})) {
     return _external_node_href($self, $command, $source_command);
   }
 
@@ -1162,12 +1188,8 @@ my %contents_command_special_unit_variety = (
 
 # Return string for linking to $CONTENTS_OR_SHORTCONTENTS associated
 # element from $COMMAND with <a href>
-sub command_contents_href($$$;$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $contents_or_shortcontents = shift;
-  my $source_filename = shift;
+sub command_contents_href($$$;$) {
+  my ($self, $command, $contents_or_shortcontents, $source_filename) = @_;
 
   $source_filename = $self->{'current_filename'}
     if (not defined($source_filename));
@@ -1198,13 +1220,9 @@ sub command_contents_href($$$;$)
   return $href;
 }
 
-sub footnote_location_href($$;$$$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $source_filename = shift;
-  my $specified_target = shift;
-  my $target_filename = shift;
+sub footnote_location_href($$;$$$) {
+  my ($self, $command, $source_filename, $specified_target,
+      $target_filename) = @_;
 
   $source_filename = $self->{'current_filename'}
     if (not defined($source_filename));
@@ -1232,7 +1250,7 @@ sub footnote_location_href($$;$$$)
       # in contrast with command_filename() we find the location holding
       # the @footnote command, not the footnote element with footnotes
       my ($root_element, $root_command)
-        = $self->_html_get_tree_root_element($command);
+        = _html_get_tree_root_element($self, $command);
       if (defined($root_element)) {
         if (not defined($footnote_location_target_info)) {
           $self->{'special_targets'}->{'footnote_location'}->{$command} = {};
@@ -1255,159 +1273,168 @@ sub footnote_location_href($$;$$$)
   return $href;
 }
 
-sub _internal_command_tree($$$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $no_number = shift;
+sub _internal_command_tree($$$) {
+  my ($self, $command, $no_number) = @_;
 
-  my $target = $self->_get_target($command);
-  if ($target) {
+  my $target = _get_target($self, $command);
+  if (defined($target)) {
     if (!exists($target->{'tree'})) {
       my $tree;
-      if ($command->{'type'}
+      my $in_code;
+      if (exists($command->{'type'})
           and $command->{'type'} eq 'special_unit_element') {
         my $special_unit_variety
            = $command->{'associated_unit'}->{'special_unit_variety'};
         $tree
-          = $self->special_unit_info('heading_tree',
+          = $self->_special_unit_info_tree('heading',
                                       $special_unit_variety);
-      } elsif ($command->{'cmdname'}
+      } elsif (exists($command->{'cmdname'})
                and ($command->{'cmdname'} eq 'node'
-                    or $command->{'cmdname'} eq 'anchor')) {
+                    or $command->{'cmdname'} eq 'anchor'
+                    or $command->{'cmdname'} eq 'namedanchor')) {
         # to be a target, the node or anchor cannot be empty (nor expand to
         # spaces only), so argument is necessarily set.
-        $tree = {'type' => '_code',
-                 'contents' => [$command->{'args'}->[0]]};
-      } elsif ($command->{'cmdname'} and ($command->{'cmdname'} eq 'float')) {
-        $tree = $self->float_type_number($command);
-      } elsif (!$command->{'args'}->[0]
-               or !$command->{'args'}->[0]->{'contents'}
-               or !scalar(@{$command->{'args'}->[0]->{'contents'}})) {
-      } else {
-        my $section_number;
-        $section_number = $command->{'extra'}->{'section_number'}
-          if ($command->{'extra'}
-              and defined($command->{'extra'}->{'section_number'}));
-        if ($section_number
-            and ($self->get_conf('NUMBER_SECTIONS')
-                 or !defined($self->get_conf('NUMBER_SECTIONS')))) {
-          my $substituted_strings
-            = {'number' => {'text' => $section_number},
-               'section_title'
-          => Texinfo::ManipulateTree::copy_treeNonXS($command->{'args'}->[0])};
-
-          if ($command->{'cmdname'} eq 'appendix'
-              and $command->{'extra'}->{'section_level'} == 1) {
-            $tree = $self->cdt('Appendix {number} {section_title}',
-                               $substituted_strings);
-          } else {
-            # TRANSLATORS: numbered section title
-            $tree = $self->cdt('{number} {section_title}',
-                               $substituted_strings);
-          }
+        my $label_element;
+        if ($command->{'cmdname'} eq 'anchor'
+            or $command->{'cmdname'} eq 'namedanchor') {
+          $label_element = $command->{'contents'}->[0];
         } else {
-          $tree = $command->{'args'}->[0];
+          # arguments_line type element
+          my $arguments_line = $command->{'contents'}->[0];
+          $label_element = $arguments_line->{'contents'}->[0];
+        }
+        $tree = $label_element;
+        $in_code = 1;
+      } elsif (exists($command->{'cmdname'})
+               and ($command->{'cmdname'} eq 'float')) {
+        $tree = $self->float_type_number($command);
+      } else {
+        my $line_arg;
+        if (exists($root_commands{$command->{'cmdname'}})) {
+          # arguments_line type element
+          my $arguments_line = $command->{'contents'}->[0];
+          $line_arg = $arguments_line->{'contents'}->[0];
+        } else {
+          # @heading* commands
+          $line_arg = $command->{'contents'}->[0];
+        }
+        if (exists($line_arg->{'contents'})) {
+          my $section_number;
+          $section_number = $command->{'extra'}->{'section_heading_number'}
+            if (exists($command->{'extra'})
+                and defined($command->{'extra'}->{'section_heading_number'}));
+          if ($section_number
+              and ($self->get_conf('NUMBER_SECTIONS')
+                   or !defined($self->get_conf('NUMBER_SECTIONS')))) {
+            # NOTE since there is a copy, the elements that are found using their
+            # hash won't be found during conversion.  This is the case for
+            # target elements such as @anchor.
+            my $substituted_strings
+              = {'number' =>
+                  Texinfo::TreeElement::new({'text' => $section_number}),
+                 'section_title'
+                => Texinfo::ManipulateTree::copy_treeNonXS($line_arg)};
+
+            if ($command->{'cmdname'} eq 'appendix'
+                and $command->{'extra'}->{'section_level'} == 1) {
+              $tree = $self->cdt('Appendix {number} {section_title}',
+                                 $substituted_strings);
+            } else {
+              # TRANSLATORS: numbered section title
+              $tree = $self->cdt('{number} {section_title}',
+                                 $substituted_strings);
+            }
+          } else {
+            $tree = $line_arg;
+          }
         }
 
-        $target->{'tree_nonumber'}
-          = $command->{'args'}->[0];
+        $target->{'tree_nonumber'} = $line_arg;
       }
       $target->{'tree'} = $tree;
+      if ($in_code) {
+        $target->{'in_code'} = $in_code;
+      }
     }
 
-    return $target->{'tree_nonumber'} if ($no_number
-                                          and $target->{'tree_nonumber'});
-    return $target->{'tree'};
+    return $target->{'tree_nonumber'}, $target->{'in_code'}
+         if ($no_number and exists($target->{'tree_nonumber'}));
+    return $target->{'tree'}, $target->{'in_code'};
   }
-  return undef;
+  return undef, undef;
 }
 
-sub _external_command_tree($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub _push_referred_command_stack_command($$) {
+  my ($self, $command) = @_;
 
-  my $node_content = $command->{'extra'}->{'node_content'};
-  my $tree = {'type' => '_code',
-        'contents' => [{'text' => '('},
-                       $command->{'extra'}->{'manual_content'},
-                       {'text' => ')'}]};
-  if ($node_content) {
-    push @{$tree->{'contents'}}, $node_content;
-  }
-  return $tree;
-}
-
-sub command_tree($$;$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $no_number = shift;
-
-  if (!defined($command)) {
-    cluck "in command_tree command not defined";
-  }
-
-  if ($command->{'extra'} and $command->{'extra'}->{'manual_content'}) {
-    return _external_command_tree($self, $command);
-  }
-
-  return _internal_command_tree($self, $command, $no_number);
-}
-
-sub _push_referred_command_stack_command($$)
-{
-  my $self = shift;
-  my $command = shift;
   push @{$self->{'referred_command_stack'}}, $command;
 }
 
-sub _pop_referred_command_stack($)
-{
+sub _pop_referred_command_stack($) {
   my $self = shift;
+
   pop @{$self->{'referred_command_stack'}};
 }
 
-sub _command_is_in_referred_command_stack($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub _command_is_in_referred_command_stack($$) {
+  my ($self, $command) = @_;
 
   return grep {$_ eq $command} @{$self->{'referred_command_stack'}};
 }
 
-sub _internal_command_text($$$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $type = shift;
+sub _convert_command_tree($$$$$$) {
+  my ($self, $command, $type, $selected_tree, $in_code, $command_info) = @_;
 
-  my $target = $self->_get_target($command);
-  if ($target) {
-    if (defined($target->{$type})) {
+  my $explanation;
+  my $context_name;
+
+  if (exists($command->{'cmdname'})) {
+    my $cmdname = $command->{'cmdname'};
+    $context_name = $cmdname;
+    $explanation = "$command_info:$type \@$cmdname";
+  } else {
+    $context_name = $command->{'type'};
+    if ($command->{'type'} eq 'special_unit_element') {
+      my $special_unit_variety
+        = $command->{'associated_unit'}->{'special_unit_variety'};
+      $explanation = "$command_info $special_unit_variety";
+    }
+  }
+
+  my $context_type = 0;
+  if ($type eq 'string' or $type eq 'string_nonumber') {
+    $context_type |= $CTXF_string;
+  }
+  if ($in_code) {
+    $context_type |= $CTXF_code;
+  }
+
+  _new_document_context($self, $context_name, $context_type, $explanation);
+
+  _set_multiple_conversions($self, undef);
+
+  _push_referred_command_stack_command($self, $command);
+
+  my $result = _convert($self, $selected_tree, $explanation);
+
+  _pop_referred_command_stack($self);
+
+  _unset_multiple_conversions($self);
+
+  _pop_document_context($self);
+  return $result;
+}
+
+sub _internal_command_text($$$) {
+  my ($self, $command, $type) = @_;
+
+  my $target = _get_target($self, $command);
+  if (defined($target)) {
+    if (exists($target->{$type})) {
       return $target->{$type};
     }
-    my $command_tree = _internal_command_tree($self, $command, 0);
+    my ($command_tree, $in_code) = _internal_command_tree($self, $command, 0);
     return '' if (!defined($command_tree));
-
-    my $explanation;
-    my $context_name;
-
-    if (defined($command->{'cmdname'})) {
-      my $cmdname = $command->{'cmdname'};
-      $context_name = $cmdname;
-      $explanation = "command_text:$type \@$cmdname";
-    } else {
-      $context_name = $command->{'type'};
-      if ($command->{'type'} eq 'special_unit_element') {
-        my $special_unit_variety
-          = $command->{'associated_unit'}->{'special_unit_variety'};
-        $explanation = "command_text $special_unit_variety";
-      }
-    }
-
-    $self->_new_document_context($context_name, $explanation);
 
     my $selected_tree;
 
@@ -1418,22 +1445,9 @@ sub _internal_command_text($$$)
       $selected_tree = $command_tree;
     }
 
-    my $tree_root;
-    if ($type eq 'string') {
-      $tree_root = {'type' => '_string',
-                    'contents' => [$selected_tree]};
-    } else {
-      $tree_root = $selected_tree;
-    }
-
-    _set_multiple_conversions($self, undef);
-
-    _push_referred_command_stack_command($self, $command);
-    $target->{$type} = $self->_convert($tree_root, $explanation);
-    _pop_referred_command_stack($self);
-    _unset_multiple_conversions($self);
-
-    $self->_pop_document_context();
+    $target->{$type}
+      = _convert_command_tree($self, $command, $type, $selected_tree, $in_code,
+                              'command_text');
     return $target->{$type};
   }
   # Can happen
@@ -1452,11 +1466,9 @@ sub _internal_command_text($$$)
 #  'text' - return text
 #  'text_nonumber' - return text, without the section/chapter number
 #  'string' - return simpler text that can be used in element attributes
-sub command_text($$;$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $type = shift;
+#  'string_nonumber' - same as string, without the section/chapter number
+sub command_text($$;$) {
+  my ($self, $command, $type) = @_;
 
   if (!defined($type)) {
     $type = 'text';
@@ -1466,45 +1478,140 @@ sub command_text($$;$)
     cluck "in command_text($type) command not defined";
   }
 
-  if ($command->{'extra'} and $command->{'extra'}->{'manual_content'}) {
-    my $tree = _external_command_tree($self, $command);
-    if ($type eq 'string') {
-      $tree = {'type' => '_string',
-               'contents' => [$tree]};
+  if (exists($command->{'extra'})
+      and exists($command->{'extra'}->{'manual_content'})) {
+
+    my $tree = Texinfo::TreeElement::new(
+       {'contents' => [Texinfo::TreeElement::new({'text' => '('}),
+                       $command->{'extra'}->{'manual_content'},
+                       Texinfo::TreeElement::new({'text' => ')'})]});
+    if (exists($command->{'extra'}->{'node_content'})) {
+      push @{$tree->{'contents'}}, $command->{'extra'}->{'node_content'};
     }
+
     my $context_str = "command_text $type ";
-    if (defined($command->{'cmdname'})) {
+    if (exists($command->{'cmdname'})) {
       # this never happens, as the external node label tree
       # element is never directly an @-command.  It can be an @-command
       # argument, in a menu, or a reconstituted tree.
       $context_str .= '@'.$command->{'cmdname'};
-    } elsif ($command->{'type'}) {
+    } elsif (exists($command->{'type'})) {
       $context_str .= $command->{'type'};
     }
+
+    my $context_type = $CTXF_code;
+    if ($type eq 'string' or $type eq 'string_nonumber') {
+      $context_type |= $CTXF_string;
+    }
+
     # NOTE the multiple pass argument is not unicized, and no global
-    # context argument is given because the external node manual label
+    # context argument is given because this external node manual label
     # should in general be converted only once.
     # In addition, regarding multiple pass, it is unlikely for
     # @-commands which should better be converted only once to be present.
     my $result
       = $self->convert_tree_new_formatting_context($tree,
-                                                   $context_str,
+                                               $context_str, $context_type,
                                                'command_text-manual_content');
+
     return $result;
   }
 
   return _internal_command_text($self, $command, $type);
 }
 
+# Return undef if there is no tree for the name
+sub _internal_command_name_tree($$$) {
+  my ($self, $command, $no_number) = @_;
+
+  my $target = _get_target($self, $command);
+  if (defined($target)) {
+    if (!exists($target->{'name_tree'})) {
+      my $tree;
+      if (exists($command->{'cmdname'})
+          and $command->{'cmdname'} eq 'namedanchor'
+          and scalar(@{$command->{'contents'}}) > 1
+          and exists($command->{'contents'}->[1]->{'contents'})) {
+        $tree = $command->{'contents'}->[1];
+      }
+      $target->{'name_tree'} = $tree;
+    }
+
+    # currently not possible
+    #return $target->{'name_tree_nonumber'} if ($no_number
+    #                                  and $target->{'name_tree_nonumber'});
+    return $target->{'name_tree'}, $target->{'in_code'};
+  }
+  return undef, undef;
+}
+
+sub _internal_command_name($$$) {
+  my ($self, $command, $type) = @_;
+
+  my $name_type = "name_$type";
+
+  my $target = _get_target($self, $command);
+  if (defined($target)) {
+    if (exists($target->{$name_type})) {
+      return $target->{$name_type};
+    }
+    my ($command_name_tree, $in_code)
+      = _internal_command_name_tree($self, $command, 0);
+
+    if (!defined($command_name_tree)) {
+      ($command_name_tree, $in_code)
+         = _internal_command_tree($self, $command, 0);
+    }
+    return '' if (!defined($command_name_tree));
+
+    my $selected_tree;
+
+    if ($type =~ /^(.*)_nonumber$/
+        and exists($target->{'name_tree_nonumber'})) {
+      $selected_tree = $target->{'name_tree_nonumber'};
+    } else {
+      $selected_tree = $command_name_tree;
+    }
+
+    $target->{$name_type}
+      = _convert_command_tree($self, $command, $type, $selected_tree, $in_code,
+                              'command_name');
+    return $target->{$name_type};
+  }
+  return undef;
+}
+
+# Return text to be used for $COMMAND using the name rather than the
+# label/identifier, when the distinction exists.
+# $TYPE refers to the type of value returned from this function:
+#  'text' - return text
+#  'text_nonumber' - return text, without the section/chapter number
+#  'string' - return simpler text that can be used in element attributes
+sub command_name($$;$) {
+  my ($self, $command, $type) = @_;
+
+  if (!defined($type)) {
+    $type = 'text';
+  }
+
+  if (!defined($command)) {
+    cluck "in command_name($type) command not defined";
+  }
+
+  if (exists($command->{'extra'})
+      and exists($command->{'extra'}->{'manual_content'})) {
+    return command_text($self, $command, $type);
+  }
+
+  return _internal_command_name($self, $command, $type);
+}
+
 # Return text to be used for $COMMAND description.
 # $TYPE refers to the type of value returned from this function:
 #  'text' - return text
 #  'string' - return simpler text that can be used in element attributes
-sub command_description($$;$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $type = shift;
+sub command_description($$;$) {
+  my ($self, $command, $type) = @_;
 
   if (!defined($type)) {
     $type = 'text';
@@ -1514,57 +1621,76 @@ sub command_description($$;$)
     cluck "in command_description($type) command not defined";
   }
 
-  if ($command->{'extra'} and $command->{'extra'}->{'manual_content'}) {
+  if (exists($command->{'extra'})
+      and exists($command->{'extra'}->{'manual_content'})) {
     return undef;
   }
 
-  my $target = $self->_get_target($command);
-  if ($target) {
+  my $target = _get_target($self, $command);
+  if (defined($target)) {
     my $cached_type = 'description_'.${type};
-    if (defined($target->{$cached_type})) {
+    if (exists($target->{$cached_type})) {
       return $target->{$cached_type};
     }
 
-    if (($command->{'type'}
+    if ((exists($command->{'type'})
          and $command->{'type'} eq 'special_unit_element')
-        or ($command->{'cmdname'} and ($command->{'cmdname'} eq 'anchor'
-                                       or $command->{'cmdname'} eq 'float'))) {
+        or (exists($command->{'cmdname'})
+            and ($command->{'cmdname'} eq 'anchor'
+                 or $command->{'cmdname'} eq 'namedanchor'
+                 or $command->{'cmdname'} eq 'float'))) {
       $target->{$cached_type} = undef;
       return undef;
     }
     my $node;
 
-    if ($command->{'cmdname'} and $command->{'cmdname'} eq 'node') {
-      $node = $command;
-    } elsif ($command->{'extra'}
-             and $command->{'extra'}->{'associated_node'}) {
-      $node = $command->{'extra'}->{'associated_node'};
+    if (exists($command->{'cmdname'})) {
+      if ($command->{'cmdname'} eq 'node') {
+        $node = $command;
+      } elsif (exists($self->{'document'})) {
+        my $sections_list = $self->{'document'}->sections_list();
+        my $section_relations
+          = $sections_list->[$command->{'extra'}->{'section_number'} -1];
+        if (exists($section_relations->{'associated_node'})) {
+          $node = $section_relations->{'associated_node'}->{'element'};
+        }
+      }
     }
 
-    if (!$node or !$node->{'extra'}) {
+    if (!defined($node) or !exists($node->{'extra'})
+        or !$node->{'extra'}->{'node_number'}
+        or !exists($self->{'document'})) {
       return undef;
     }
 
-    my $node_description = $node->{'extra'}->{'node_description'};
+    my $nodes_list = $self->{'document'}->nodes_list();
+    my $node_relations = $nodes_list->[$node->{'extra'}->{'node_number'} -1];
 
-    if (!$node_description) {
+    my $node_description;
+    my $long_description = 0;
+    if (exists($node_relations->{'node_description'})) {
+      $node_description = $node_relations->{'node_description'};
+    } elsif (exists($node_relations->{'node_long_description'})) {
+      $node_description = $node_relations->{'node_long_description'};
+      $long_description = 1;
+    } else {
       return undef;
     }
 
-    # TODO is it needed to have both $multiple_formatted and
-    # document_global_context ($explanation) set?
     my $formatted_nodedescription_nr
-       = _formatted_nodedescription_nr($self, $node_description);
+       = _formatted_nodedescription_nr($self, $node);
 
     my $cmdname = $command->{'cmdname'};
     my $context_name = "$cmdname description";
     my $explanation = "command_description:$type \@$cmdname";
 
     my $description_element;
-    if ($node_description->{'cmdname'} eq 'nodedescription') {
-      $description_element = $node_description->{'args'}->[0];
+    if (!$long_description) {
+      $description_element = $node_description->{'contents'}->[0];
     } else {
-      $description_element = {'contents' => $node_description->{'contents'}};
+      # nodedescriptionblock
+      $description_element = Texinfo::TreeElement::new(
+            {'contents' => $node_description->{'contents'}});
     }
     my $multiple_formatted;
     if ($formatted_nodedescription_nr > 1) {
@@ -1572,18 +1698,15 @@ sub command_description($$;$)
         = 'node-description-'.$formatted_nodedescription_nr;
     }
 
-    my $tree_root;
+    my $context_type;
     if ($type eq 'string') {
-      $tree_root = {'type' => '_string',
-                    'contents' => [$description_element]};
-    } else {
-      $tree_root = $description_element;
+      $context_type = $CTXF_string;
     }
 
     $target->{$cached_type}
-      = $self->convert_tree_new_formatting_context($tree_root,
-                                                   $context_name,
-                                     $multiple_formatted, $explanation);
+      = $self->convert_tree_new_formatting_context($description_element,
+                                         $context_name, $context_type,
+                                       $multiple_formatted, $explanation);
 
     return $target->{$cached_type};
   }
@@ -1592,28 +1715,75 @@ sub command_description($$;$)
 
 
 # Return the element in the tree that $LABEL refers to.
-sub label_command($$)
-{
-  my $self = shift;
-  my $label = shift;
+sub label_command($$) {
+  my ($self, $label) = @_;
+
   if (!defined($label)) {
     cluck;
   }
   my $identifiers_target;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $identifiers_target = $self->{'document'}->labels_information();
 
-    if ($identifiers_target) {
+    if (defined($identifiers_target)) {
       return $identifiers_target->{$label};
     }
   }
   return undef;
 }
 
-sub command_name_special_unit_information($$)
-{
-  my $self = shift;
-  my $cmdname = shift;
+# Currently the only possibility for $TYPE is heading
+sub _special_unit_info_tree($$$) {
+  my ($self, $type, $special_unit_variety) = @_;
+
+  if (exists($self->{'translated_special_unit_info_texinfo'}->{$type})) {
+    if (not exists($self->{'translated_special_unit_info_tree'}->{$type}
+                                    ->{$special_unit_variety})) {
+      my $special_unit_info_texinfo_string
+         = $self->{'translated_special_unit_info_texinfo'}->{$type}
+                                            ->{$special_unit_variety};
+      my $translated_tree;
+      if (defined($special_unit_info_texinfo_string)) {
+        # NOTE to be kept in sync with generated context in
+        # generate_code_convert_data.pl
+        my $translation_context = "$special_unit_variety section $type";
+        $translated_tree = $self->pcdt($translation_context,
+                                       $special_unit_info_texinfo_string);
+      }
+      $self->{'translated_special_unit_info_tree'}->{$type}
+         ->{$special_unit_variety}
+              = $translated_tree;
+      return $translated_tree;
+    } else {
+      return $self->{'translated_special_unit_info_tree'}->{$type}
+                                        ->{$special_unit_variety};
+    }
+  }
+  return undef;
+}
+
+# Currently the only possibility for $TYPE is heading
+sub special_unit_info_text($$$;$) {
+  my ($self, $type, $special_unit_variety, $context) = @_;
+
+  my $tree = $self->_special_unit_info_tree($type,
+                                       $special_unit_variety);
+
+  return '' if (!defined($tree));
+
+  $context = 'normal' if (!defined($context));
+
+  my $explanation = "convert $special_unit_variety $type/$context";
+  if ($context eq 'string') {
+    return $self->convert_tree_new_formatting_context($tree, $explanation,
+                                                      $CTXF_string);
+  } else {
+    return $self->convert_tree($tree, $explanation);
+  }
+}
+
+sub command_name_special_unit_information($$) {
+  my ($self, $cmdname) = @_;
 
   my $special_unit_variety;
   if (exists($contents_command_special_unit_variety{$cmdname})) {
@@ -1634,33 +1804,49 @@ sub command_name_special_unit_information($$)
           $special_unit_direction);
 }
 
-sub global_direction_unit($$)
-{
-  my $self = shift;
-  my $direction = shift;
+sub global_direction_unit($$) {
+  my ($self, $direction) = @_;
+
   return $self->{'global_units_directions'}->{$direction};
 }
 
-sub get_element_root_command_element($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub global_direction_text($$) {
+  my ($self, $direction) = @_;
+
+  return $self->{'global_texts_directions'}->{$direction};
+}
+
+sub get_element_root_command_element($$) {
+  my ($self, $element) = @_;
 
   my ($output_unit, $root_command)
     = _html_get_tree_root_element($self, $element);
   if (defined($root_command)) {
     if ($self->get_conf('USE_NODES')) {
-      if ($root_command->{'cmdname'} and $root_command->{'cmdname'} eq 'node') {
-        return ($output_unit, $root_command);
-      } elsif ($root_command->{'extra'}
-               and $root_command->{'extra'}->{'associated_node'}) {
-        return ($output_unit, $root_command->{'extra'}->{'associated_node'});
+      if (exists($root_command->{'cmdname'})) {
+        if ($root_command->{'cmdname'} eq 'node') {
+          return ($output_unit, $root_command);
+        } elsif (exists($self->{'document'})) {
+          my $sections_list = $self->{'document'}->sections_list();
+          my $section_relations
+            = $sections_list->[$root_command->{'extra'}->{'section_number'} -1];
+          if (exists($section_relations->{'associated_node'})) {
+            return ($output_unit,
+                    $section_relations->{'associated_node'}->{'element'});
+          }
+        }
       }
-    } elsif ($root_command->{'cmdname'}
-             and $root_command->{'cmdname'} eq 'node'
-             and $root_command->{'extra'}
-             and $root_command->{'extra'}->{'associated_section'}) {
-      return ($output_unit, $root_command->{'extra'}->{'associated_section'});
+    } elsif (exists($root_command->{'cmdname'})
+             and $root_command->{'cmdname'} eq 'node') {
+      if (exists($self->{'document'})) {
+        my $nodes_list = $self->{'document'}->nodes_list();
+        my $node_relations
+          = $nodes_list->[$root_command->{'extra'}->{'node_number'} -1];
+        if (exists($node_relations->{'associated_section'})) {
+          return ($output_unit,
+                  $node_relations->{'associated_section'}->{'element'});
+        }
+      }
     }
   }
   return ($output_unit, $root_command);
@@ -1681,7 +1867,7 @@ my %valid_direction_return_type = (
   'section' => 1
 );
 
-foreach my $no_number_type ('text', 'string') {
+foreach my $no_number_type ('text', 'string', 'section') {
   # without section number
   $valid_direction_return_type{$no_number_type .'_nonumber'} = 1;
 }
@@ -1701,19 +1887,17 @@ foreach my $no_number_type ('text', 'string') {
 # sectioning command associated with the element, as the error messages
 # are about external nodes not found.
 #
-# $self->current_output_unit() undef happens at least when there is no
-# output file.  That call would result for instance from from_element_direction
-# being called from _get_links, itself called from 'format_begin_file'.
-# TODO are there other cases?
-sub from_element_direction($$$;$$$)
-{
-  my $self = shift;
-  my $direction = shift;
-  my $type = shift;
-  my $source_unit = shift;
-  my $source_filename = shift;
+# $self->current_output_unit() undef happens when there is no
+# output file.  In the test suite, that call results only from
+# from_element_direction being called from _get_links, itself
+# called from 'format_begin_file' ultimately called from output
+# without output file.  There could probably be other cases
+# with crafted/test code, but it should never happen when output is
+# called from the main program as there is always an output file.
+sub from_element_direction($$$;$$$) {
+  my ($self, $direction, $type, $source_unit, $source_filename,
   # for messages only
-  my $source_command = shift;
+     $source_command) = @_;
 
   my $target_unit;
   my $command;
@@ -1726,16 +1910,16 @@ sub from_element_direction($$$;$$$)
   # current_filename.
   # We still set it correctly in case it becomes used in other codes.
   $source_filename = $self->current_filename() if (!defined($source_filename));
-  if (!$valid_direction_return_type{$type}) {
+  if (!exists($valid_direction_return_type{$type})) {
     print STDERR "Incorrect type $type in from_element_direction call\n";
     return undef;
   }
   my $global_target_unit = $self->global_direction_unit($direction);
-  if ($global_target_unit) {
+  if (defined($global_target_unit)) {
     $target_unit = $global_target_unit;
   # output TOP_NODE_UP related info even if $source_unit is not defined,
-  # which should mostly correspond to cases when there is no
-  # output file, for example in tests.
+  # which should correspond to cases when there is no output file, mainly in
+  # tests.
   } elsif ((not defined($source_unit)
             or ($source_unit
                 and $self->unit_is_top_output_unit($source_unit)))
@@ -1744,22 +1928,23 @@ sub from_element_direction($$$;$$$)
     if ($type eq 'href') {
       return $self->get_conf('TOP_NODE_UP_URL');
     } elsif ($type eq 'text' or $type eq 'node' or $type eq 'string'
-                                                or $type eq 'section') {
+             or $type eq 'section' or $type eq 'section_nonumber'
+             or $type eq 'string_nonumber') {
       return $self->get_conf('TOP_NODE_UP');
     } else {
       cluck("BUG: type $type not available for TOP_NODE_UP\n");
       return '';
     }
-  } elsif (not $target_unit and $source_unit
-           and $source_unit->{'directions'}
-           and $source_unit->{'directions'}->{$direction}) {
+  } elsif (not defined($target_unit) and defined($source_unit)
+           and exists($source_unit->{'directions'})
+           and exists($source_unit->{'directions'}->{$direction})) {
     $target_unit
       = $source_unit->{'directions'}->{$direction};
   }
 
-  if ($target_unit) {
+  if (defined($target_unit)) {
     ######## debug
-    if (!$target_unit->{'unit_type'}) {
+    if (!exists($target_unit->{'unit_type'})) {
       die "No unit type for element_target $direction $target_unit: "
        . Texinfo::Common::debug_print_output_unit($target_unit)
        . "directions :"
@@ -1779,30 +1964,19 @@ sub from_element_direction($$$;$$$)
         return $self->command_text($external_node_element, $type);
       }
     } elsif ($type eq 'node') {
-      if ($target_unit->{'unit_command'}) {
-        if ($target_unit->{'unit_command'}->{'cmdname'}
-            and $target_unit->{'unit_command'}->{'cmdname'} eq 'node') {
-          $command = $target_unit->{'unit_command'};
-        } elsif ($target_unit->{'unit_command'}->{'extra'}
-                 and $target_unit->{'unit_command'}
-                                      ->{'extra'}->{'associated_node'}) {
-          $command = $target_unit->{'unit_command'}
-                                      ->{'extra'}->{'associated_node'};
-        }
+      if (exists($target_unit->{'unit_node'})) {
+        $command = $target_unit->{'unit_node'}->{'element'};
       }
       $type = 'text';
-    } elsif ($type eq 'section') {
-      if ($target_unit->{'unit_command'}) {
-        if ($target_unit->{'unit_command'}->{'cmdname'} ne 'node') {
-          $command = $target_unit->{'unit_command'};
-        } elsif ($target_unit->{'unit_command'}->{'extra'}
-                 and $target_unit->{'unit_command'}
-                                         ->{'extra'}->{'associated_section'}) {
-          $command = $target_unit->{'unit_command'}
-                                        ->{'extra'}->{'associated_section'};
-        }
+    } elsif ($type eq 'section' or $type eq 'section_nonumber') {
+      if (exists($target_unit->{'unit_section'})) {
+        $command = $target_unit->{'unit_section'}->{'element'};
       }
-      $type = 'text_nonumber';
+      if ($type eq 'section_nonumber') {
+        $type = 'text_nonumber';
+      } else {
+        $type = 'text';
+      }
     } else {
       $command = $target_unit->{'unit_command'};
       if ($type eq 'href') {
@@ -1817,7 +1991,7 @@ sub from_element_direction($$$;$$$)
     return undef;
   }
 
-  if ($command) {
+  if (defined($command)) {
     #print STDERR "FROM_ELEMENT_DIRECTION $type $direction\n"
     #  if ($self->get_conf('DEBUG'));
     return $self->command_text($command, $type);
@@ -1855,21 +2029,17 @@ my %direction_type_translation_context = (
   'text' => 'string',
 );
 
-sub direction_string($$$;$)
-{
-  my $self = shift;
-  my $direction = shift;
-  my $string_type = shift;
-  my $context = shift;
+sub direction_string($$$;$) {
+  my ($self, $direction, $string_type, $context) = @_;
 
-  if (!$valid_direction_string_type{$string_type}) {
+  if (!exists($valid_direction_string_type{$string_type})) {
     print STDERR "Incorrect type $string_type in direction_string call\n";
     return undef;
   }
 
   $context = 'normal' if (!defined($context));
 
-  if (!$valid_direction_string_context{$context}) {
+  if (!exists($valid_direction_string_context{$context})) {
     print STDERR "Incorrect context $context in direction_string call\n";
     return undef;
   }
@@ -1877,22 +2047,30 @@ sub direction_string($$$;$)
   $direction =~ s/^FirstInFile//;
 
   my $translated_directions_strings = $self->{'translated_direction_strings'};
+  if (!defined($translated_directions_strings)) {
+    cluck();
+  }
 
-  if (not $self->{'directions_strings'}->{$string_type}->{$direction}
+  if (not exists($self->{'directions_strings'}->{$string_type}->{$direction})
        or not exists($self->{'directions_strings'}->{$string_type}
                                                 ->{$direction}->{$context})) {
     $self->{'directions_strings'}->{$string_type}->{$direction} = {}
-      if not ($self->{'directions_strings'}->{$string_type}->{$direction});
-    if ($translated_directions_strings->{$string_type}
-        and $translated_directions_strings->{$string_type}->{$direction}
+      if (not exists($self->{'directions_strings'}
+                                     ->{$string_type}->{$direction}));
+    if (exists($translated_directions_strings->{$string_type})
+        # can exist and be undef if user-defined and also maybe for
+        # some default directions, but maybe only for unlikely type.
+        and defined($translated_directions_strings->{$string_type}
+                                              ->{$direction})
         and defined($translated_directions_strings->{$string_type}
                                               ->{$direction}->{'converted'})) {
+
       # translate already converted direction strings
       my $converted_directions
        = $translated_directions_strings->{$string_type}
                                           ->{$direction}->{'converted'};
       my $context_converted_string;
-      if ($converted_directions->{$context}) {
+      if (exists($converted_directions->{$context})) {
         $context_converted_string = $converted_directions->{$context};
       } elsif ($context eq 'string'
                and defined($converted_directions->{'normal'})) {
@@ -1907,8 +2085,11 @@ sub direction_string($$$;$)
         $self->{'directions_strings'}->{$string_type}->{$direction}->{$context}
           = undef;
       }
-    } elsif ($translated_directions_strings->{$string_type}
-             and $translated_directions_strings->{$string_type}->{$direction}
+    } elsif (exists($translated_directions_strings->{$string_type})
+        # can exist and be undef if user-defined and also maybe for
+        # some default directions, but maybe only for unlikely type.
+             and defined($translated_directions_strings->{$string_type}
+                                            ->{$direction})
              and defined($translated_directions_strings->{$string_type}
                                             ->{$direction}->{'to_convert'})) {
       # translate direction strings that need to be translated and converted
@@ -1920,19 +2101,19 @@ sub direction_string($$$;$)
         = $self->pcdt($translation_context,
                       $translated_directions_strings->{$string_type}
                                             ->{$direction}->{'to_convert'});
-      my $converted_tree;
-      if ($context eq 'string') {
-        $converted_tree = {
-              'type' => '_string',
-              'contents' => [$translated_tree]};
-      } else {
-        $converted_tree = $translated_tree;
-      }
+
       my $context_str = "DIRECTION $direction ($string_type/$context)";
+
+      my $context_type;
+      if ($context eq 'string') {
+        $context_type = $CTXF_string;
+      }
+
       my $result_string
-         = $self->convert_tree_new_formatting_context($converted_tree,
-                                                      $context_str,
+         = $self->convert_tree_new_formatting_context($translated_tree,
+                                              $context_str, $context_type,
                                                       undef, $context_str);
+
       # NOTE direction strings should be simple Texinfo code, but it is
       # possible to set to anything through customization.  Since
       # anything except simple code is incorrect, there is no guarantee
@@ -1957,44 +2138,15 @@ sub direction_string($$$;$)
                                        ->{$direction}->{$context};
 }
 
-my %default_translated_special_unit_info;
+sub get_special_unit_info_varieties($$) {
+  my ($self, $type) = @_;
 
-sub get_special_unit_info_varieties($$)
-{
-  my $self = shift;
-  my $type = shift;
-
-  if ($self->{'translated_special_unit_info'}->{$type}) {
-    my $translated_special_unit_info
-      = $self->{'translated_special_unit_info'}->{$type}->[1];
-    return sort(keys(%{$translated_special_unit_info}));
-  }
   return sort(keys(%{$self->{'special_unit_info'}->{$type}}));
 }
 
 sub special_unit_info($$$) {
-  my $self = shift;
-  my $type = shift;
-  my $special_unit_variety = shift;
+  my ($self, $type, $special_unit_variety) = @_;
 
-  if ($self->{'translated_special_unit_info'}->{$type}) {
-    my $translated_special_unit_info
-      = $self->{'translated_special_unit_info'}->{$type}->[1];
-
-    if (not exists($self->{'special_unit_info'}->{$type}
-                                    ->{$special_unit_variety})) {
-      my $special_unit_info_string = $translated_special_unit_info
-                                            ->{$special_unit_variety};
-      my $translated_tree;
-      if (defined($special_unit_info_string)) {
-        my $translation_context = "$special_unit_variety section heading";
-        $translated_tree = $self->pcdt($translation_context,
-                                       $special_unit_info_string);
-      }
-      $self->{'special_unit_info'}->{$type}->{$special_unit_variety}
-        = $translated_tree;
-    }
-  }
   return $self->{'special_unit_info'}->{$type}->{$special_unit_variety};
 }
 
@@ -2002,36 +2154,33 @@ sub special_unit_info($$$) {
 
 # if $OUTPUT_UNITS is defined, the first output unit is used if a proper
 # top output unit is not found.
-sub _get_top_unit($;$)
-{
-  my $self = shift;
-  my $output_units = shift;
+sub _get_top_unit($;$) {
+  my ($self, $output_units) = @_;
 
   my $identifiers_target;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $identifiers_target = $self->{'document'}->labels_information();
   }
 
   my $node_top;
   $node_top = $identifiers_target->{'Top'}
-                      if ($identifiers_target);
+                      if (defined($identifiers_target));
   my $section_top;
 
   my $global_commands;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $global_commands = $self->{'document'}->global_commands_information();
   }
   $section_top = $global_commands->{'top'}
-                                       if ($global_commands);
-  if ($section_top) {
+                                       if (defined($global_commands));
+  if (defined($section_top)) {
     return $section_top->{'associated_unit'};
-  } elsif ($node_top) {
-    my $top_output_unit = $node_top->{'associated_unit'};
-    if (!$top_output_unit) {
+  } elsif (defined($node_top)) {
+    if (!exists($node_top->{'associated_unit'})) {
       die "No associated unit for node_top: "
          .Texinfo::Common::debug_print_element($node_top, 1);
     }
-    return $top_output_unit;
+    return $node_top->{'associated_unit'};
   } elsif (defined($output_units)) {
     return $output_units->[0];
   }
@@ -2040,10 +2189,9 @@ sub _get_top_unit($;$)
 
 # it is considered 'top' only if element corresponds to @top or
 # element is a node
-sub unit_is_top_output_unit($$)
-{
-  my $self = shift;
-  my $output_unit = shift;
+sub unit_is_top_output_unit($$) {
+  my ($self, $output_unit) = @_;
+
   my $top_output_unit = _get_top_unit($self);
   if (defined($top_output_unit) and $top_output_unit eq $output_unit) {
     return 1;
@@ -2053,34 +2201,28 @@ sub unit_is_top_output_unit($$)
 }
 
 my %default_formatting_references;
-sub default_formatting_function($$)
-{
-  my $self = shift;
-  my $format = shift;
+sub default_formatting_function($$) {
+  my ($self, $format) = @_;
+
   return $default_formatting_references{$format};
 }
 
-sub formatting_function($$)
-{
-  my $self = shift;
-  my $format = shift;
+sub formatting_function($$) {
+  my ($self, $format) = @_;
+
   return $self->{'formatting_function'}->{$format};
 }
 
 my %defaults_format_special_unit_body_contents;
 
-sub defaults_special_unit_body_formatting($$)
-{
-  my $self = shift;
-  my $special_unit_variety = shift;
+sub defaults_special_unit_body_formatting($$) {
+  my ($self, $special_unit_variety) = @_;
 
   return $defaults_format_special_unit_body_contents{$special_unit_variety};
 }
 
-sub special_unit_body_formatting($$)
-{
-  my $self = shift;
-  my $special_unit_variety = shift;
+sub special_unit_body_formatting($$) {
+  my ($self, $special_unit_variety) = @_;
 
   return $self->{'special_unit_body'}->{$special_unit_variety};
 }
@@ -2092,35 +2234,31 @@ sub special_unit_body_formatting($$)
 # &{$self->default_command_conversion($cmdname)}($self, $cmdname, $command, args, $content)
 my %default_commands_conversion;
 
-sub default_command_conversion($$)
-{
-  my $self = shift;
-  my $command = shift;
-  return $default_commands_conversion{$command};
+sub default_command_conversion($$) {
+  my ($self, $cmdname) = @_;
+
+  return $default_commands_conversion{$cmdname};
 }
 
-sub command_conversion($$)
-{
-  my $self = shift;
-  my $command = shift;
-  return $self->{'commands_conversion'}->{$command};
+sub command_conversion($$) {
+  my ($self, $cmdname) = @_;
+
+  return $self->{'commands_conversion'}->{$cmdname};
 }
 
 my %default_commands_open;
 
-sub default_command_open($$)
-{
-  my $self = shift;
-  my $command = shift;
-  return $default_commands_open{$command};
+sub default_command_open($$) {
+  my ($self, $cmdname) = @_;
+
+  return $default_commands_open{$cmdname};
 }
 
 # used for customization only (in t2h_singular.init)
-sub get_value($$)
-{
-  my $self = shift;
-  my $value = shift;
-  if ($self->{'document'} and $self->{'document'}->{'values'}
+sub get_value($$) {
+  my ($self, $value) = @_;
+
+  if (exists($self->{'document'}) and exists($self->{'document'}->{'values'})
       and exists($self->{'document'}->{'values'}->{$value})) {
     return $self->{'document'}->{'values'}->{$value};
   } else {
@@ -2138,33 +2276,32 @@ my %default_shared_conversion_states = (
   'menu' => {'html_menu_entry_index' => ['integer']},
   'printindex' => {'formatted_index_entries' => ['index_entry', 'integer']},
   'nodedescription' => {'formatted_nodedescriptions' => ['element', 'integer']},
+  # also used for titlepage
+  'quotation' => {'quotation_titlepage_stack' => ['integer'],
+                  'elements_authors' => ['integer', 'integer', 'element'],
+                  'element_authors_number' => ['integer', 'integer']},
 );
 
-sub define_shared_conversion_state($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $state_name = shift;
-  my $specification = shift;
+sub define_shared_conversion_state($$$$) {
+  my ($self, $cmdname, $state_name, $specification) = @_;
 
-  if (not defined($self->{'shared_conversion_state'}->{$cmdname})) {
+  if (not exists($self->{'shared_conversion_state'}->{$cmdname})) {
     $self->{'shared_conversion_state'}->{$cmdname} = {};
   }
-  if (not defined($self->{'shared_conversion_state'}
+  if (not exists($self->{'shared_conversion_state'}
                                       ->{$cmdname}->{$state_name})) {
     $self->{'shared_conversion_state'}->{$cmdname}->{$state_name} = {};
   }
 
   my $state = $self->{'shared_conversion_state'}->{$cmdname}->{$state_name};
 
-  if ($state->{'spec'}) {
+  if (exists($state->{'spec'})) {
     warn("BUG: redefining shared_conversion_state: $cmdname: $state_name");
   }
   $state->{'spec'} = $specification;
 }
 
-sub _get_shared_conversion_state($$$;@)
-{
+sub _get_shared_conversion_state($$$;@) {
   my $self = shift;
   my $cmdname = shift;
   my $state_name = shift;
@@ -2205,8 +2342,7 @@ sub _get_shared_conversion_state($$$;@)
   return $current;
 }
 
-sub _XS_get_shared_conversion_state($$$;@)
-{
+sub _XS_get_shared_conversion_state($$$;@) {
   my $self = shift;
   my $cmdname = shift;
   my $state_name = shift;
@@ -2216,15 +2352,14 @@ sub _XS_get_shared_conversion_state($$$;@)
                                       $state_name, @args);
 }
 
-sub get_shared_conversion_state($$$;@)
-{
+sub get_shared_conversion_state($$$;@) {
   my $self = shift;
   my $cmdname = shift;
   my $state_name = shift;
   my @args = @_;
 
-  if ($default_shared_conversion_states{$cmdname}
-      and $default_shared_conversion_states{$cmdname}->{$state_name}) {
+  if (exists($default_shared_conversion_states{$cmdname})
+      and exists($default_shared_conversion_states{$cmdname}->{$state_name})) {
     my $result = _XS_get_shared_conversion_state($self, $cmdname,
                                            $state_name, @args);
     return $result;
@@ -2234,8 +2369,7 @@ sub get_shared_conversion_state($$$;@)
                                       $state_name, @args);
 }
 
-sub _set_shared_conversion_state($$$;@)
-{
+sub _set_shared_conversion_state($$$;@) {
   my $self = shift;
   my $cmdname = shift;
   my $state_name = shift;
@@ -2256,7 +2390,7 @@ sub _set_shared_conversion_state($$$;@)
     return $args[0];
   }
 
-  if (!defined($state->{'values'})) {
+  if (!exists($state->{'values'})) {
     $state->{'values'} = {};
   }
   my $spec_idx = 1;
@@ -2269,7 +2403,7 @@ sub _set_shared_conversion_state($$$;@)
       $current->{$arg} = $args[$spec_idx];
       return $current->{$arg};
     }
-    if (!defined($current->{$arg})) {
+    if (!exists($current->{$arg})) {
       $current->{$arg} = {};
     }
     $current = $current->{$arg};
@@ -2277,8 +2411,7 @@ sub _set_shared_conversion_state($$$;@)
   }
 }
 
-sub _XS_set_shared_conversion_state($$$;@)
-{
+sub _XS_set_shared_conversion_state($$$;@) {
   my $self = shift;
   my $cmdname = shift;
   my $state_name = shift;
@@ -2289,15 +2422,14 @@ sub _XS_set_shared_conversion_state($$$;@)
 }
 
 # XS is only used for default conversion states.
-sub set_shared_conversion_state($$$;@)
-{
+sub set_shared_conversion_state($$$;@) {
   my $self = shift;
   my $cmdname = shift;
   my $state_name = shift;
   my @args = @_;
 
-  if ($default_shared_conversion_states{$cmdname}
-      and $default_shared_conversion_states{$cmdname}->{$state_name}) {
+  if (exists($default_shared_conversion_states{$cmdname})
+      and exists($default_shared_conversion_states{$cmdname}->{$state_name})) {
     _XS_set_shared_conversion_state($self, $cmdname,
                                     $state_name, @args);
     return;
@@ -2307,10 +2439,10 @@ sub set_shared_conversion_state($$$;@)
                                     $state_name, @args);
 }
 
-sub register_footnote($$$$$$$)
-{
+sub register_footnote($$$$$$$) {
   my ($self, $command, $footid, $docid, $number_in_doc,
       $footnote_location_filename, $multi_expanded_region) = @_;
+
   my $in_skipped_node_top
     = $self->get_shared_conversion_state('top', 'in_skipped_node_top');
   if (!defined($in_skipped_node_top) or $in_skipped_node_top != 1) {
@@ -2319,8 +2451,8 @@ sub register_footnote($$$$$$$)
   }
 }
 
-sub get_pending_footnotes($)
-{
+# No equivalent function in C, the pending_footnotes are accessed directly
+sub get_pending_footnotes($) {
   my $self = shift;
 
   my @result = @{$self->{'pending_footnotes'}};
@@ -2331,36 +2463,30 @@ sub get_pending_footnotes($)
 
 # API to register, cancel and get inline content that should be output
 # when in an inline situation, mostly in a paragraph or preformatted
-sub register_pending_formatted_inline_content($$$)
-{
-  my $self = shift;
-  my $category = shift;
-  my $inline_content = shift;
+sub register_pending_formatted_inline_content($$$) {
+  my ($self, $category, $inline_content) = @_;
 
   if (!defined($inline_content)) {
     return;
   }
 
-  if (not defined($self->{'pending_inline_content'})) {
+  if (not exists($self->{'pending_inline_content'})) {
     $self->{'pending_inline_content'} = [];
   }
   push @{$self->{'pending_inline_content'}}, [$category, $inline_content];
 }
 
 # cancel only the first pending content for the category
-sub cancel_pending_formatted_inline_content($$)
-{
-  my $self = shift;
-  my $category = shift;
+sub cancel_pending_formatted_inline_content($$) {
+  my ($self, $category) = @_;
 
-  if (defined($self->{'pending_inline_content'})) {
+  if (exists($self->{'pending_inline_content'})) {
     my $pending_inline = $self->{'pending_inline_content'};
     my $current_idx = scalar(@$pending_inline) - 1;
     if ($current_idx >= 0) {
       while ($current_idx >= 0) {
         if ($pending_inline->[$current_idx]->[0] eq $category) {
-          my $removed = splice (@$pending_inline,
-                                $current_idx, 1);
+          my $removed = splice(@$pending_inline, $current_idx, 1);
           return $removed->[1];
         }
         $current_idx--;
@@ -2373,7 +2499,7 @@ sub cancel_pending_formatted_inline_content($$)
 sub get_pending_formatted_inline_content($) {
   my $self = shift;
 
-  if (not defined($self->{'pending_inline_content'})) {
+  if (not exists($self->{'pending_inline_content'})) {
     return '';
   } else {
     my $result = '';
@@ -2382,7 +2508,7 @@ sub get_pending_formatted_inline_content($) {
         $result .= $category_inline_content->[1];
       }
     }
-    $self->{'pending_inline_content'} = undef;
+    delete $self->{'pending_inline_content'};
     return $result;
   }
 }
@@ -2391,18 +2517,15 @@ sub get_pending_formatted_inline_content($) {
 # paragraph or preformatted.  Allows to associate the pending
 # content to the first inline element.
 sub associate_pending_formatted_inline_content($$$) {
-  my $self = shift;
-  my $element = shift;
-  my $inline_content = shift;
+  my ($self, $element, $inline_content) = @_;
 
   $self->{'associated_inline_content'}->{$element} .= $inline_content;
 }
 
 sub get_associated_formatted_inline_content($$) {
-  my $self = shift;
-  my $element = shift;
+  my ($self, $element) = @_;
 
-  if ($self->{'associated_inline_content'}->{$element}) {
+  if (exists($self->{'associated_inline_content'}->{$element})) {
     my $result = $self->{'associated_inline_content'}->{$element};
     delete $self->{'associated_inline_content'}->{$element};
     return $result;
@@ -2413,49 +2536,44 @@ sub get_associated_formatted_inline_content($$) {
 # API to register an information to a file and get it.  To be able to
 # set an integer information during conversion and get it back during headers
 # and footers conversion
-sub register_file_information($$$)
-{
-  my $self = shift;
-  my $key = shift;
-  my $value = shift;
+sub register_file_information($$$) {
+  my ($self, $key, $value) = @_;
 
-  if (!defined ($self->{'current_filename'})) {
+  if (!exists($self->{'current_filename'})) {
     cluck();
   }
 
   $self->{'html_files_information'}->{$self->{'current_filename'}} = {}
-    if (!$self->{'html_files_information'}->{$self->{'current_filename'}});
+    if (!exists(
+           $self->{'html_files_information'}->{$self->{'current_filename'}}));
   $self->{'html_files_information'}->{$self->{'current_filename'}}->{$key}
     = $value;
 }
 
-sub get_file_information($$;$)
-{
-  my $self = shift;
-  my $key = shift;
-  my $filename = shift;
+sub get_file_information($$;$) {
+  my ($self, $key, $filename) = @_;
 
   if (not defined($filename)) {
     $filename = $self->{'current_filename'};
   }
   if (not defined($filename)
-      or not $self->{'html_files_information'}
-      or not $self->{'html_files_information'}->{$filename}
+      or not exists($self->{'html_files_information'})
+      or not exists($self->{'html_files_information'}->{$filename})
       or not exists($self->{'html_files_information'}->{$filename}->{$key})) {
     return (0, undef);
   }
   return (1, $self->{'html_files_information'}->{$filename}->{$key})
 }
 
-sub current_filename($)
-{
+sub current_filename($) {
   my $self = shift;
+
   return $self->{'current_filename'};
 }
 
-sub current_output_unit($)
-{
+sub current_output_unit($) {
   my $self = shift;
+
   return $self->{'current_output_unit'};
 }
 
@@ -2471,12 +2589,10 @@ foreach my $converter_info ('copying_comment',
   $available_converter_info{$converter_info} = 1;
 }
 
-sub get_info($$)
-{
-  my $self = shift;
-  my $converter_info = shift;
+sub get_info($$) {
+  my ($self, $converter_info) = @_;
 
-  if (not $available_converter_info{$converter_info}) {
+  if (not exists($available_converter_info{$converter_info})) {
     confess("BUG: $converter_info not an available converter info");
   }
   if (defined($self->{'converter_info'}->{$converter_info})) {
@@ -2485,23 +2601,28 @@ sub get_info($$)
   return undef;
 }
 
-# Call convert_tree out of the main conversion flow.
-sub convert_tree_new_formatting_context($$$;$$$)
-{
-  my $self = shift;
-  my $tree = shift;
-  my $context_string = shift;
-  my $multiple_pass = shift;
-  my $document_global_context = shift;
-  my $block_command = shift;
+sub convert_tree_in_code_context($$;$) {
+  my ($self, $tree, $explanation) = @_;
 
-  $self->_new_document_context($context_string, $document_global_context,
-                               $block_command);
+  _set_code_context($self, 1);
+  my $result = $self->convert_tree($tree, $explanation);
+  _pop_code_context($self);
+
+  return $result;
+}
+
+# Call convert_tree out of the main conversion flow.
+sub convert_tree_new_formatting_context($$$;$$$$) {
+  my ($self, $tree, $context_string, $context_type, $multiple_pass,
+      $document_global_context, $block_command) = @_;
+
+  _new_document_context($self, $context_string, $context_type,
+                        $document_global_context, $block_command);
 
   my $context_string_str = "C($context_string)";
   my $multiple_pass_str = '';
 
-  if ($multiple_pass) {
+  if (defined($multiple_pass)) {
     _set_multiple_conversions($self, $multiple_pass);
     $multiple_pass_str = '|M';
   }
@@ -2510,18 +2631,18 @@ sub convert_tree_new_formatting_context($$$;$$$)
         if ($self->get_conf('DEBUG'));
   my $result = $self->convert_tree($tree, "new_fmt_ctx ${context_string_str}");
 
-  if ($multiple_pass) {
+  if (defined($multiple_pass)) {
     _unset_multiple_conversions($self);
   }
 
-  $self->_pop_document_context();
+  _pop_document_context($self);
 
   return $result;
 }
 
 # values for integer and string options in code generated from
 # Texinfo/Convert/converters_defaults.txt
-my $regular_defaults = Texinfo::Options::get_converter_regular_options('html');
+my $regular_defaults = Texinfo::Options::get_regular_options('html_converter');
 
 my %defaults = (
   # Customization option variables
@@ -2532,18 +2653,20 @@ my %defaults = (
   # or USE_NODES if USE_NODE_DIRECTIONS is undefined
   'SECTION_BUTTONS'      => [[ 'Next', \&_default_panel_button_dynamic_direction ],
                              [ 'Prev', \&_default_panel_button_dynamic_direction ],
-                             [ 'Up', \&_default_panel_button_dynamic_direction ], ' ',
+                             [ 'Up', \&_default_panel_button_dynamic_direction ], 'Space',
                              'Contents', 'Index', 'About'],
   'SECTION_FOOTER_BUTTONS' => [[ 'Next', \&_default_panel_button_dynamic_direction_section_footer ],
                               [ 'Prev', \&_default_panel_button_dynamic_direction_section_footer ],
-                              [ 'Up', \&_default_panel_button_dynamic_direction_section_footer ], ' ',
+                              [ 'Up', \&_default_panel_button_dynamic_direction_section_footer ], 'Space',
                               'Contents', 'Index'],
-  'LINKS_BUTTONS'        => ['Top', 'Index', 'Contents', 'About',
-                              'NodeUp', 'NodeNext', 'NodePrev'],
   'NODE_FOOTER_BUTTONS'  => [[ 'Next', \&_default_panel_button_dynamic_direction_node_footer ],
                              [ 'Prev', \&_default_panel_button_dynamic_direction_node_footer ],
                              [ 'Up', \&_default_panel_button_dynamic_direction_node_footer ],
-                             ' ', 'Contents', 'Index'],
+                             'Space', 'Contents', 'Index'],
+
+  'LINKS_DIRECTIONS'     => ['Top', 'Index', 'Contents', 'About',
+                              'NodeUp', 'NodeNext', 'NodePrev'],
+
   'ACTIVE_ICONS'         => undef,
   'PASSIVE_ICONS'        => undef,
 
@@ -2559,12 +2682,12 @@ foreach my $buttons ('CHAPTER_FOOTER_BUTTONS', 'TOP_FOOTER_BUTTONS') {
   $defaults{$buttons} = [@{$defaults{'SECTION_FOOTER_BUTTONS'}}];
 }
 
-
+# class, direction, order, file_string, target
 my %default_special_unit_info
   = %{ Texinfo::HTMLData::get_default_special_unit_info() };
 
-# TODO translation context should be consistent with special_unit_info()
-%default_translated_special_unit_info
+# heading
+my %default_translated_special_unit_info
   = %{ Texinfo::HTMLData::get_default_translated_special_unit_info() };
 
 my $direction_orders = Texinfo::HTMLData::get_directions_order();
@@ -2593,9 +2716,15 @@ my @style_commands_contexts = ('normal', 'preformatted');
 my @no_args_commands_contexts
     = ('normal', 'preformatted', 'string', 'css_string');
 
-sub _translate_names($)
-{
+sub _translate_names($) {
   my $self = shift;
+
+  Texinfo::Convert::Text::set_language($self->{'convert_text_options'},
+                                       $self->get_conf('documentlanguage'));
+
+  Texinfo::Convert::Utils::switch_lang_translations($self,
+                                       $self->get_conf('documentlanguage'),
+                                    $self->get_conf('COMMAND_LINE_ENCODING'));
 
   if ($self->get_conf('DEBUG')) {
     my $output_encoding_name = $self->get_conf('OUTPUT_ENCODING_NAME');
@@ -2612,9 +2741,9 @@ sub _translate_names($)
     $self->{'directions_strings'}->{$string_type} = {};
   }
 
-  # could also use keys of $self->{'translated_special_unit_info'}
+  # could also use keys of $self->{'translated_special_unit_info_texinfo'}
   foreach my $type (keys(%default_translated_special_unit_info)) {
-    $self->{'special_unit_info'}->{$type.'_tree'} = {};
+    $self->{'translated_special_unit_info_tree'}->{$type} = {};
   }
 
   # delete the tree and formatted results for special elements
@@ -2625,10 +2754,10 @@ sub _translate_names($)
      = $self->special_unit_info('direction', $special_unit_variety);
     my $special_unit
      = $self->global_direction_unit($special_unit_direction);
-    if ($special_unit) {
+    if (defined($special_unit)) {
       my $command = $special_unit->{'unit_command'};
-      if ($command
-          and $self->{'targets'}->{$command}) {
+      if (defined($command)
+          and exists($self->{'targets'}->{$command})) {
         my $target = $self->{'targets'}->{$command};
         foreach my $key ('text', 'string', 'tree', 'description_text',
                          'description_string') {
@@ -2638,37 +2767,32 @@ sub _translate_names($)
     }
   }
   my %translated_commands;
-  foreach my $command (keys(%{$self->{'no_arg_commands_formatting'}})) {
+  foreach my $cmdname (keys(%{$self->{'no_arg_commands_formatting'}})) {
+    my $conversion_contexts = $self->{'no_arg_commands_formatting'}->{$cmdname};
+
+    my $translated_tree;
+    if (exists($conversion_contexts->{'translated_to_convert'})) {
+      $translated_tree
+        = $self->cdt($conversion_contexts->{'translated_to_convert'});
+    } else {
+      # default translated commands
+      $translated_tree = $self->translated_command_tree($cmdname);
+    }
+    if (defined($translated_tree)) {
+      $conversion_contexts->{'translated_tree'} = $translated_tree;
+      $translated_commands{$cmdname} = 1;
+    }
     foreach my $context (@no_args_commands_contexts) {
-      if (defined($self->{'no_arg_commands_formatting'}
-                         ->{$command}->{$context}->{'translated_converted'})
-          and not $self->{'no_arg_commands_formatting'}
-                                        ->{$command}->{$context}->{'unset'}) {
-        $translated_commands{$command} = 1;
-        $self->{'no_arg_commands_formatting'}->{$command}->{$context}->{'text'}
-         = $self->cdt_string($self->{'no_arg_commands_formatting'}
-                       ->{$command}->{$context}->{'translated_converted'});
-      } elsif ($context eq 'normal') {
-        my $translated_tree;
-        if (defined($self->{'no_arg_commands_formatting'}
-                      ->{$command}->{$context}->{'translated_to_convert'})) {
-          $translated_tree = $self->cdt($self->{'no_arg_commands_formatting'}
-                          ->{$command}->{$context}->{'translated_to_convert'});
-        } else {
-          # default translated commands
-          $translated_tree
-            = Texinfo::Convert::Utils::translated_command_tree($self, $command);
-        }
-        if (defined($translated_tree)) {
-          $self->{'no_arg_commands_formatting'}->{$command}
-            ->{$context}->{'translated_tree'} = $translated_tree;
-          $translated_commands{$command} = 1;
-        }
+      if (exists($conversion_contexts->{$context}->{'translated_converted'})
+          and not exists($conversion_contexts->{$context}->{'unset'})) {
+        $translated_commands{$cmdname} = 1;
+        $conversion_contexts->{$context}->{'text'}
+         = $self->cdt_string($conversion_contexts->{$context}->{'translated_converted'});
       }
     }
   }
-  foreach my $command (keys(%translated_commands)) {
-    $self->_complete_no_arg_commands_formatting($command, 1);
+  foreach my $cmdname (keys(%translated_commands)) {
+    _complete_no_arg_commands_formatting($self, $cmdname, 1);
   }
 
   print STDERR "END TRANSLATE_NAMES\n\n" if ($self->get_conf('DEBUG'));
@@ -2676,56 +2800,87 @@ sub _translate_names($)
 
 # redefined functions
 #
-# Texinfo::Translations::translate_string redefined to call user defined function.
-sub html_translate_string($$$;$)
-{
-  my ($self, $string, $lang, $translation_context) = @_;
+# Texinfo::Translations::cache_translate_string redefined to call user defined function.
+sub html_cache_translate_string($$$;$) {
+  my ($self, $string, $lang_translations, $translation_context) = @_;
+
   if (defined($self->{'formatting_function'}->{'format_translate_message'})) {
-    my $format_lang = $lang;
-    $format_lang = $self->get_conf('documentlanguage')
-                           if ($self and !defined($format_lang));
+    my $lang = $lang_translations->[0];
     my $translated_string
       = &{$self->{'formatting_function'}->{'format_translate_message'}}($self,
-                                 $string, $format_lang, $translation_context);
+                                         $string, $lang, $translation_context);
+
     if (defined($translated_string)) {
-      return $translated_string;
+      my $translations;
+      $lang = '' if (!defined($lang));
+      if (!exists($self->{'translation_cache'}->{$lang})) {
+        $self->{'translation_cache'}->{$lang} = {};
+      }
+      $translations = $self->{'translation_cache'}->{$lang};
+
+      # reuse the tree if the translation matches the cached translation
+      # otherwise setup a new translation (without tree).
+      my $translation_context_str;
+      if (defined($translation_context)) {
+        $translation_context_str = $translation_context;
+      } else {
+        $translation_context_str = '';
+      }
+
+      my $strings_cache = $translations->{$translation_context_str};
+      if ($strings_cache) {
+        my $translated_string_tree = $strings_cache->{$string};
+        if (defined($translated_string_tree)) {
+          if ($translated_string_tree->[0] eq $translated_string) {
+            return $translated_string_tree;
+          }
+          # if the string has changed, the cache is invalidated by
+          # resetting the cached string array reference just below.
+        }
+      } else {
+        $strings_cache = {};
+        $translations->{$translation_context_str} = $strings_cache;
+      }
+
+      my $result = [$translated_string];
+
+      $strings_cache->{$string} = $result;
+
+      return $result;
     }
   }
 
-  return Texinfo::Translations::translate_string($string, $lang,
-                                                 $translation_context);
+  return Texinfo::Translations::cache_translate_string($string,
+                               $lang_translations, $translation_context);
 }
 
-# redefine generic Converter functions to pass a customized translate_string
-# function
-sub cdt($$;$$)
-{
+# redefine generic Converter functions to pass a customized
+# cache_translate_string function
+sub cdt($$;$$) {
   my ($self, $string, $replaced_substrings, $translation_context) = @_;
 
   return Texinfo::Translations::gdt($string,
-                                    $self->get_conf('documentlanguage'),
+                                    $self->{'current_lang_translations'},
                                     $replaced_substrings,
                                     $self->get_conf('DEBUG'),
                                     $translation_context, $self,
-                                    \&html_translate_string);
+                                    \&html_cache_translate_string);
 }
 
-sub cdt_string($$;$$)
-{
+sub cdt_string($$;$$) {
   my ($self, $string, $replaced_substrings, $translation_context) = @_;
 
   return Texinfo::Translations::gdt_string($string,
-                                    $self->get_conf('documentlanguage'),
+                                    $self->{'current_lang_translations'},
                                     $replaced_substrings,
                                     $translation_context, $self,
-                                    \&html_translate_string);
+                                    \&html_cache_translate_string);
 }
 
-sub converter_defaults($$)
-{
-  my $self = shift;
-  my $conf = shift;
-  if ($conf and defined($conf->{'TEXI2HTML'})) {
+sub converter_defaults($;$) {
+  my ($self, $conf) = @_;
+
+  if (defined($conf) and $conf->{'TEXI2HTML'}) {
     my $default_ref = { %defaults };
     my $texi2html_defaults = { %$default_ref };
     _set_variables_texi2html($texi2html_defaults);
@@ -2735,7 +2890,7 @@ sub converter_defaults($$)
 }
 
 my %default_css_element_class_styles
-  = %{ Texinfo::HTMLData::get_base_default_css_info() };
+  = %{ Texinfo::HTMLDataCSS::get_base_default_css_info() };
 
 $default_css_element_class_styles{'pre.format-preformatted'}
   = $default_css_element_class_styles{'pre.display-preformatted'};
@@ -2763,17 +2918,15 @@ foreach my $indented_format ('example', 'display', 'lisp') {
   $indented_preformatted_commands{$indented_format} = 1;
   $indented_preformatted_commands{"small$indented_format"} = 1;
 
-  $default_css_element_class_styles{"div.$indented_format"}
-    = 'margin-left: 3.2em';
+  # div.lisp is output as div.example
+  if ($indented_format ne 'lisp') {
+    $default_css_element_class_styles{"div.$indented_format"}
+      = 'margin-left: 3.2em';
+  }
 }
-# output as div.example instead
-delete $default_css_element_class_styles{"div.lisp"};
 
-# types that are in code style in the default case.  '_code' is not
-# a type that can appear in the tree built from Texinfo code, it is used
-# to format a tree fragment as if it was in a @code @-command.
+# types that are in code style in the default case.
 my %default_code_types = (
- '_code' => 1,
 );
 
 # specification of arguments formatting
@@ -2783,6 +2936,7 @@ my %default_code_types = (
 # Also used to be converted automatically to Texinfo code for documentation.
 our %html_default_commands_args = (
   'anchor' => [['monospacestring']],
+  'namedanchor' => [['monospacestring'], ['normal']],
   'email' => [['url', 'monospacestring'], ['normal']],
   'footnote' => [[]],
   'printindex' => [[]],
@@ -2811,12 +2965,12 @@ foreach my $explained_command (keys(%explained_commands)) {
      = [['normal'], ['normal', 'string']];
 }
 
+foreach my $accent_command (keys(%accent_commands)) {
+  $html_default_commands_args{$accent_command} = [[]];
+}
+
 my %kept_line_commands;
 
-# FIXME check that all the commands are in %default_commands_conversion?
-
-# TODO add the possibility to customize to add more commands to
-# @informative_global_commands?
 my @informative_global_commands = ('documentlanguage', 'footnotestyle',
   'xrefautomaticsectiontitle', 'deftypefnnewline');
 
@@ -2831,12 +2985,12 @@ foreach my $line_command (@informative_global_commands,
 
 foreach my $line_command (keys(%line_commands)) {
   $default_commands_conversion{$line_command} = undef
-    unless ($kept_line_commands{$line_command});
+    unless (exists($kept_line_commands{$line_command}));
 }
 
 foreach my $nobrace_command (keys(%nobrace_commands)) {
   $default_commands_conversion{$nobrace_command} = undef
-    unless ($formatted_nobrace_commands{$nobrace_command});
+    unless (exists($formatted_nobrace_commands{$nobrace_command}));
 }
 
 # formatted/formattable @-commands that are not converted in
@@ -2851,8 +3005,8 @@ foreach my $ignored_brace_commands ('caption', 'errormsg', 'hyphenation',
 }
 
 foreach my $ignored_block_commands ('ignore', 'macro', 'rmacro', 'linemacro',
-   'copying', 'documentdescription', 'titlepage', 'direntry',
-   'nodedescriptionblock') {
+   'copying', 'documentdescription', 'documentinfo', 'titlepage',
+   'publication', 'direntry', 'nodedescriptionblock') {
   $default_commands_conversion{$ignored_block_commands} = undef;
 };
 
@@ -2871,11 +3025,11 @@ my %default_no_arg_commands_formatting = (
   'css_string' => {},
 );
 
-foreach my $command (keys(%Texinfo::Convert::Converter::xml_text_entity_no_arg_commands_formatting)) {
-  $default_no_arg_commands_formatting{'normal'}->{$command} =
+foreach my $cmdname (keys(%Texinfo::Convert::Converter::xml_text_entity_no_arg_commands_formatting)) {
+  $default_no_arg_commands_formatting{'normal'}->{$cmdname} =
  {'text' =>
   $Texinfo::Convert::Converter::xml_text_entity_no_arg_commands_formatting{
-                                                                     $command}};
+                                                                     $cmdname}};
 }
 
 $default_no_arg_commands_formatting{'normal'}->{' '} = {'text' => '&nbsp;'};
@@ -2884,7 +3038,7 @@ $default_no_arg_commands_formatting{'normal'}->{"\n"} = {'text' => '&nbsp;'};
 
 # possible example of use, right now not used, as
 # the generic Converter customization is directly used through
-# the call to Texinfo::Convert::Utils::translated_command_tree().
+# the call to translated_command_tree().
 #$default_no_arg_commands_formatting{'normal'}->{'error'}->{'translated_converted'} = 'error--&gt;';
 ## This is used to have gettext pick up the chain to be translated
 #if (0) {
@@ -2920,30 +3074,30 @@ my %css_no_arg_commands = (
   'error' => undef,
 );
 
-foreach my $command (keys(%{$default_no_arg_commands_formatting{'normal'}})) {
-  if (exists($css_no_arg_commands{$command})) {
-    $default_no_arg_commands_formatting{'css_string'}->{$command}
-      = {'text' => $css_no_arg_commands{$command}}
-        if (defined($css_no_arg_commands{$command}));
-  } elsif (defined($Texinfo::Convert::Unicode::unicode_map{$command})) {
-    my $char_nr = hex($Texinfo::Convert::Unicode::unicode_map{$command});
+foreach my $cmdname (keys(%{$default_no_arg_commands_formatting{'normal'}})) {
+  if (exists($css_no_arg_commands{$cmdname})) {
+    $default_no_arg_commands_formatting{'css_string'}->{$cmdname}
+      = {'text' => $css_no_arg_commands{$cmdname}}
+        if (defined($css_no_arg_commands{$cmdname}));
+  } elsif (exists($Texinfo::Convert::Unicode::unicode_map{$cmdname})) {
+    my $char_nr = hex($Texinfo::Convert::Unicode::unicode_map{$cmdname});
     my $css_string;
     if ($char_nr < 128) { # 7bit ascii
       $css_string = chr($char_nr);
     } else {
-      $css_string = "\\$Texinfo::Convert::Unicode::unicode_map{$command} ";
+      $css_string = "\\$Texinfo::Convert::Unicode::unicode_map{$cmdname} ";
     }
-    $default_no_arg_commands_formatting{'css_string'}->{$command}
+    $default_no_arg_commands_formatting{'css_string'}->{$cmdname}
        = {'text' => $css_string};
-  } elsif (exists($nobrace_symbol_text{$command})) {
-    $default_no_arg_commands_formatting{'css_string'}->{$command}
-      = {'text' => $nobrace_symbol_text{$command}};
-  } elsif (exists($Texinfo::Common::text_brace_no_arg_commands{$command})) {
+  } elsif (exists($nobrace_symbol_text{$cmdname})) {
+    $default_no_arg_commands_formatting{'css_string'}->{$cmdname}
+      = {'text' => $nobrace_symbol_text{$cmdname}};
+  } elsif (exists($Texinfo::CommandsValues::text_brace_no_arg_commands{$cmdname})) {
     # complete the commands not in unicode maps: TeX, enddots, LaTeX, tie
-    $default_no_arg_commands_formatting{'css_string'}->{$command}
-     = {'text' => $Texinfo::Common::text_brace_no_arg_commands{$command}};
+    $default_no_arg_commands_formatting{'css_string'}->{$cmdname}
+     = {'text' => $Texinfo::CommandsValues::text_brace_no_arg_commands{$cmdname}};
   } else {
-    warn "BUG: $command: no css_string\n";
+    warn "BUG: $cmdname: no css_string\n";
   }
 }
 
@@ -2955,14 +3109,15 @@ $default_css_element_class_styles{'ul.mark-none'} = 'list-style-type: none';
 
 # setup default_css_element_class_styles for mark commands based on css strings
 foreach my $mark_command (keys(%{$default_no_arg_commands_formatting{'css_string'}})) {
-  if (defined($brace_commands{$mark_command})) {
+  if (exists($brace_commands{$mark_command})) {
     my $css_string;
     if ($mark_command eq 'bullet') {
       $css_string = 'disc';
-    } elsif ($default_no_arg_commands_formatting{'css_string'}->{$mark_command}
+    } elsif (exists($default_no_arg_commands_formatting{'css_string'}
+                                                        ->{$mark_command})
              and $default_no_arg_commands_formatting{'css_string'}
                                                  ->{$mark_command}->{'text'}) {
-      if ($special_list_mark_css_string_no_arg_command{$mark_command}) {
+      if (exists($special_list_mark_css_string_no_arg_command{$mark_command})) {
         $css_string = $special_list_mark_css_string_no_arg_command{$mark_command};
       } else {
         $css_string
@@ -2980,8 +3135,7 @@ foreach my $mark_command (keys(%{$default_no_arg_commands_formatting{'css_string
 }
 
 # used to show the built-in CSS rules
-sub builtin_default_css_text()
-{
+sub builtin_default_css_text() {
   my $css_text = '';
   foreach my $css_rule (sort(keys(%default_css_element_class_styles))) {
     if ($default_css_element_class_styles{$css_rule} ne '') {
@@ -2991,61 +3145,43 @@ sub builtin_default_css_text()
   return $css_text;
 }
 
-sub _text_element_conversion($$$)
-{
-  my $self = shift;
-  my $specification = shift;
-  my $command = shift;
+sub _text_element_conversion($$$) {
+  my ($self, $specification, $cmdname) = @_;
 
   my $text = '';
-  # note that there could be elements in text
+  # note that there could be HTML elements in text
   if (exists($specification->{'text'})) {
     $text = $specification->{'text'};
   }
 
   if (exists($specification->{'element'})) {
-    return $self->html_attribute_class($specification->{'element'}, [$command])
+    return $self->html_attribute_class($specification->{'element'}, [$cmdname])
                .'>'. $text . '</'.$specification->{'element'}.'>';
   } else {
     return $text;
   }
 }
 
-sub _convert_no_arg_command($$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
+sub _convert_no_arg_command($$$) {
+  my ($self, $cmdname, $command) = @_;
 
-  if ($cmdname eq 'click' and $command->{'extra'}
-      and exists($command->{'extra'}->{'clickstyle'})) {
-    my $click_cmdname = $command->{'extra'}->{'clickstyle'};
-    if ((in_preformatted_context($self) or in_math($self)
-         and $self->{'no_arg_commands_formatting'}->{$click_cmdname}
-                                                        ->{'preformatted'})
-        or (in_string($self) and
-            $self->{'no_arg_commands_formatting'}->{$click_cmdname}->{'string'})
-        or ($self->{'no_arg_commands_formatting'}->{$click_cmdname}->{'normal'})) {
-      $cmdname = $click_cmdname;
-    }
-  }
-  if (in_upper_case($self) and $letter_no_arg_commands{$cmdname}
-      and $letter_no_arg_commands{uc($cmdname)}) {
+  if (in_upper_case($self) and exists($letter_no_arg_commands{$cmdname})
+      and exists($letter_no_arg_commands{uc($cmdname)})) {
     $cmdname = uc($cmdname);
   }
 
   my $result;
 
   if (in_preformatted_context($self) or in_math($self)) {
-    $result = $self->_text_element_conversion(
+    $result = _text_element_conversion($self,
       $self->{'no_arg_commands_formatting'}->{$cmdname}->{'preformatted'},
       $cmdname);
   } elsif (in_string($self)) {
-    $result = $self->_text_element_conversion(
+    $result = _text_element_conversion($self,
       $self->{'no_arg_commands_formatting'}->{$cmdname}->{'string'},
       $cmdname);
   } else {
-    $result = $self->_text_element_conversion(
+    $result = _text_element_conversion($self,
       $self->{'no_arg_commands_formatting'}->{$cmdname}->{'normal'},
       $cmdname);
   }
@@ -3053,25 +3189,15 @@ sub _convert_no_arg_command($$$)
   return $result;
 }
 
-foreach my $command(keys(%{$default_no_arg_commands_formatting{'normal'}})) {
-  $default_commands_conversion{$command} = \&_convert_no_arg_command;
+foreach my $cmdname(keys(%{$default_no_arg_commands_formatting{'normal'}})) {
+  $default_commands_conversion{$cmdname} = \&_convert_no_arg_command;
 }
 
-sub _css_string_convert_no_arg_command($$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
+sub _css_string_convert_no_arg_command($$$) {
+  my ($self, $cmdname, $command) = @_;
 
-  if ($cmdname eq 'click' and $command->{'extra'}
-      and exists($command->{'extra'}->{'clickstyle'})) {
-    my $click_cmdname = $command->{'extra'}->{'clickstyle'};
-    if ($self->{'no_arg_commands_formatting'}->{$click_cmdname}->{'css_string'}) {
-      $cmdname = $click_cmdname;
-    }
-  }
-  if (in_upper_case($self) and $letter_no_arg_commands{$cmdname}
-      and $self->{'no_arg_commands_formatting'}->{uc($cmdname)}) {
+  if (in_upper_case($self) and exists($letter_no_arg_commands{$cmdname})
+      and exists($self->{'no_arg_commands_formatting'}->{uc($cmdname)})) {
     $cmdname = uc($cmdname);
   }
   #if (not defined($self->{'no_arg_commands_formatting'}->{$cmdname}->{'css_string'}->{$cmdname})) {
@@ -3081,17 +3207,15 @@ sub _css_string_convert_no_arg_command($$$)
                                                  ->{'text'};
 }
 
-foreach my $command(keys(%{$default_no_arg_commands_formatting{'normal'}})) {
-  $default_css_string_commands_conversion{$command} = \&_css_string_convert_no_arg_command;
+foreach my $cmdname(keys(%{$default_no_arg_commands_formatting{'normal'}})) {
+  $default_css_string_commands_conversion{$cmdname}
+     = \&_css_string_convert_no_arg_command;
 }
 
-sub _convert_today_command($$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
+sub _convert_today_command($$$) {
+  my ($self, $cmdname, $command) = @_;
 
-  my $tree = $self->Texinfo::Convert::Utils::expand_today();
+  my $tree = $self->expand_today();
   return $self->convert_tree($tree, 'convert today');
 }
 
@@ -3126,38 +3250,40 @@ my @all_style_commands = keys %{{ map { $_ => 1 }
 # NOTE only normal and preformatted contexts are used.  css strings
 # are formatted in string context, and in string context the argument
 # is returned as is.
-foreach my $command (@all_style_commands) {
+foreach my $cmdname (@all_style_commands) {
   # indicateurl is formatted with a specific function
-  next if ($command eq 'indicateurl');
-  $default_style_commands_formatting{$command} = {};
+  next if ($cmdname eq 'indicateurl');
+  $default_style_commands_formatting{$cmdname} = {};
   # default is no element.
   foreach my $context (@style_commands_contexts) {
-    $default_style_commands_formatting{$command}->{$context} = {}
+    $default_style_commands_formatting{$cmdname}->{$context} = {}
   }
-  if (exists($style_commands_element{$command})) {
-    my $html_element = $style_commands_element{$command};
+  if (exists($style_commands_element{$cmdname})) {
+    my $html_element = $style_commands_element{$cmdname};
     foreach my $context (@style_commands_contexts) {
-      $default_style_commands_formatting{$command}->{$context}
+      $default_style_commands_formatting{$cmdname}->{$context}
                            = {'element' => $html_element};
     }
   }
-  if ($quoted_style_commands{$command}) {
+  if (exists($quoted_style_commands{$cmdname})) {
     foreach my $context (@style_commands_contexts) {
-      $default_style_commands_formatting{$command}->{$context}->{'quote'} = 1;
+      $default_style_commands_formatting{$cmdname}->{$context}->{'quote'} = 1;
     }
   }
-  $default_commands_conversion{$command} = \&_convert_style_command;
+  $default_commands_conversion{$cmdname} = \&_convert_style_command;
 }
 
 $default_style_commands_formatting{'sc'}->{'preformatted'}->{'element'} = 'span';
 
 # currently unused, could be re-used if there is a need to have attributes
 # specified in %style_commands_element
-sub _parse_attribute($)
-{
+sub _parse_attribute($) {
   my $element = shift;
+
   return ('', '', '') if (!defined($element));
+
   my ($class, $attributes) = ('', '');
+
   if ($element =~ /^(\w+)(\s+.*)/)
   {
     $element = $1;
@@ -3169,15 +3295,11 @@ sub _parse_attribute($)
   return ($element, $class, $attributes);
 }
 
-sub _convert_style_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_style_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $text;
-  if ($args and $args->[0]) {
+  if (defined($args) and defined($args->[0])) {
     $text = $args->[0]->{'normal'};
   } else {
     # happens with bogus @-commands without argument, like @strong something
@@ -3190,14 +3312,14 @@ sub _convert_style_command($$$$)
 
   my $style_cmdname;
   # effect of kbdinputstyle
-  if ($cmdname eq 'kbd' and $command->{'extra'}
+  if ($cmdname eq 'kbd' and exists($command->{'extra'})
       and $command->{'extra'}->{'code'}) {
     $style_cmdname = 'code';
   } else {
     $style_cmdname = $cmdname;
   }
 
-  if ($self->{'style_commands_formatting'}->{$style_cmdname}) {
+  if (exists($self->{'style_commands_formatting'}->{$style_cmdname})) {
     my $style_formatting
        = $self->{'style_commands_formatting'}->{$style_cmdname};
     my $formatting_spec;
@@ -3206,8 +3328,8 @@ sub _convert_style_command($$$$)
     } else {
       $formatting_spec = $style_formatting->{'normal'};
     }
-    if ($formatting_spec) {
-      if (defined($formatting_spec->{'element'})) {
+    if (defined($formatting_spec)) {
+      if (exists($formatting_spec->{'element'})) {
         my @classes = ($style_cmdname);
         if ($style_cmdname ne $cmdname) {
           push @classes, "as-${style_cmdname}-${cmdname}";
@@ -3218,7 +3340,7 @@ sub _convert_style_command($$$$)
           $text = $open . '>' . $text . "</$style>";
         }
       }
-      if (defined($formatting_spec->{'quote'})) {
+      if (exists($formatting_spec->{'quote'})) {
         $text = $self->get_conf('OPEN_QUOTE_SYMBOL') . $text
                   . $self->get_conf('CLOSE_QUOTE_SYMBOL');
       }
@@ -3227,15 +3349,11 @@ sub _convert_style_command($$$$)
   return $text;
 }
 
-sub _convert_w_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_w_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $text;
-  if ($args and $args->[0]) {
+  if (defined($args) and defined($args->[0])) {
     $text = $args->[0]->{'normal'};
   } else {
     $text = '';
@@ -3248,29 +3366,22 @@ sub _convert_w_command($$$$)
 }
 $default_commands_conversion{'w'} = \&_convert_w_command;
 
-sub _convert_value_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_value_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   return $self->convert_tree($self->cdt('@{No value for `{value}\'@}',
-                 {'value' => {'text' => $args->[0]->{'monospacestring'}}}),
+          {'value' => Texinfo::TreeElement::new(
+                        {'text' => $args->[0]->{'monospacestring'}}) }),
                              'Tr missing value');
 }
 
 $default_commands_conversion{'value'} = \&_convert_value_command;
 
-sub _convert_email_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_email_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $args_nr = 0;
-  if ($args) {
+  if (defined($args)) {
     $args_nr = scalar(@$args);
   }
 
@@ -3303,26 +3414,23 @@ sub _convert_email_command($$$$)
 
 $default_commands_conversion{'email'} = \&_convert_email_command;
 
-sub _convert_explained_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_explained_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $explanation_result;
   my $explanation_string;
   my $normalized_type = '';
 
-  if ($command->{'args'}
-      and $command->{'args'}->[0]->{'contents'}) {
+  if (exists($command->{'contents'})
+      and exists($command->{'contents'}->[0]->{'contents'})) {
     $normalized_type
        = Texinfo::Convert::NodeNameNormalization::convert_to_identifier(
-                                   $command->{'args'}->[0]);
+                                   $command->{'contents'}->[0]);
   }
 
-  if ($args and $args->[1] and defined($args->[1]->{'string'})
-                 and $args->[1]->{'string'} =~ /\S/) {
+  if (defined($args) and defined($args->[1])
+      and defined($args->[1]->{'string'})
+      and $args->[1]->{'string'} =~ /\S/) {
     $explanation_string = $args->[1]->{'string'};
     $self->set_shared_conversion_state($cmdname, 'explained_commands',
                                        $normalized_type, $explanation_string);
@@ -3333,7 +3441,7 @@ sub _convert_explained_command($$$$)
   }
 
   my $result = '';
-  if ($args and defined($args->[0])) {
+  if (defined($args) and defined($args->[0])) {
     $result = $args->[0]->{'normal'};
   }
   if (!in_string($self)) {
@@ -3344,14 +3452,18 @@ sub _convert_explained_command($$$$)
     $result = $self->html_attribute_class($html_element, [$cmdname])
          ."${explanation}>".$result."</$html_element>";
   }
-  if ($args and $args->[1] and defined($args->[1]->{'normal'})) {
+  if (defined($args) and defined($args->[1])
+      and defined($args->[1]->{'normal'})) {
     my $explanation_result = $args->[1]->{'normal'};
     # TRANSLATORS: abbreviation or acronym explanation
     $result = $self->convert_tree($self->cdt('{explained_string} ({explanation})',
-          {'explained_string' => {'type' => '_converted',
-                   'text' => $result},
-           'explanation' => {'type' => '_converted',
-                   'text' => $explanation_result}}), "convert explained $cmdname");
+          {'explained_string' =>
+              Texinfo::TreeElement::new({'type' => '_converted',
+                                         'text' => $result}),
+           'explanation' =>
+             Texinfo::TreeElement::new({'type' => '_converted',
+                                        'text' => $explanation_result})}),
+                                  "convert explained $cmdname");
   }
 
   return $result;
@@ -3362,31 +3474,33 @@ foreach my $explained_command (keys(%explained_commands)) {
     = \&_convert_explained_command;
 }
 
-sub _convert_anchor_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_anchor_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
-  if (!in_multi_expanded($self) and !in_string($self)) {
+  # in_multiple_conversions returning true while multi_expanded_region returns
+  # undef happens when expanding target and heading commands text.  Therefore
+  # if in_multiple_conversions was used, the output could be different.
+  # Note, however, that an anchor on a sectioning command line is never output
+  # because the sectioning command line is copied to be combined with
+  # the sectioning number through a translation and the copy is not registered
+  # as a target element and command_id will return undef.
+  # An anchor on a @node line can be output (it is invalid Texinfo) and it
+  # would be different for that case if in_multiple_conversions was used.
+  if (!multi_expanded_region($self) and !in_string($self)) {
     my $id = $self->command_id($command);
     if (defined($id) and $id ne '') {
       return &{$self->formatting_function('format_separate_anchor')}($self,
-                                                             $id, 'anchor');
+                                                             $id, $cmdname);
     }
   }
   return '';
 }
 
 $default_commands_conversion{'anchor'} = \&_convert_anchor_command;
+$default_commands_conversion{'namedanchor'} = \&_convert_anchor_command;
 
-sub _convert_footnote_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_footnote_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $foot_num
     = $self->get_shared_conversion_state('footnote', 'footnote_number');
@@ -3423,7 +3537,7 @@ sub _convert_footnote_command($$$$)
   my $docid;
 
   my $multiple_expanded_footnote = 0;
-  my $multi_expanded_region = in_multi_expanded($self);
+  my $multi_expanded_region = multi_expanded_region($self);
   if (defined($multi_expanded_region)) {
     # to avoid duplicate names, use a prefix that cannot happen in anchors
     my $target_prefix = "t_f";
@@ -3481,16 +3595,12 @@ sub _convert_footnote_command($$$$)
 }
 $default_commands_conversion{'footnote'} = \&_convert_footnote_command;
 
-sub _convert_uref_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_uref_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $args_nr = 0;
 
-  if ($args) {
+  if (defined($args)) {
     $args_nr = scalar(@$args);
   }
 
@@ -3524,12 +3634,8 @@ sub _convert_uref_command($$$$)
 $default_commands_conversion{'uref'} = \&_convert_uref_command;
 $default_commands_conversion{'url'} = \&_convert_uref_command;
 
-sub _convert_image_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_image_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   # NOTE the choice of filenametext or url is somewhat arbitrary here.
   # url is formatted considering that it would be output as UTF-8 to fit
@@ -3543,7 +3649,7 @@ sub _convert_image_command($$$$)
   # In practice, the user should check that the output encoding
   # and the commands used in file names match, so url or
   # filenametext should lead to the same path.
-  if ($args and defined($args->[0])
+  if (defined($args) and defined($args->[0])
       and defined($args->[0]->{'filenametext'})
       and $args->[0]->{'filenametext'} ne '') {
     my $image_basefile = $args->[0]->{'filenametext'};
@@ -3557,12 +3663,12 @@ sub _convert_image_command($$$$)
     if (not defined($image_path)) {
       # it would have been relevant to output the message only if
       # if not ($self->in_multiple_conversions())
-      # However, @image formatted in multiple conversions context should be
+      # However, @image formatted multiple times should be
       # rare out of test suites (and probably always incorrect), so we avoid
       # complexity and slowdown.  We still check that source_info is set, if
       # not it should be a copy, therefore there is no need for error
       # output, especially without line information.
-      if ($command->{'source_info'}) {
+      if (exists($command->{'source_info'})) {
         $self->converter_line_warn(sprintf(
               __("\@image file `%s' (for HTML) not found, using `%s'"),
                  $image_basefile, $image_file), $command->{'source_info'});
@@ -3588,22 +3694,18 @@ sub _convert_image_command($$$$)
 
 $default_commands_conversion{'image'} = \&_convert_image_command;
 
-sub _convert_math_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_math_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $arg;
-  if ($args and $args->[0]) {
+  if (defined($args) and defined($args->[0])) {
     $arg = $args->[0]->{'normal'};
   } else {
     return '';
   }
 
   my $math_type = $self->get_conf('HTML_MATH');
-  if ($math_type and $math_type eq 'mathjax') {
+  if (defined($math_type) and $math_type eq 'mathjax') {
     $self->register_file_information('mathjax', 1);
     return $self->html_attribute_class('em', [$cmdname, 'tex2jax_process'])
                                           .">\\($arg\\)</em>";
@@ -3613,13 +3715,10 @@ sub _convert_math_command($$$$)
 
 $default_commands_conversion{'math'} = \&_convert_math_command;
 
-sub _accent_entities_html_accent($$$;$$$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $command = shift;
-  my $in_upper_case = shift;
-  my $use_numeric_entities = shift;
+sub _accent_entities_html_accent($$$;$$$$) {
+  my ($self, $text, $command, $index_in_stack, $accents_stack,
+      $in_upper_case, $use_numeric_entities) = @_;
+
   my $accent = $command->{'cmdname'};
 
   if ($in_upper_case and $text =~ /^\w$/) {
@@ -3629,14 +3728,12 @@ sub _accent_entities_html_accent($$$;$$$)
   # do not return a dotless i or j as such if it is further composed
   # with an accented letter, return the letter as is
   if ($accent eq 'dotless') {
-    if ($Texinfo::Convert::Unicode::unicode_accented_letters{$accent}
-        and exists($Texinfo::Convert::Unicode::unicode_accented_letters{
+    if (exists($Texinfo::UnicodeData::unicode_accented_letters{$accent})
+        and exists($Texinfo::UnicodeData::unicode_accented_letters{
                                                              $accent}->{$text})
-        and ($command->{'parent'}
-             and $command->{'parent'}->{'parent'}
-             and $command->{'parent'}->{'parent'}->{'cmdname'}
-             and $Texinfo::Convert::Unicode::unicode_accented_letters{
-                   $command->{'parent'}->{'parent'}->{'cmdname'} })) {
+        and ($index_in_stack > 0
+             and $Texinfo::UnicodeData::unicode_accented_letters{
+                   $accents_stack->[$index_in_stack-1]->{'cmdname'} })) {
       return $text;
     }
   }
@@ -3669,26 +3766,18 @@ sub _accent_entities_html_accent($$$;$$$)
   # should only be the case of @dotless, as other commands have a diacritic
   # associated, and only if the argument is not i nor j.
   return $text;
-  #return $self->xml_accent($text, $command, $in_upper_case,
-  #                         $use_numeric_entities);
 }
 
-sub _accent_entities_numeric_entities_accent($$$;$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $command = shift;
-  my $in_upper_case = shift;
+sub _accent_entities_numeric_entities_accent($$$;$$$) {
+  my ($self, $text, $command, $index_in_stack, $accents_stack,
+      $in_upper_case) = @_;
 
-  return _accent_entities_html_accent($self, $text, $command, $in_upper_case, 1);
+  return _accent_entities_html_accent($self, $text, $command, $index_in_stack,
+                                      $accents_stack, $in_upper_case, 1);
 }
 
-sub _convert_accent_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_accent_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $format_accents;
   if ($self->get_conf('USE_NUMERIC_ENTITY')) {
@@ -3701,31 +3790,28 @@ sub _convert_accent_command($$$$)
                                 in_upper_case($self));
 }
 
-foreach my $command (keys(%accent_commands)) {
-  $default_commands_conversion{$command} = \&_convert_accent_command;
+foreach my $cmdname (keys(%accent_commands)) {
+  $default_commands_conversion{$cmdname} = \&_convert_accent_command;
 }
 
-sub _css_string_accent($$$;$)
-{
-  my $self = shift;
-  my $text = shift;
-  my $command = shift;
-  my $in_upper_case = shift;
+sub _css_string_accent($$$;$$$) {
+  my ($self, $text, $command, $index_in_stack, $accents_stack,
+      $in_upper_case) = @_;
 
   my $accent = $command->{'cmdname'};
 
   if ($in_upper_case and $text =~ /^\p{Word}$/) {
     $text = uc($text);
   }
-  if (exists($Texinfo::Convert::Unicode::unicode_accented_letters{$accent})
-      and exists($Texinfo::Convert::Unicode::unicode_accented_letters{
+  if (exists($Texinfo::UnicodeData::unicode_accented_letters{$accent})
+      and exists($Texinfo::UnicodeData::unicode_accented_letters{
                                                           $accent}->{$text})) {
     return '\\' .
-      $Texinfo::Convert::Unicode::unicode_accented_letters{$accent}->{$text}. ' ';
+      $Texinfo::UnicodeData::unicode_accented_letters{$accent}->{$text}. ' ';
   }
-  if (exists($Texinfo::Convert::Unicode::unicode_diacritics{$accent})) {
+  if (exists($Texinfo::CommandsValues::unicode_diacritics{$accent})) {
     my $diacritic = '\\'
-       .$Texinfo::Convert::Unicode::unicode_diacritics{$accent}. ' ';
+       .$Texinfo::CommandsValues::unicode_diacritics{$accent}. ' ';
     if ($accent ne 'tieaccent') {
       return $text . $diacritic;
     } else {
@@ -3746,12 +3832,8 @@ sub _css_string_accent($$$;$)
   return $text;
 }
 
-sub _css_string_convert_accent_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _css_string_convert_accent_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $format_accents = \&_css_string_accent;
   return $self->convert_accents($command, $format_accents,
@@ -3759,21 +3841,17 @@ sub _css_string_convert_accent_command($$$$)
                                 in_upper_case($self));
 }
 
-foreach my $command (keys(%accent_commands)) {
-  $default_css_string_commands_conversion{$command}
+foreach my $cmdname (keys(%accent_commands)) {
+  $default_css_string_commands_conversion{$cmdname}
     = \&_css_string_convert_accent_command;
 }
 
 # argument is formatted as code since indicateurl is in brace_code_commands
-sub _convert_indicateurl_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_indicateurl_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $text;
-  if ($args and $args->[0]) {
+  if (defined($args) and defined($args->[0])) {
     $text = $args->[0]->{'normal'};
   } else {
     return '';
@@ -3796,15 +3874,11 @@ sub _convert_indicateurl_command($$$$)
 $default_commands_conversion{'indicateurl'} = \&_convert_indicateurl_command;
 
 
-sub _convert_titlefont_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_titlefont_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $text;
-  if ($args and $args->[0]) {
+  if (defined($args) and defined($args->[0])) {
     $text = $args->[0]->{'normal'};
   } else {
   # happens with empty command
@@ -3814,16 +3888,13 @@ sub _convert_titlefont_command($$$$)
   return &{$self->formatting_function('format_heading_text')}($self, $cmdname,
                                                          [$cmdname], $text, 0);
 }
+
 $default_commands_conversion{'titlefont'} = \&_convert_titlefont_command;
 
-sub _convert_U_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_U_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
-  if ($args and $args->[0]) {
+  if (defined($args) and defined($args->[0])) {
     my $arg_text = $args->[0]->{'normal'};
     if ($arg_text ne '') {
       # checks on the value already done in Parser, just output it here.
@@ -3832,26 +3903,27 @@ sub _convert_U_command($$$$)
   }
   return '';
 }
+
 $default_commands_conversion{'U'} = \&_convert_U_command;
 
 sub _default_format_comment($$) {
-  my $self = shift;
-  my $text = shift;
+  my ($self, $text) = @_;
+
   return $self->xml_comment(' '.$text);
 }
 
 # Note: has an XS override
 sub _default_format_protect_text {
-  my $self = shift;
-  my $text = shift;
+  my ($self, $text) = @_;
+
   my $result = $self->xml_protect_text($text);
   $result =~ s/\f/&#12;/g;
   return $result;
 }
 
 sub _default_css_string_format_protect_text($$) {
-  my $self = shift;
-  my $text = shift;
+  my ($self, $text) = @_;
+
   $text =~ s/\\/\\\\/g;
   $text =~ s/\'/\\'/g;
   return $text;
@@ -3859,16 +3931,8 @@ sub _default_css_string_format_protect_text($$) {
 
 # can be called on root commands, tree units, special elements
 # and title elements.  $cmdname can be undef for special elements.
-sub _default_format_heading_text($$$$$;$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $classes = shift;
-  my $text = shift;
-  my $level = shift;
-  my $id = shift;
-  my $element = shift;
-  my $target = shift;
+sub _default_format_heading_text($$$$$;$$$) {
+  my ($self, $cmdname, $classes, $text, $level, $id, $element, $target) = @_;
 
   return '' if ($text !~ /\S/ and not defined($id));
 
@@ -3896,7 +3960,7 @@ sub _default_format_heading_text($$$$$;$$$)
   }
   $result .= '>';
 
-  my $anchor = $self->_get_copiable_anchor($target);
+  my $anchor = _get_copiable_anchor($self, $target);
   if (defined($anchor)) {
     $result .= '<span>';
   }
@@ -3916,11 +3980,8 @@ sub _default_format_heading_text($$$$$;$$$)
   return $result;
 }
 
-sub _default_format_separate_anchor($$;$)
-{
-  my $self = shift;
-  my $id = shift;
-  my $class = shift;
+sub _default_format_separate_anchor($$;$) {
+  my ($self, $id, $class) = @_;
 
   # html_attribute_class would not work with span, so if span is
   # used, html_attribute_class should not be used
@@ -3930,15 +3991,11 @@ sub _default_format_separate_anchor($$;$)
 # Associated to a button.  Return text to use for a link in button bar.
 # Depending on USE_NODE_DIRECTIONS and xrefautomaticsectiontitle
 # use section or node for link direction and string.
-sub _default_panel_button_dynamic_direction($$;$$$)
-{
-  my $self = shift;
-  my $direction = shift;
-  my $source_command = shift;
-  my $omit_rel = shift;
-  my $use_first_element_in_file_directions = shift;
+sub _default_panel_button_dynamic_direction($$;$$$) {
+  my ($self, $direction, $source_command, $omit_rel,
+      $use_first_element_in_file_directions) = @_;
 
-  my $result = undef;
+  my $result;
 
   if ((defined($self->get_conf('USE_NODE_DIRECTIONS'))
        and $self->get_conf('USE_NODE_DIRECTIONS'))
@@ -3958,7 +4015,7 @@ sub _default_panel_button_dynamic_direction($$;$$$)
   my $xrefautomaticsectiontitle = $self->get_conf('xrefautomaticsectiontitle');
   if (defined($xrefautomaticsectiontitle)
       and $xrefautomaticsectiontitle eq 'on') {
-    $node = $self->from_element_direction($direction, 'section');
+    $node = $self->from_element_direction($direction, 'section_nonumber');
   }
 
   if (!defined($node)) {
@@ -3969,7 +4026,7 @@ sub _default_panel_button_dynamic_direction($$;$$$)
     my $hyperlink;
     if (defined($href) and $href ne '') {
       my $hyperlink_attributes = $omit_rel ? ''
-        : $self->_direction_href_attributes($direction);
+        : _direction_href_attributes($self, $direction);
       $hyperlink = "<a href=\"$href\"${hyperlink_attributes}>$node</a>";
     } else {
       $hyperlink = $node;
@@ -3977,7 +4034,24 @@ sub _default_panel_button_dynamic_direction($$;$$$)
     # i18n
     my $direction_text = $self->direction_string($direction, 'text');
     $direction_text = '' if (!defined($direction_text));
-    $result = $direction_text.": $hyperlink";
+
+    $result = '';
+    my $open = $self->html_attribute_class('span', ['nav-label']);
+    if ($open ne '') {
+      $result .= $open.'>';
+    }
+    $result .= $direction_text.': ';
+    if ($open ne '') {
+      $result .= '</span>';
+    }
+    $open = $self->html_attribute_class('span', ['nav-link']);
+    if ($open ne '') {
+      $result .= $open.'>';
+    }
+    $result .= $hyperlink;
+    if ($open ne '') {
+      $result .= '</span>';
+    }
   }
   # 1 to communicate that a delimiter is needed for that button
   return ($result, 1);
@@ -3985,11 +4059,8 @@ sub _default_panel_button_dynamic_direction($$;$$$)
 
 # Used for button bar at the foot of a node, with "rel" and "accesskey"
 # attributes omitted.
-sub _default_panel_button_dynamic_direction_node_footer($$$)
-{
-  my $self = shift;
-  my $direction = shift;
-  my $source_command = shift;
+sub _default_panel_button_dynamic_direction_node_footer($$$) {
+  my ($self, $direction, $source_command) = @_;
 
   return _default_panel_button_dynamic_direction($self, $direction,
                                                  $source_command, 1);
@@ -3999,21 +4070,15 @@ sub _default_panel_button_dynamic_direction_node_footer($$$)
 # directions of first element in file used instead of the last
 # element directions.
 sub _default_panel_button_dynamic_direction_section_footer($$$) {
-  my $self = shift;
-  my $direction = shift;
-  my $source_command = shift;
+  my ($self, $direction, $source_command) = @_;
 
   return _default_panel_button_dynamic_direction($self, $direction,
                                                  $source_command, undef, 1);
 }
 
 # Only used if ICONS is set and the button is active.
-sub _default_format_button_icon_img($$$;$)
-{
-  my $self = shift;
-  my $button = shift;
-  my $icon = shift;
-  my $name = shift;
+sub _default_format_button_icon_img($$$;$) {
+  my ($self, $button, $icon, $name) = @_;
 
   return '' if (!defined($icon));
   $button = '' if (!defined ($button));
@@ -4034,10 +4099,8 @@ sub _default_format_button_icon_img($$$;$)
     "$img src=\"".$self->url_protect_url_text($icon)."\" alt=\"$alt\"");
 }
 
-sub _direction_href_attributes($$)
-{
-  my $self = shift;
-  my $direction = shift;
+sub _direction_href_attributes($$) {
+  my ($self, $direction) = @_;
 
   my $href_attributes = '';
   if ($self->get_conf('USE_ACCESSKEY')) {
@@ -4046,11 +4109,9 @@ sub _direction_href_attributes($$)
       $href_attributes = " accesskey=\"$accesskey\"";
     }
   }
-  if ($self->get_conf('USE_REL_REV')) {
-    my $button_rel = $self->direction_string($direction, 'rel', 'string');
-    if (defined($button_rel) and ($button_rel ne '')) {
-      $href_attributes .= " rel=\"$button_rel\"";
-    }
+  my $button_rel = $self->direction_string($direction, 'rel', 'string');
+  if (defined($button_rel) and ($button_rel ne '')) {
+    $href_attributes .= " rel=\"$button_rel\"";
   }
   return $href_attributes;
 }
@@ -4060,37 +4121,18 @@ foreach my $node_directions ('NodeNext', 'NodePrev', 'NodeUp') {
   $html_default_node_directions{$node_directions} = 1;
 }
 
-sub _default_format_button($$;$)
-{
-  my $self = shift;
-  my $button = shift;
-  my $source_command = shift;
+sub _default_format_button($$;$) {
+  my ($self, $button, $source_command) = @_;
 
   my ($active, $passive, $need_delimiter);
   if (ref($button) eq 'CODE') {
     ($active, $need_delimiter) = &$button($self);
-  } elsif (ref($button) eq 'SCALAR') {
-    $active = "$$button" if defined($$button);
-    $need_delimiter = 1;
   } elsif (ref($button) eq 'ARRAY' and scalar(@$button == 2)) {
     my $text = $button->[1];
     my $direction = $button->[0];
-    # $direction is simple text and $text is a reference
-    if (defined($direction) and ref($direction) eq ''
-        and defined($text) and (ref($text) eq 'SCALAR') and defined($$text)) {
-      # use given text
-      my $href = $self->from_element_direction($direction, 'href',
-                                               undef, undef, $source_command);
-      if (defined($href)) {
-        my $anchor_attributes = $self->_direction_href_attributes($direction);
-        $active = "<a href=\"$href\"${anchor_attributes}>$$text</a>";
-      } else {
-        $passive = $$text;
-      }
-      $need_delimiter = 1;
     # $direction is simple text and $text is a reference on code
-    } elsif (defined($direction) and ref($direction) eq ''
-             and defined($text) and (ref($text) eq 'CODE')) {
+    if (defined($direction) and ref($direction) eq ''
+        and defined($text) and (ref($text) eq 'CODE')) {
       ($active, $need_delimiter) = &$text($self, $direction, $source_command);
     # $direction is simple text and $text is also a simple text
     } elsif (defined($direction) and ref($direction) eq ''
@@ -4100,27 +4142,15 @@ sub _default_format_button($$;$)
         # with the direction $direction
         $active = $self->from_element_direction($direction, $text,
                                                 undef, undef, $source_command);
-      } else {
-        # NOTE This buttons specification is not used anywhere in code nor
-        # tests, it is certainly not worth maintaining in the long run.
-        my $href = $self->from_element_direction($direction, 'href',
-                                                 undef, undef, $source_command);
-        my $text_formatted = $self->from_element_direction($direction, $text);
-        if (defined($href) and defined($text_formatted)) {
-          my $anchor_attributes = $self->_direction_href_attributes($direction);
-          $active = "<a href=\"$href\"${anchor_attributes}>$text_formatted</a>";
-        } else {
-          $passive = $text_formatted;
-        }
       }
       $need_delimiter = 1;
     }
-  } elsif ($button eq ' ') {
-    # handle space button
+  } elsif (defined($self->global_direction_text($button))) {
+    # handle "direction" text button without output unit (Space)
     if ($self->get_conf('ICONS')) {
       my $direction_icon;
       my $active_icons = $self->get_conf('ACTIVE_ICONS');
-      if ($active_icons) {
+      if (defined($active_icons)) {
         $direction_icon = $active_icons->{$button};
       }
       if (defined($direction_icon) and $direction_icon ne '') {
@@ -4151,17 +4181,14 @@ sub _default_format_button($$;$)
           $btitle .= " accesskey=\"$accesskey\"";
         }
       }
-      if ($self->get_conf('USE_REL_REV')) {
-        my $button_rel = $self->direction_string($button, 'rel', 'string');
-        if (defined($button_rel) and $button_rel ne '') {
-          $btitle .= " rel=\"$button_rel\"";
-        }
+      my $button_rel = $self->direction_string($button, 'rel', 'string');
+      if (defined($button_rel) and $button_rel ne '') {
+        $btitle .= " rel=\"$button_rel\"";
       }
       if ($self->get_conf('ICONS')) {
         my $active_icon;
         my $active_icons = $self->get_conf('ACTIVE_ICONS');
-        if ($active_icons) {
-        # TODO strip FirstInFile from $button to get $active_icon?
+        if (defined($active_icons)) {
           $active_icon = $active_icons->{$button};
         }
         if (defined($active_icon) and $active_icon ne '') {
@@ -4188,8 +4215,7 @@ sub _default_format_button($$;$)
       if ($self->get_conf('ICONS')) {
         my $passive_icon;
         my $passive_icons = $self->get_conf('PASSIVE_ICONS');
-        if ($passive_icons) {
-        # TODO strip FirstInFile from $button to get $passive_icon?
+        if (defined($passive_icons)) {
           $passive_icon = $passive_icons->{$button};
         }
         if (defined($passive_icon) and $passive_icon ne '') {
@@ -4229,13 +4255,8 @@ sub _default_format_button($$;$)
 }
 
 # called for special elements and tree units
-sub _default_format_navigation_panel($$$$;$)
-{
-  my $self = shift;
-  my $buttons = shift;
-  my $cmdname = shift;
-  my $source_command = shift;
-  my $vertical = shift;
+sub _default_format_navigation_panel($$$$;$$) {
+  my ($self, $buttons, $cmdname, $source_command, $vertical, $in_header) = @_;
 
   # a string may be passed, for instance through command line, therefore
   # it is useful to test that $buttons is an array reference to avoid
@@ -4257,7 +4278,7 @@ sub _default_format_navigation_panel($$$$;$)
     }
     # if the first button is an empty button, pass
     if (defined($direction)
-        and $direction eq ' ' and $nr_of_buttons_shown == 0) {
+        and $direction eq 'Space' and $nr_of_buttons_shown == 0) {
       next;
     }
 
@@ -4286,7 +4307,16 @@ sub _default_format_navigation_panel($$$$;$)
       if ($need_delimiter and $nr_of_buttons_shown > 0) {
         $result_buttons .= ', ';
       }
+
+      my $open = $self->html_attribute_class('span', ['nav-button']);
+      if ($open ne '') {
+        $result_buttons .= $open.'>';
+      }
       $result_buttons .= $active;
+      if ($open ne '') {
+        $result_buttons .= '</span>';
+      }
+
       $nr_of_buttons_shown++;
     }
   }
@@ -4305,8 +4335,7 @@ sub _default_format_navigation_panel($$$$;$)
     $result .= $self->html_attribute_class('table', ['nav-panel']).'>'."\n";
     $result .= "<tr>" unless $vertical;
   } else {
-    $result .= $self->html_attribute_class('div', ['nav-panel']).">\n";
-    $result .= "<p>\n";
+    $result .= $self->html_attribute_class('p', ['nav-panel']).">\n";
   }
 
   $result .= $result_buttons;
@@ -4316,17 +4345,12 @@ sub _default_format_navigation_panel($$$$;$)
     $result .= "</table>\n";
   } else {
     $result .= "</p>\n";
-    $result .= "</div>\n";
   }
   return $result;
 }
 
-sub _default_format_navigation_header($$$$)
-{
-  my $self = shift;
-  my $buttons = shift;
-  my $cmdname = shift;
-  my $element = shift;
+sub _default_format_navigation_header($$$$) {
+  my ($self, $buttons, $cmdname, $element) = @_;
 
   my $result = '';
   if ($self->get_conf('VERTICAL_HEAD_NAVIGATION')) {
@@ -4338,7 +4362,7 @@ sub _default_format_navigation_header($$$$)
   }
   $result .= &{$self->formatting_function('format_navigation_panel')}($self,
                                    $buttons, $cmdname, $element,
-                                   $self->get_conf('VERTICAL_HEAD_NAVIGATION'));
+                             $self->get_conf('VERTICAL_HEAD_NAVIGATION'), 1);
   if ($self->get_conf('VERTICAL_HEAD_NAVIGATION')) {
     $result .= '</td>
 <td>
@@ -4352,12 +4376,8 @@ sub _default_format_navigation_header($$$$)
 }
 
 # this can only be called on root commands and associated tree units
-sub _default_format_element_header($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $output_unit = shift;
+sub _default_format_element_header($$$$) {
+  my ($self, $cmdname, $command, $output_unit) = @_;
 
   my $result = '';
 
@@ -4371,22 +4391,20 @@ sub _default_format_element_header($$$$)
 
   # Do the heading if the command is the first command in the element
   if (($output_unit->{'unit_contents'}->[0] eq $command
-       or (!$output_unit->{'unit_contents'}->[0]->{'cmdname'}
+       or (!exists($output_unit->{'unit_contents'}->[0]->{'cmdname'})
             and $output_unit->{'unit_contents'}->[1] eq $command))
       # and there is more than one element
-      and ($output_unit->{'tree_unit_directions'}
-           and ($output_unit->{'tree_unit_directions'}->{'next'}
-                or $output_unit->{'tree_unit_directions'}->{'prev'}))) {
+      and (exists($output_unit->{'tree_unit_directions'}))) {
     my $is_top = $self->unit_is_top_output_unit($output_unit);
     my $first_in_page = 0;
-    if (defined($output_unit->{'unit_filename'})
+    if (exists($output_unit->{'unit_filename'})
         and $self->count_elements_in_filename('current',
                            $output_unit->{'unit_filename'}) == 1) {
       $first_in_page = 1;
     }
     my $previous_is_top = 0;
     $previous_is_top = 1
-      if ($output_unit->{'tree_unit_directions'}->{'prev'}
+      if (exists($output_unit->{'tree_unit_directions'}->{'prev'})
           and $self->unit_is_top_output_unit($output_unit->{'tree_unit_directions'}
                                                              ->{'prev'}));
 
@@ -4403,7 +4421,7 @@ sub _default_format_element_header($$$$)
     } else {
       my $split = $self->get_conf('SPLIT');
       if ($first_in_page and !$self->get_conf('HEADERS')) {
-        if ($split and $split eq 'chapter') {
+        if (defined($split) and $split eq 'chapter') {
           $result
            .= &{$self->formatting_function('format_navigation_header')}($self,
                         $self->get_conf('CHAPTER_BUTTONS'), $cmdname, $command);
@@ -4411,7 +4429,7 @@ sub _default_format_element_header($$$$)
           $result .= $self->get_conf('DEFAULT_RULE') ."\n"
             if (defined($self->get_conf('DEFAULT_RULE'))
                 and !$self->get_conf('VERTICAL_HEAD_NAVIGATION'));
-        } elsif ($split and $split eq 'section') {
+        } elsif (defined($split) and $split eq 'section') {
           $result
             .= &{$self->formatting_function('format_navigation_header')}($self,
                         $self->get_conf('SECTION_BUTTONS'), $cmdname, $command);
@@ -4422,24 +4440,22 @@ sub _default_format_element_header($$$$)
         $result
           .= &{$self->formatting_function('format_navigation_header')}($self,
                         $self->get_conf('SECTION_BUTTONS'), $cmdname, $command);
-      } elsif ($self->get_conf('HEADERS') or ($split and $split eq 'node')) {
+      } elsif ($self->get_conf('HEADERS')
+                       or (defined($split) and $split eq 'node')) {
         # got to do this here, as it isn't done otherwise since
         # navigation_header is not called
         $result
           .= &{$self->formatting_function('format_navigation_panel')}($self,
-                       $self->get_conf('SECTION_BUTTONS'), $cmdname, $command);
+                           $self->get_conf('SECTION_BUTTONS'), $cmdname,
+                                   $command, undef, 1);
       }
     }
   }
   return $result;
 }
 
-sub register_opened_section_level($$$$)
-{
-  my $self = shift;
-  my $filename = shift;
-  my $level = shift;
-  my $close_string = shift;
+sub register_opened_section_level($$$$) {
+  my ($self, $filename, $level, $close_string) = @_;
 
   if (!exists($self->{'pending_closes'}->{$filename})) {
     $self->{'pending_closes'}->{$filename} = [];
@@ -4451,11 +4467,8 @@ sub register_opened_section_level($$$$)
   push(@$pending_closes, $close_string);
 }
 
-sub close_registered_sections_level($$$)
-{
-  my $self = shift;
-  my $filename = shift;
-  my $level = shift;
+sub close_registered_sections_level($$$) {
+  my ($self, $filename, $level) = @_;
 
   if (not defined($level)) {
     cluck 'close_registered_sections_level $level not defined';
@@ -4475,18 +4488,16 @@ sub close_registered_sections_level($$$)
   return \@closed_elements;
 }
 
-sub _contents_inline_element($$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
+sub _contents_inline_element($$$) {
+  my ($self, $cmdname,
   # undef unless called from @-command formatting function
-  my $element = shift;
+     $element) = @_;
 
   print STDERR "CONTENTS_INLINE $cmdname\n" if ($self->get_conf('DEBUG'));
   my $table_of_contents
    = &{$self->formatting_function('format_contents')}($self,
                                                 $cmdname, $element);
-  if ($table_of_contents) {
+  if (defined($table_of_contents) and $table_of_contents ne '') {
     my ($special_unit_variety, $special_unit, $class_base,
         $special_unit_direction)
           = $self->command_name_special_unit_information($cmdname);
@@ -4508,13 +4519,8 @@ sub _contents_inline_element($$$)
   return '';
 }
 
-sub _convert_heading_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $element = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_heading_command($$$$$) {
+  my ($self, $cmdname, $element, $args, $content) = @_;
 
   my $result = '';
 
@@ -4533,34 +4539,52 @@ sub _convert_heading_command($$$$$)
         #."$element "
         .Texinfo::Convert::Texinfo::root_heading_command_to_texinfo($element)."\n"
           if ($self->get_conf('DEBUG'));
-  my $output_unit;
-  # All the root commands are associated to an output unit, the condition
-  # on associated_unit is always true.
-  if ($Texinfo::Commands::root_commands{$element->{'cmdname'}}
-      and $element->{'associated_unit'}) {
-    $output_unit = $element->{'associated_unit'};
+
+  my $document = $self->get_info('document');
+  my $sections_list;
+  my $nodes_list;
+  if (defined($document)) {
+    $sections_list = $document->sections_list();
+    $nodes_list = $document->nodes_list();
   }
+
+  my $output_unit;
+  my $section_relations;
+  my $node_relations;
+
+  if (exists($Texinfo::Commands::root_commands{$cmdname})) {
+    if ($cmdname eq 'node') {
+      if (defined($nodes_list) and exists($element->{'extra'})
+        and $element->{'extra'}->{'node_number'}) {
+        $node_relations
+          = $nodes_list->[$element->{'extra'}->{'node_number'} -1];
+      }
+    } elsif (defined($sections_list)) {
+      $section_relations
+        = $sections_list->[$element->{'extra'}->{'section_number'} -1];
+    }
+    # All the root commands are associated to an output unit, the condition
+    # on associated_unit is always true.
+    if (exists($element->{'associated_unit'})) {
+      $output_unit = $element->{'associated_unit'};
+    }
+  }
+
   my $element_header = '';
   if ($output_unit) {
     $element_header = &{$self->formatting_function('format_element_header')}(
                                         $self, $cmdname, $element, $output_unit);
   }
 
-  my $document = $self->get_info('document');
-  my $sections_list;
-  if ($document) {
-    $sections_list = $document->sections_list();
-  }
-
   my $toc_or_mini_toc_or_auto_menu = '';
   if ($self->get_conf('CONTENTS_OUTPUT_LOCATION') eq 'after_top'
       and $cmdname eq 'top'
-      and $sections_list
+      and defined($sections_list)
       and scalar(@{$sections_list}) > 1) {
     foreach my $content_command_name ('shortcontents', 'contents') {
       if ($self->get_conf($content_command_name)) {
         my $contents_text
-          = $self->_contents_inline_element($content_command_name, undef);
+          = _contents_inline_element($self, $content_command_name, undef);
         if ($contents_text ne '') {
           $toc_or_mini_toc_or_auto_menu .= $contents_text;
         }
@@ -4568,41 +4592,48 @@ sub _convert_heading_command($$$$$)
     }
   }
 
-  if ($toc_or_mini_toc_or_auto_menu eq ''
-      and $sectioning_heading_commands{$cmdname}) {
-    if ($self->get_conf('FORMAT_MENU') eq 'sectiontoc') {
-      $toc_or_mini_toc_or_auto_menu = _mini_toc($self, $element);
-    } elsif ($self->get_conf('FORMAT_MENU') eq 'menu') {
-      my $node = $element->{'extra'}->{'associated_node'}
-        if ($element->{'extra'} and $element->{'extra'}->{'associated_node'});
+  my $format_menu = $self->get_conf('FORMAT_MENU');
+  if ($toc_or_mini_toc_or_auto_menu eq '' and defined($section_relations)) {
+    if ($format_menu eq 'sectiontoc') {
+      $toc_or_mini_toc_or_auto_menu = _mini_toc($self, $section_relations);
+    } elsif (($format_menu eq 'menu' or $format_menu eq 'menu_no_detailmenu')
+             and exists($section_relations->{'associated_node'})) {
+      my $associated_node_relations = $section_relations->{'associated_node'};
+      # arguments_line type element
+      my $arguments_line
+        = $associated_node_relations->{'element'}->{'contents'}->[0];
+      my $automatic_directions = 1;
+      if (scalar(@{$arguments_line->{'contents'}}) > 1) {
+        $automatic_directions = 0;
+      }
 
-      if ($node) {
-        my $automatic_directions = 1;
-        if ($node->{'args'} and scalar(@{$node->{'args'}}) > 1) {
-          $automatic_directions = 0;
-        }
+      if ($automatic_directions
+         and !exists($associated_node_relations->{'menus'})) {
+        my $identifiers_target = $document->labels_information();
 
-        if ($node->{'extra'}
-            and not $node->{'extra'}->{'menus'}
-            and $automatic_directions) {
-          my $identifiers_target;
-          if ($document) {
-            $identifiers_target = $document->labels_information();
-          }
-          my $menu_node
+        my $menu_node;
+        if ($format_menu eq 'menu') {
+          $menu_node
             = Texinfo::Structuring::new_complete_menu_master_menu($self,
-                                                 $identifiers_target, $node);
-          if ($menu_node) {
-            $toc_or_mini_toc_or_auto_menu = $self->convert_tree($menu_node,
-                                                         'master menu');
-          }
+                                  $identifiers_target, $nodes_list,
+                                  $associated_node_relations);
+        } else { # $format_menu eq 'menu_no_detailmenu'
+          $menu_node
+            = Texinfo::Structuring::new_complete_node_menu(
+                              $associated_node_relations,
+                              $self->{'current_lang_translations'},
+                              $self->get_conf('DEBUG'));
+        }
+        if (defined($menu_node)) {
+          $toc_or_mini_toc_or_auto_menu
+                = $self->convert_tree($menu_node, 'master menu');
         }
       }
     }
   }
 
   if ($self->get_conf('NO_TOP_NODE_OUTPUT')
-      and $Texinfo::Commands::root_commands{$cmdname}) {
+      and exists($Texinfo::Commands::root_commands{$cmdname})) {
     my $in_skipped_node_top
       = $self->get_shared_conversion_state('top', 'in_skipped_node_top');
     $in_skipped_node_top = 0 if (!defined($in_skipped_node_top));
@@ -4618,8 +4649,8 @@ sub _convert_heading_command($$$$$)
 
   my $level_corrected_cmdname = $cmdname;
   my $level_set_class;
-  if ($element->{'extra'}
-      and defined $element->{'extra'}->{'section_level'}) {
+  if (exists($element->{'extra'})
+      and exists($element->{'extra'}->{'section_level'})) {
     # if the level was changed, use a consistent command name
     $level_corrected_cmdname
       = Texinfo::Structuring::section_level_adjusted_command_name($element);
@@ -4632,20 +4663,16 @@ sub _convert_heading_command($$$$$)
   # preceding the section, or the section itself
   my $opening_section;
   my $level_corrected_opening_section_cmdname;
-  if ($cmdname eq 'node'
-      and $element->{'extra'}
-      and $element->{'extra'}->{'associated_section'}) {
-    $opening_section = $element->{'extra'}->{'associated_section'};
+  if (defined($node_relations)
+      and exists($node_relations->{'associated_section'})) {
+    $opening_section = $node_relations->{'associated_section'}->{'element'};
     $level_corrected_opening_section_cmdname
-     = Texinfo::Structuring::section_level_adjusted_command_name(
+          = Texinfo::Structuring::section_level_adjusted_command_name(
                                                              $opening_section);
-  } elsif ($cmdname ne 'node'
-           # if there is an associated node, it is not a section opening
-           # the section was opened before when the node was encountered
-           and (not $element->{'extra'}
-                or not $element->{'extra'}->{'associated_node'})
-           # to avoid *heading* @-commands
-           and $Texinfo::Commands::root_commands{$cmdname}) {
+  # if there is an associated node, it is not a section opening
+  # the section was opened before when the node was encountered
+  } elsif (defined($section_relations)
+           and !exists($section_relations->{'associated_node'})) {
     $opening_section = $element;
     $level_corrected_opening_section_cmdname = $level_corrected_cmdname;
   }
@@ -4658,35 +4685,19 @@ sub _convert_heading_command($$$$$)
   my $heading = $self->command_text($element);
   my $heading_level;
   # node is used as heading if there is nothing else.
-  if ($cmdname eq 'node') {
-    # NOTE: if USE_NODES = 0 and there are no sectioning commands,
-    # $output_unit->{'unit_command'} does not exist.
-    if ($output_unit->{'unit_command'}
-        and $output_unit->{'unit_command'} eq $element
-        and $element->{'extra'}
-        and not $element->{'extra'}->{'associated_section'}
-        and defined($element->{'extra'}->{'normalized'})) {
+  if (defined($node_relations)) {
+    if (defined($output_unit) and exists($output_unit->{'unit_node'})
+        and $output_unit->{'unit_node'} eq $node_relations
+        and !exists($node_relations->{'associated_title_command'})) {
       if ($element->{'extra'}->{'normalized'} eq 'Top') {
         $heading_level = 0;
       } else {
-        my $use_next_heading = 0;
-        if ($self->get_conf('USE_NEXT_HEADING_FOR_LONE_NODE')) {
-          my $next_heading
-            = Texinfo::Convert::Utils::find_root_command_next_heading_command(
-                     $element, $self->get_info('expanded_formats'),
-                     ($self->get_conf('CONTENTS_OUTPUT_LOCATION') eq 'inline'));
-          if ($next_heading) {
-            $use_next_heading = 1;
-          }
-        }
-        if (!$use_next_heading) {
-          # use node
-          $heading_level = 3;
-        }
+        # use node
+        $heading_level = 3;
       }
     }
-  } elsif ($element->{'extra'}
-           and defined($element->{'extra'}->{'section_level'})) {
+  } elsif (exists($element->{'extra'})
+           and exists($element->{'extra'}->{'section_level'})) {
     $heading_level = $element->{'extra'}->{'section_level'};
   } else {
     # for *heading* @-commands which do not have a level
@@ -4702,8 +4713,8 @@ sub _convert_heading_command($$$$$)
   my $heading_id;
   if ($opening_section) {
     my $level;
-    if ($opening_section->{'extra'}
-        and defined($opening_section->{'extra'}->{'section_level'})) {
+    if (exists($opening_section->{'extra'})
+        and exists($opening_section->{'extra'}->{'section_level'})) {
       $level = $opening_section->{'extra'}->{'section_level'};
     } else {
       # if Structuring sectioning_structure was not called on the
@@ -4744,8 +4755,8 @@ sub _convert_heading_command($$$$$)
 
   if ($do_heading) {
     if ($self->get_conf('TOC_LINKS')
-        and $Texinfo::Commands::root_commands{$cmdname}
-        and $sectioning_heading_commands{$cmdname}) {
+        and exists($Texinfo::Commands::root_commands{$cmdname})
+        and exists($sectioning_heading_commands{$cmdname})) {
       my $content_href = $self->command_contents_href($element, 'contents');
       if (defined($content_href)) {
         $heading = "<a href=\"$content_href\">$heading</a>";
@@ -4783,17 +4794,12 @@ sub _convert_heading_command($$$$$)
   return $result;
 }
 
-foreach my $command (keys(%sectioning_heading_commands), 'node') {
-  $default_commands_conversion{$command} = \&_convert_heading_command;
+foreach my $cmdname (keys(%sectioning_heading_commands), 'node') {
+  $default_commands_conversion{$cmdname} = \&_convert_heading_command;
 }
 
-sub _convert_raw_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_raw_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -4811,19 +4817,16 @@ sub _convert_raw_command($$$$$)
   return &{$self->formatting_function('format_protect_text')}($self, $content);
 }
 
-foreach my $command (keys(%format_raw_commands)) {
-  $default_commands_conversion{$command} = \&_convert_raw_command;
+foreach my $cmdname (keys(%format_raw_commands)) {
+  $default_commands_conversion{$cmdname} = \&_convert_raw_command;
 }
 
-sub _convert_inline_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_inline_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $format;
-  if ($args and $args->[0] and defined($args->[0]->{'monospacetext'})
+  if (defined($args) and defined($args->[0])
+      and defined($args->[0]->{'monospacetext'})
       and $args->[0]->{'monospacetext'} ne '') {
     $format = $args->[0]->{'monospacetext'};
   } else {
@@ -4831,22 +4834,22 @@ sub _convert_inline_command($$$$)
   }
 
   my $arg_index = undef;
-  if ($inline_format_commands{$cmdname}) {
+  if (exists($inline_format_commands{$cmdname})) {
     if ($cmdname eq 'inlinefmtifelse' and !$self->is_format_expanded($format)) {
       $arg_index = 2;
     } elsif ($self->is_format_expanded($format)) {
       $arg_index = 1;
     }
-  } elsif (defined($command->{'extra'})
-           and defined($command->{'extra'}->{'expand_index'})) {
+  } elsif (exists($command->{'extra'})
+           and $command->{'extra'}->{'expand_index'}) {
     $arg_index = 1;
   }
   if (defined($arg_index) and $arg_index < scalar(@$args)) {
     my $text_arg = $args->[$arg_index];
-    if ($text_arg) {
-      if ($text_arg->{'normal'}) {
+    if (defined($text_arg)) {
+      if (defined($text_arg->{'normal'})) {
         return $text_arg->{'normal'};
-      } elsif ($text_arg->{'raw'}) {
+      } elsif (defined($text_arg->{'raw'})) {
         return $text_arg->{'raw'};
       }
     }
@@ -4854,17 +4857,13 @@ sub _convert_inline_command($$$$)
   return '';
 }
 
-foreach my $command (grep {$brace_commands{$_} eq 'inline'}
+foreach my $cmdname (grep {$brace_commands{$_} eq 'inline'}
                            keys(%brace_commands)) {
-  $default_commands_conversion{$command} = \&_convert_inline_command;
+  $default_commands_conversion{$cmdname} = \&_convert_inline_command;
 }
 
-sub _indent_with_table($$$;$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $content = shift;
-  my $extra_classes = shift;
+sub _indent_with_table($$$;$) {
+  my ($self, $cmdname, $content, $extra_classes) = @_;
 
   my @classes = ($cmdname);
   push (@classes, @$extra_classes) if (defined($extra_classes));
@@ -4873,13 +4872,8 @@ sub _indent_with_table($$$;$)
                 ."</td></tr></table>\n";
 }
 
-sub _convert_preformatted_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_preformatted_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   if (!defined($content) or $content eq '') {
     return '';
@@ -4894,7 +4888,7 @@ sub _convert_preformatted_command($$$$$)
   # this is mainly for classes as there are purprosely no classes
   # for small*
   my $main_cmdname;
-  if ($small_block_associated_command{$cmdname}) {
+  if (exists($small_block_associated_command{$cmdname})) {
     $main_cmdname = $small_block_associated_command{$cmdname};
     push @classes, $cmdname;
   } else {
@@ -4902,16 +4896,16 @@ sub _convert_preformatted_command($$$$$)
   }
 
   if ($cmdname eq 'example') {
-    if ($command->{'args'}) {
-      for my $example_arg (@{$command->{'args'}}) {
-        # convert or remove all @-commands, using simple ascii and unicode
-        # characters
-        my $converted_arg
-          = Texinfo::Convert::NodeNameNormalization::convert_to_normalized(
-                                                                 $example_arg);
-        if ($converted_arg ne '') {
-          push @classes, 'user-' . $converted_arg;
-        }
+    # arguments_line type element
+    my $arguments_line = $command->{'contents'}->[0];
+    foreach my $example_arg (@{$arguments_line->{'contents'}}) {
+      # convert or remove all @-commands, using simple ascii and unicode
+      # characters
+      my $converted_arg
+        = Texinfo::Convert::NodeNameNormalization::convert_to_normalized(
+                                                               $example_arg);
+      if ($converted_arg ne '') {
+        push @classes, 'user-' . $converted_arg;
       }
     }
   } elsif ($main_cmdname eq 'lisp') {
@@ -4920,7 +4914,7 @@ sub _convert_preformatted_command($$$$$)
   }
 
   if ($self->get_conf('INDENTED_BLOCK_COMMANDS_IN_TABLE')
-      and $indented_preformatted_commands{$cmdname}) {
+      and exists($indented_preformatted_commands{$cmdname})) {
     return _indent_with_table($self, $cmdname, $content, \@classes);
   } else {
     unshift @classes, $main_cmdname;
@@ -4934,13 +4928,8 @@ foreach my $preformatted_command (keys(%preformatted_commands)) {
     = \&_convert_preformatted_command;
 }
 
-sub _convert_indented_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_indented_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   if (!defined($content) or $content eq '') {
     return '';
@@ -4953,7 +4942,7 @@ sub _convert_indented_command($$$$$)
   my @classes;
 
   my $main_cmdname;
-  if ($small_block_associated_command{$cmdname}) {
+  if (exists($small_block_associated_command{$cmdname})) {
     push @classes, $cmdname;
     $main_cmdname = $small_block_associated_command{$cmdname};
   } else {
@@ -4971,13 +4960,8 @@ sub _convert_indented_command($$$$$)
 
 $default_commands_conversion{'indentedblock'} = \&_convert_indented_command;
 
-sub _convert_verbatim_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_verbatim_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -4991,13 +4975,8 @@ sub _convert_verbatim_command($$$$$)
 
 $default_commands_conversion{'verbatim'} = \&_convert_verbatim_command;
 
-sub _convert_displaymath_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_displaymath_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -5028,15 +5007,11 @@ sub _convert_displaymath_command($$$$$)
 
 $default_commands_conversion{'displaymath'} = \&_convert_displaymath_command;
 
-sub _convert_verbatiminclude_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_verbatiminclude_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $verbatim_include_verbatim
-    = Texinfo::Convert::Utils::expand_verbatiminclude($self, $command);
+    = $self->expand_verbatiminclude($command);
   if (defined($verbatim_include_verbatim)) {
     return $self->convert_tree($verbatim_include_verbatim,
                                'convert verbatiminclude');
@@ -5048,13 +5023,8 @@ sub _convert_verbatiminclude_command($$$$)
 $default_commands_conversion{'verbatiminclude'}
   = \&_convert_verbatiminclude_command;
 
-sub _convert_command_simple_block($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_command_simple_block($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -5067,16 +5037,12 @@ $default_commands_conversion{'flushleft'} = \&_convert_command_simple_block;
 $default_commands_conversion{'flushright'} = \&_convert_command_simple_block;
 $default_commands_conversion{'group'} = \&_convert_command_simple_block;
 
-sub _convert_sp_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_sp_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $sp_nr = 1;
-  if (defined($command->{'extra'})
-      and $command->{'extra'}->{'misc_args'}) {
+  if (exists($command->{'extra'})
+      and exists($command->{'extra'}->{'misc_args'})) {
     $sp_nr = $command->{'extra'}->{'misc_args'}->[0];
   }
   if ($sp_nr > 0) {
@@ -5092,15 +5058,11 @@ sub _convert_sp_command($$$$)
 
 $default_commands_conversion{'sp'} = \&_convert_sp_command;
 
-sub _convert_exdent_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_exdent_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   my $arg = $self->get_pending_formatted_inline_content();
-  if ($args and defined($args->[0])) {
+  if (defined($args) and defined($args->[0])) {
     $arg .= $args->[0]->{'normal'};
   }
 
@@ -5119,14 +5081,10 @@ sub _convert_exdent_command($$$$)
 
 $default_commands_conversion{'exdent'} = \&_convert_exdent_command;
 
-sub _convert_center_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_center_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
-  if (!defined($args->[0])) {
+  if (!defined($args) or !defined($args->[0])) {
     return '';
   }
 
@@ -5140,33 +5098,46 @@ sub _convert_center_command($$$$)
 
 $default_commands_conversion{'center'} = \&_convert_center_command;
 
-sub _convert_author_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_author_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
-  return '' if (!$args or !$args->[0] or !$command->{'extra'}
-                or !$command->{'extra'}->{'titlepage'});
-  if (!in_string($self)) {
-    return $self->html_attribute_class('strong', [$cmdname])
-                .">$args->[0]->{'normal'}</strong>"
-                .$self->get_info('line_break_element')."\n";
-  } else {
-    return $args->[0]->{'normal'} . "\n";
+  my $quotation_titlepage_nr = $self->get_shared_conversion_state('quotation',
+                                                  'quotation_titlepage_stack');
+  if (defined($quotation_titlepage_nr) and $quotation_titlepage_nr > 0) {
+    my $authors_nr
+      = $self->get_shared_conversion_state('quotation', 'element_authors_number',
+                                           $quotation_titlepage_nr);
+
+    if ($authors_nr < 0) {
+      # in titlepage
+      if (!in_string($self)) {
+        return $self->html_attribute_class('strong', [$cmdname])
+                    .">$args->[0]->{'normal'}</strong>"
+                    .$self->get_info('line_break_element')."\n";
+      } else {
+        return $args->[0]->{'normal'} . "\n";
+      }
+    } else {
+      # in quotation
+      $self->set_shared_conversion_state('quotation', 'elements_authors',
+                                          $quotation_titlepage_nr, $authors_nr,
+                                          $command);
+
+      $authors_nr++;
+      $self->set_shared_conversion_state('quotation', 'element_authors_number',
+                                         $quotation_titlepage_nr, $authors_nr);
+    }
   }
+  return '';
 }
 
 $default_commands_conversion{'author'} = \&_convert_author_command;
 
-sub _convert_title_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  return '' if (!$args or !$args->[0]);
+sub _convert_title_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
+
+  return '' if (!defined($args) or !defined($args->[0]));
+
   if (!in_string($self)) {
     return $self->html_attribute_class('h1', [$cmdname])
                             .">$args->[0]->{'normal'}</h1>\n";
@@ -5174,16 +5145,14 @@ sub _convert_title_command($$$$)
     return $args->[0]->{'normal'};
   }
 }
+
 $default_commands_conversion{'title'} = \&_convert_title_command;
 
-sub _convert_subtitle_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_subtitle_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
-  return '' if (!$args or !$args->[0]);
+  return '' if (!defined($args) or !defined($args->[0]));
+
   if (!in_string($self)) {
     return $self->html_attribute_class('h3', [$cmdname])
                             .">$args->[0]->{'normal'}</h3>\n";
@@ -5191,43 +5160,48 @@ sub _convert_subtitle_command($$$$)
     return $args->[0]->{'normal'};
   }
 }
+
 $default_commands_conversion{'subtitle'} = \&_convert_subtitle_command;
 
-sub _convert_insertcopying_command($$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
+sub _convert_insertcopying_command($$$) {
+  my ($self, $cmdname, $command) = @_;
 
   my $global_commands;
   my $document = $self->get_info('document');
-  if ($document) {
+  if (defined($document)) {
     $global_commands = $document->global_commands_information();
   }
 
-  if ($global_commands and $global_commands->{'copying'}) {
-    return $self->convert_tree({'contents'
-               => $global_commands->{'copying'}->{'contents'}},
+  if (defined($global_commands) and exists($global_commands->{'copying'})) {
+    return $self->convert_tree(
+      Texinfo::TreeElement::new(
+       {'contents' => $global_commands->{'copying'}->{'contents'}}),
                                'convert insertcopying');
   }
   return '';
 }
+
 $default_commands_conversion{'insertcopying'}
    = \&_convert_insertcopying_command;
 
-sub _convert_listoffloats_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_maketitle_command($$$) {
+  my ($self, $cmdname, $command) = @_;
+
+  return $self->get_info('title_titlepage');
+}
+
+$default_commands_conversion{'maketitle'}
+   = \&_convert_maketitle_command;
+
+sub _convert_listoffloats_command($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   # should probably never happen
   return '' if (in_string($self));
 
   my $floats;
   my $document = $self->get_info('document');
-  if ($document) {
+  if (defined($document)) {
     $floats = $document->floats_information();
   }
   my $listoffloats_name = $command->{'extra'}->{'float_type'};
@@ -5240,16 +5214,17 @@ sub _convert_listoffloats_command($$$$)
   $self->set_shared_conversion_state('listoffloats', 'formatted_listoffloats',
                             $listoffloats_name, $formatted_listoffloats_nr);
 
-  if ($floats and $floats->{$listoffloats_name}
+  if (defined($floats) and exists($floats->{$listoffloats_name})
       and scalar(@{$floats->{$listoffloats_name}})) {
     my $result = $self->html_attribute_class('dl', [$cmdname]).">\n" ;
-    foreach my $float (@{$floats->{$listoffloats_name}}) {
+    foreach my $float_and_section (@{$floats->{$listoffloats_name}}) {
+      my ($float, $float_section) = @$float_and_section;
       my $float_href = $self->command_href($float);
       next if (!defined($float_href));
       $result .= '<dt>';
       my $float_text = $self->command_text($float);
       if (defined($float_text) and $float_text ne '') {
-        if ($float_href) {
+        if ($float_href ne '') {
           $result .= "<a href=\"$float_href\">$float_text</a>";
         } else {
           $result .= $float_text;
@@ -5258,23 +5233,27 @@ sub _convert_listoffloats_command($$$$)
       $result .= '</dt>';
       my $caption_element;
       my $caption_cmdname;
-      if ($float->{'extra'} and $float->{'extra'}->{'shortcaption'}) {
-        $caption_element = $float->{'extra'}->{'shortcaption'};
+      my ($caption, $shortcaption)
+        = Texinfo::Common::find_float_caption_shortcaption($float);
+
+      if (defined($shortcaption)) {
+        $caption_element = $shortcaption;
         $caption_cmdname = 'shortcaption';
-      } elsif ($float->{'extra'} and $float->{'extra'}->{'caption'}) {
-        $caption_element = $float->{'extra'}->{'caption'};
+      } elsif (defined($caption)) {
+        $caption_element = $caption;
         $caption_cmdname = 'caption';
       }
 
       my $caption_text;
       my @caption_classes;
-      if ($caption_element) {
+      if (defined($caption_element)) {
         my $multiple_formatted = 'listoffloats';
         if ($formatted_listoffloats_nr > 1) {
           $multiple_formatted .= '-'.($formatted_listoffloats_nr - 1);
         }
         $caption_text = $self->convert_tree_new_formatting_context(
-          $caption_element->{'args'}->[0], $cmdname, $multiple_formatted);
+          $caption_element->{'contents'}->[0], $cmdname, undef,
+          $multiple_formatted);
         push @caption_classes, "${caption_cmdname}-in-${cmdname}";
       } else {
         $caption_text = '';
@@ -5287,15 +5266,11 @@ sub _convert_listoffloats_command($$$$)
     return '';
   }
 }
+
 $default_commands_conversion{'listoffloats'} = \&_convert_listoffloats_command;
 
-sub _convert_menu_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_menu_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -5322,16 +5297,12 @@ sub _convert_menu_command($$$$$)
   return $self->html_attribute_class('table', [$cmdname])
     .">${begin_row}\n" . $content . "${end_row}</table>\n";
 }
+
 $default_commands_conversion{'menu'} = \&_convert_menu_command;
 $default_commands_conversion{'detailmenu'} = \&_convert_menu_command;
 
-sub _convert_float_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_float_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -5340,7 +5311,7 @@ sub _convert_float_command($$$$$)
 
   if (in_string($self)) {
     my $prepended_text;
-    if ($prepended) {
+    if (defined($prepended)) {
       $prepended_text
         = $self->convert_tree_new_formatting_context($prepended,
                                                      'float prepended');
@@ -5348,12 +5319,12 @@ sub _convert_float_command($$$$$)
       $prepended_text = '';
     }
     my $caption_text = '';
-    if ($caption_element and $caption_element->{'args'}->[0]
-        and $caption_element->{'args'}->[0]->{'contents'}) {
+    if (defined($caption_element) and exists($caption_element->{'contents'})
+        and exists($caption_element->{'contents'}->[0]->{'contents'})) {
       $caption_text = $self->convert_tree_new_formatting_context(
-                         $caption_element->{'args'}->[0], 'float caption');
+                         $caption_element->{'contents'}->[0], 'float caption');
     }
-    return $prepended.$content.$caption_text;
+    return $prepended_text.$content.$caption_text;
   }
 
   my $caption_command_name;
@@ -5372,21 +5343,22 @@ sub _convert_float_command($$$$$)
 
   my $prepended_text;
   my $caption_text;
-  if ($prepended) {
+  if (defined($prepended)) {
     # TODO add a span with a class name for the prependend information
     # if not empty?
     $prepended_text = $self->convert_tree_new_formatting_context(
-                               {'cmdname' => 'strong',
-                                'args' => [{'type' => 'brace_container',
-                                            'contents' => [$prepended]}]},
+     Texinfo::TreeElement::new({'cmdname' => 'strong',
+                                'contents' => [
+                   Texinfo::TreeElement::new({'type' => 'brace_container',
+                                              'contents' => [$prepended]})]}),
                                'float number type');
-    if ($caption_element) {
+    if (defined($caption_element)) {
       # register the converted prepended tree to be prepended to
       # the first paragraph in caption formatting
       $self->register_pending_formatted_inline_content($caption_command_name,
                                                        $prepended_text);
       $caption_text = $self->convert_tree_new_formatting_context(
-                   $caption_element->{'args'}->[0], 'float caption');
+                   $caption_element->{'contents'}->[0], 'float caption');
       my $cancelled_prepended
         = $self->cancel_pending_formatted_inline_content($caption_command_name);
       # unset if prepended text is in caption, i.e. is not cancelled
@@ -5398,7 +5370,7 @@ sub _convert_float_command($$$$$)
     }
   } elsif (defined($caption_element)) {
     $caption_text = $self->convert_tree_new_formatting_context(
-                   $caption_element->{'args'}->[0], 'float caption');
+                   $caption_element->{'contents'}->[0], 'float caption');
   }
 
   if (defined($caption_text) and $caption_text ne '') {
@@ -5408,17 +5380,14 @@ sub _convert_float_command($$$$$)
     $result .= $self->html_attribute_class('div', ['type-number-float']). '>'
                        . $prepended_text .'</div>';
   }
+
   return $result . '</div>';
 }
+
 $default_commands_conversion{'float'} = \&_convert_float_command;
 
-sub _convert_quotation_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_quotation_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -5428,7 +5397,7 @@ sub _convert_quotation_command($$$$$)
   if (!in_string($self)) {
     my @classes;
 
-    if ($small_block_associated_command{$cmdname}) {
+    if (exists($small_block_associated_command{$cmdname})) {
       push @classes, $small_block_associated_command{$cmdname};
     }
     push @classes, $cmdname;
@@ -5439,40 +5408,61 @@ sub _convert_quotation_command($$$$$)
     $result = $content;
   }
 
-  if ($command->{'extra'} and $command->{'extra'}->{'authors'}) {
-    # TODO there is no easy way to mark with a class the @author
-    # @-command.  Add a span or a div (@center is in a div)?
-    foreach my $author (@{$command->{'extra'}->{'authors'}}) {
-      if ($author->{'args'}->[0]
-          and $author->{'args'}->[0]->{'contents'}) {
-        # TRANSLATORS: quotation author
-        my $centered_author = $self->cdt("\@center --- \@emph{{author}}",
-           {'author' => $author->{'args'}->[0]});
-        $centered_author->{'parent'} = $command;
-        $result .= $self->convert_tree($centered_author,
-                                            'convert quotation author');
-      }
+  my $quotation_titlepage_nr = $self->get_shared_conversion_state('quotation',
+                                                'quotation_titlepage_stack');
+  my $quotation_authors = [];
+  if (defined($quotation_titlepage_nr) and $quotation_titlepage_nr > 0) {
+    my $authors_nr
+     = $self->get_shared_conversion_state('quotation', 'element_authors_number',
+                                          $quotation_titlepage_nr);
+
+    if ($authors_nr < 0) {
+      print STDERR "BUG: unexpected negative element_authors_number"
+                ." $authors_nr in convert_quotation_command\n";
+      $authors_nr = 0;
+    }
+    for (my $i = 0; $i < $authors_nr; $i++) {
+      my $author = $self->get_shared_conversion_state('quotation',
+                     'elements_authors', $quotation_titlepage_nr, $i);
+
+      push @$quotation_authors, $author;
+    }
+    $quotation_titlepage_nr--;
+    $self->set_shared_conversion_state('quotation',
+                                       'quotation_titlepage_stack',
+                                       $quotation_titlepage_nr);
+  } else {
+    print STDERR "BUG: unexpected unset quotation_titlepage_stack"
+                  ."in convert_quotation_command\n";
+  }
+
+  # TODO there is no easy way to mark with a class the @author
+  # @-command.  Add a span or a div (@center is in a div)?
+  foreach my $author (@$quotation_authors) {
+    if (exists($author->{'contents'}->[0]->{'contents'})) {
+      # TRANSLATORS: quotation author
+      my $centered_author = $self->cdt("\@center --- \@emph{{author}}",
+         {'author' => $author->{'contents'}->[0]});
+      $result .= $self->convert_tree($centered_author,
+                                          'convert quotation author');
     }
   }
 
   return $result;
 }
+
 $default_commands_conversion{'quotation'} = \&_convert_quotation_command;
 
-sub _convert_cartouche_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_cartouche_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   $content = '' if (!defined($content));
 
   return $content if (in_string($self));
 
   my $title_content = '';
-  if ($args and $args->[0] and $args->[0]->{'normal'} ne '') {
+  if (defined($args) and defined($args->[0])
+      and $args->[0]->{'normal'} ne '') {
     $title_content = "<tr><th>\n". $args->[0]->{'normal'} ."</th></tr>";
   }
   my $cartouche_content = '';
@@ -5489,31 +5479,28 @@ sub _convert_cartouche_command($$$$$)
 
 $default_commands_conversion{'cartouche'} = \&_convert_cartouche_command;
 
-sub _convert_itemize_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_itemize_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   $content = '' if (!defined($content));
 
   if (in_string($self)) {
     return $content;
   }
-  my $command_as_argument_name;
-  my $mark_class_name;
-  if (defined($command->{'extra'})
-      and defined($command->{'extra'}->{'command_as_argument'})) {
-    my $command_as_argument = $command->{'extra'}->{'command_as_argument'};
-    if ($command_as_argument->{'cmdname'} eq 'click'
-        and $command_as_argument->{'extra'}->{'clickstyle'}) {
-      $command_as_argument_name = $command_as_argument->{'extra'}->{'clickstyle'};
-    } else {
-      $command_as_argument_name = $command_as_argument->{'cmdname'};
-    }
 
+  # arguments_line type element
+  my $arguments_line = $command->{'contents'}->[0];
+  my $block_line_arg = $arguments_line->{'contents'}->[0];
+
+  my $command_as_argument_name;
+  my $prepended_element
+    = Texinfo::Common::itemize_line_prepended_element($block_line_arg);
+  if (defined($prepended_element)) {
+    $command_as_argument_name = $prepended_element->{'cmdname'};
+  }
+
+  my $mark_class_name;
+  if (defined($command_as_argument_name)) {
     if ($command_as_argument_name eq 'w') {
       $mark_class_name = 'none';
     } else {
@@ -5531,8 +5518,8 @@ sub _convert_itemize_command($$$$$)
          .">\n" . $content. "</ul>\n";
   } else {
     my $css_string
-      = $self->html_convert_css_string_for_list_mark($command->{'args'}->[0],
-                                                      'itemize arg');
+      = $self->html_convert_css_string_for_list_mark($block_line_arg,
+                                                     'itemize arg');
     if ($css_string ne '') {
       return $self->html_attribute_class('ul', [$cmdname])
         ." style=\"list-style-type: '".
@@ -5548,13 +5535,8 @@ sub _convert_itemize_command($$$$$)
 
 $default_commands_conversion{'itemize'} = \&_convert_itemize_command;
 
-sub _convert_enumerate_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_enumerate_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   if (!defined($content) or $content eq '') {
     return '';
@@ -5564,10 +5546,16 @@ sub _convert_enumerate_command($$$$$)
 
   my $type_attribute = '';
   my $start_attribute = '';
-  my $specification = $command->{'extra'}->{'enumerate_specification'};
-  if (defined $specification) {
-    my ($start, $type);
-    if ($specification =~ /^\d*$/ and $specification ne '1') {
+
+  my ($start, $type);
+  # arguments_line type element
+  my $arguments_line = $command->{'contents'}->[0];
+  my $block_line_arg = $arguments_line->{'contents'}->[0];
+  if (exists($block_line_arg->{'contents'})
+      and exists($block_line_arg->{'contents'}->[0]->{'text'})) {
+    my $specification = $block_line_arg->{'contents'}->[0]->{'text'};
+
+    if ($specification =~ /^\d+$/ and $specification ne '1') {
       $start = $specification;
     } elsif ($specification =~ /^[A-Z]$/) {
       $start = 1 + ord($specification) - ord('A');
@@ -5579,19 +5567,15 @@ sub _convert_enumerate_command($$$$$)
     $type_attribute = " type=\"$type\"" if (defined($type));
     $start_attribute = " start=\"$start\"" if (defined($start));
   }
+
   return $self->html_attribute_class('ol', [$cmdname]).$type_attribute
        .$start_attribute.">\n" . $content . "</ol>\n";
 }
 
 $default_commands_conversion{'enumerate'} = \&_convert_enumerate_command;
 
-sub _convert_multitable_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_multitable_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   if (!defined($content)) {
     return '';
@@ -5611,13 +5595,8 @@ sub _convert_multitable_command($$$$$)
 
 $default_commands_conversion{'multitable'} = \&_convert_multitable_command;
 
-sub _convert_xtable_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_xtable_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   if (!defined($content)) {
     return '';
@@ -5634,41 +5613,37 @@ sub _convert_xtable_command($$$$$)
     return '';
   }
 }
+
 $default_commands_conversion{'table'} = \&_convert_xtable_command;
 $default_commands_conversion{'ftable'} = \&_convert_xtable_command;
 $default_commands_conversion{'vtable'} = \&_convert_xtable_command;
 
-sub _convert_item_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_item_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   $content = '' if (!defined($content));
 
   if (in_string($self)) {
     return $content;
   }
-  if ($command->{'parent'}->{'cmdname'}
+  if (exists($command->{'parent'}->{'cmdname'})
       and $command->{'parent'}->{'cmdname'} eq 'itemize') {
     if ($content =~ /\S/) {
       return '<li>' . $content . '</li>';
     } else {
       return '';
     }
-  } elsif ($command->{'parent'}->{'cmdname'}
+  } elsif (exists($command->{'parent'}->{'cmdname'})
       and $command->{'parent'}->{'cmdname'} eq 'enumerate') {
     if ($content =~ /\S/) {
       return '<li>' . ' ' . $content . '</li>';
     } else {
       return '';
     }
-  } elsif ($command->{'parent'}->{'type'}
-           and $command->{'parent'}->{'type'} eq 'table_term') {
-    if ($command->{'args'} and scalar(@{$command->{'args'}})
-        and $command->{'args'}->[0]->{'contents'}) {
+  } elsif (exists($command->{'contents'})
+           and exists($command->{'contents'}->[0]->{'type'})
+           and $command->{'contents'}->[0]->{'type'} eq 'line_arg') {
+    if (exists($command->{'contents'}->[0]->{'contents'})) {
 
       my $result = ($cmdname eq 'item') ? '' : '<dt>';
 
@@ -5676,7 +5651,7 @@ sub _convert_item_command($$$$$)
       my $anchor;
       if (defined($index_entry_id)) {
         $result .= "<a id=\"$index_entry_id\"></a>";
-        $anchor = $self->_get_copiable_anchor($index_entry_id);
+        $anchor = _get_copiable_anchor($self, $index_entry_id);
         if (defined($anchor)) {
           $result .= '<span>';
         }
@@ -5686,7 +5661,7 @@ sub _convert_item_command($$$$$)
       if (in_preformatted_context($self)) {
         my $pre_classes = $self->preformatted_classes_stack();
         foreach my $pre_class (@$pre_classes) {
-          if ($preformatted_code_commands{$pre_class}) {
+          if (exists($preformatted_code_commands{$pre_class})) {
             $result .= $self->html_attribute_class('code',
                                     ['table-term-preformatted-code']).'>';
             $pre_class_close = '</code>';
@@ -5694,8 +5669,8 @@ sub _convert_item_command($$$$$)
           }
         }
       }
-      my $table_item_tree = $self->table_item_content_tree($command);
-      $table_item_tree = $command->{'args'}->[0]
+      my $table_item_tree = $self->table_item_content_tree_noxs($command);
+      $table_item_tree = $command->{'contents'}->[0]
         if (!defined($table_item_tree));
       my $converted_item = $self->convert_tree($table_item_tree,
                                           'convert table_item_tree');
@@ -5717,17 +5692,13 @@ sub _convert_item_command($$$$$)
   }
   return '';
 }
+
 $default_commands_conversion{'item'} = \&_convert_item_command;
 $default_commands_conversion{'headitem'} = \&_convert_item_command;
 $default_commands_conversion{'itemx'} = \&_convert_item_command;
 
-sub _convert_tab_command($$$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+sub _convert_tab_command($$$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -5742,13 +5713,14 @@ sub _convert_tab_command($$$$$)
   my $row = $command->{'parent'};
   my $row_cmdname = $row->{'contents'}->[0]->{'cmdname'};
   my $multitable = $row->{'parent'}->{'parent'};
+  my $columnfractions
+    = Texinfo::Common::multitable_columnfractions($multitable);
 
   my $fractions = '';
-  my $cf = $multitable->{'extra'}->{'columnfractions'};
-  if ($cf) {
-    if (exists($cf->{'extra'}->{'misc_args'}->[$cell_nr-1])) {
+  if (defined($columnfractions)) {
+    if (exists($columnfractions->{'extra'}->{'misc_args'}->[$cell_nr-1])) {
       my $percent = sprintf('%.0f',
-                            100. * $cf->{'extra'}->{'misc_args'}->[$cell_nr-1]);
+             100. * $columnfractions->{'extra'}->{'misc_args'}->[$cell_nr-1]);
       my $width = "$percent%";
       if ($self->get_conf('_INLINE_STYLE_WIDTH')) {
         $fractions = " style=\"width: $width\"";
@@ -5764,28 +5736,25 @@ sub _convert_tab_command($$$$$)
     return "<td${fractions}>" . $content . '</td>';
   }
 }
+
 $default_commands_conversion{'tab'} = \&_convert_tab_command;
 
-sub _convert_xref_commands($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_xref_commands($$$$) {
+  my ($self, $cmdname, $command, $args) = @_;
 
   # may happen with bogus @-commands without argument, maybe only
   # at the end of a document
-  if (!$args) {
+  if (!defined($args)) {
     return '';
   }
 
   my $tree;
   my $name;
   if ($cmdname ne 'link' and $cmdname ne 'inforef'
-      and $args->[2]
+      and defined($args->[2])
       and defined($args->[2]->{'normal'}) and $args->[2]->{'normal'} ne '') {
     $name = $args->[2]->{'normal'};
-  } elsif ($args->[1]
+  } elsif (defined($args->[1])
            and defined($args->[1]->{'normal'}) and $args->[1]->{'normal'} ne '') {
     $name = $args->[1]->{'normal'}
   }
@@ -5793,15 +5762,15 @@ sub _convert_xref_commands($$$$)
   my $file_arg;
 
   if ($cmdname eq 'link' or $cmdname eq 'inforef') {
-    if ($args->[2]) {
+    if (defined($args->[2])) {
       $file_arg = $args->[2];
     }
-  } elsif ($args->[3]) {
+  } elsif (defined($args->[3])) {
     $file_arg = $args->[3];
   }
 
   my $file;
-  if ($file_arg
+  if (defined($file_arg)
       and defined($file_arg->{'filenametext'})
       and $file_arg->{'filenametext'} ne '') {
     $file = $file_arg->{'filenametext'};
@@ -5809,25 +5778,39 @@ sub _convert_xref_commands($$$$)
 
   my $book;
   $book = $args->[4]->{'normal'}
-    if ($args->[4] and defined($args->[4]->{'normal'})
+    if (defined($args->[4]) and exists($args->[4]->{'normal'})
         and $args->[4]->{'normal'} ne '');
 
-  my $arg_node = $command->{'args'}->[0];
+  my $arg_node = $command->{'contents'}->[0];
 
   # internal reference
   if ($cmdname ne 'inforef' and !defined($book) and !defined($file)
-      and $arg_node and $arg_node->{'extra'}
-      and defined($arg_node->{'extra'}->{'normalized'})
-      and !$arg_node->{'extra'}->{'manual_content'}
+      and defined($arg_node) and exists($arg_node->{'extra'})
+      and exists($arg_node->{'extra'}->{'normalized'})
+      and !exists($arg_node->{'extra'}->{'manual_content'})
       and $self->label_command($arg_node->{'extra'}->{'normalized'})) {
     my $target_node
      = $self->label_command($arg_node->{'extra'}->{'normalized'});
     # This is the node if USE_NODES, otherwise this may be the sectioning
     # command (if the sectioning command is really associated to the node)
     my $target_root = $self->command_root_element_command($target_node);
-    $target_root = $target_node
-         if (!$target_node->{'extra'}->{'associated_section'}
-             or $target_node->{'extra'}->{'associated_section'} ne $target_root);
+    my $document = $self->get_info('document');
+
+    my $associated_section_relations;
+    my $associated_title_command;
+    if (defined($document) and $target_node->{'cmdname'} eq 'node') {
+      my $nodes_list = $document->nodes_list();
+      my $node_relations
+        = $nodes_list->[$target_node->{'extra'}->{'node_number'} -1];
+
+      $associated_section_relations = $node_relations->{'associated_section'};
+      $associated_title_command
+        = $node_relations->{'associated_title_command'};
+    }
+    if (!defined($associated_section_relations)
+        or $associated_section_relations->{'element'} ne $target_root) {
+      $target_root = $target_node;
+    }
 
     my $href;
     if (!in_string($self)) {
@@ -5836,8 +5819,7 @@ sub _convert_xref_commands($$$$)
 
     if (!defined($name)) {
       if ($self->get_conf('xrefautomaticsectiontitle') eq 'on'
-         and $target_node->{'extra'}
-         and $target_node->{'extra'}->{'associated_section'}
+          and defined($associated_title_command)
          # this condition avoids infinite recursions, indeed in that case
          # the node will be used and not the section.  There should not be
          # @*ref in nodes, and even if there are, it does not seems to be
@@ -5845,12 +5827,12 @@ sub _convert_xref_commands($$$$)
          # as the node must both be a reference target and refer to a specific
          # target at the same time, which is not possible.
          and not _command_is_in_referred_command_stack($self,
-                          $target_node->{'extra'}->{'associated_section'})) {
-        $target_root = $target_node->{'extra'}->{'associated_section'};
+                                               $associated_title_command)) {
         if (in_string($self)) {
-          $name = $self->command_text($target_root, 'string');
+          $name = $self->command_text($associated_title_command, 'string');
         } else {
-          $name = $self->command_text($target_root, 'text_nonumber');
+          $name = $self->command_text($associated_title_command,
+                                      'text_nonumber');
         }
       } elsif ($target_node->{'cmdname'} eq 'float') {
         if (!$self->get_conf('XREF_USE_FLOAT_LABEL')) {
@@ -5876,7 +5858,13 @@ sub _convert_xref_commands($$$$)
          # to the node
               and not _command_is_in_referred_command_stack($self,
                                                             $target_root)) {
-        if (in_string($self)) {
+        if ($self->get_conf('xrefautomaticsectiontitle') eq 'on') {
+          if (in_string($self)) {
+            $name = $self->command_name($target_root, 'string');
+          } else {
+            $name = $self->command_name($target_root, 'text_nonumber');
+          }
+        } elsif (in_string($self)) {
           $name = $self->command_text($target_root, 'string');
         } else {
           $name = $self->command_text($target_root, 'text_nonumber');
@@ -5894,7 +5882,9 @@ sub _convert_xref_commands($$$$)
                       ." href=\"$href\">$name</a>";
     }
     my $substrings
-      = { 'reference_name' => {'type' => '_converted', 'text' => $reference} };
+      = { 'reference_name'
+         => Texinfo::TreeElement::new({'type' => '_converted',
+                                       'text' => $reference}) };
 
     if ($cmdname eq 'pxref') {
       $tree = $self->cdt('see {reference_name}', $substrings);
@@ -5910,10 +5900,11 @@ sub _convert_xref_commands($$$$)
     # node argument to be able to use the $file argument
     my $label_element;
     my $node_content;
-    if ($arg_node and $arg_node->{'extra'}
-        and $arg_node->{'extra'}->{'node_content'}) {
+    if (defined($arg_node) and exists($arg_node->{'extra'})
+        and exists($arg_node->{'extra'}->{'node_content'})) {
       $node_content = $arg_node->{'extra'}->{'node_content'};
-      $label_element = {'extra' => {'node_content' => $node_content}};
+      $label_element = Texinfo::TreeElement::new(
+          {'extra' => {'node_content' => $node_content}});
       if (exists($arg_node->{'extra'}->{'normalized'})) {
         $label_element->{'extra'}->{'normalized'}
           = $arg_node->{'extra'}->{'normalized'};
@@ -5922,37 +5913,35 @@ sub _convert_xref_commands($$$$)
     # file argument takes precedence over the file in the node (file)node entry
     if (defined($file)) {
       if (!$label_element) {
-        $label_element = {'extra' => {}};
-      } elsif (!$label_element->{'extra'}) {
+        $label_element = Texinfo::TreeElement::new({'extra' => {}});
+      } elsif (!exists($label_element->{'extra'})) {
         $label_element->{'extra'} = {};
       }
       $label_element->{'extra'}->{'manual_content'} = $file_arg->{'arg_tree'};
-    } elsif ($arg_node and $arg_node->{'extra'}
-             and $arg_node->{'extra'}->{'manual_content'}) {
+    } elsif (defined($arg_node) and exists($arg_node->{'extra'})
+             and exists($arg_node->{'extra'}->{'manual_content'})) {
       my $manual_content = $arg_node->{'extra'}->{'manual_content'};
-      if (!$label_element) {
-        $label_element = {'extra' => {}};
-      } elsif (!$label_element->{'extra'}) {
+      if (!defined($label_element)) {
+        $label_element = Texinfo::TreeElement::new({'extra' => {}});
+      } elsif (!exists($label_element->{'extra'})) {
         $label_element->{'extra'} = {};
       }
       $label_element->{'extra'}->{'manual_content'} = $manual_content;
-      my $file_with_node_tree = {'type' => '_code',
-                                 'contents' => [$manual_content]};
-      $file = $self->convert_tree($file_with_node_tree, 'node file in ref');
+      $file = $self->convert_tree_in_code_context($manual_content,
+                                                  'node file in ref');
     }
 
     if (!defined($name)) {
-      if ($book) {
-        if ($node_content) {
-          my $node_no_file_tree = {'type' => '_code',
-                                   'contents' => [$node_content]};
-          my $node_name = $self->convert_tree($node_no_file_tree, 'node in ref');
+      if (defined($book)) {
+        if (defined($node_content)) {
+          my $node_name = $self->convert_tree_in_code_context($node_content,
+                                                              'node in ref');
           if (defined($node_name) and $node_name ne 'Top') {
             $name = $node_name;
           }
         }
       } else {
-        if ($label_element) {
+        if (defined($label_element)) {
           $name = $self->command_text($label_element);
         }
         if (!defined($name)
@@ -5967,7 +5956,7 @@ sub _convert_xref_commands($$$$)
     }
 
     my $href;
-    if ($label_element and !in_string($self)) {
+    if (defined($label_element) and !in_string($self)) {
       $href = $self->command_href($label_element, undef, $command);
     }
 
@@ -5990,9 +5979,10 @@ sub _convert_xref_commands($$$$)
     }
     my $substrings;
     if (defined($book) and defined($reference)) {
-      $substrings = {'reference'
-                       => {'type' => '_converted', 'text' => $reference},
-                     'book' => {'type' => '_converted', 'text' => $book }};
+      $substrings = {'reference' =>
+     Texinfo::TreeElement::new({'type' => '_converted', 'text' => $reference}),
+                     'book' =>
+        Texinfo::TreeElement::new({'type' => '_converted', 'text' => $book })};
       if ($cmdname eq 'pxref') {
         $tree = $self->cdt('see {reference} in @cite{{book}}', $substrings);
       } elsif ($cmdname eq 'xref' or $cmdname eq 'inforef') {
@@ -6001,8 +5991,9 @@ sub _convert_xref_commands($$$$)
         $tree = $self->cdt('{reference} in @cite{{book}}', $substrings);
       }
     } elsif (defined($book_reference)) {
-      $substrings = { 'book_reference' => {'type' => '_converted',
-                                           'text' => $book_reference }};
+      $substrings = { 'book_reference' =>
+          Texinfo::TreeElement::new({'type' => '_converted',
+                                     'text' => $book_reference })};
       if ($cmdname eq 'pxref') {
         $tree = $self->cdt('see @cite{{book_reference}}', $substrings);
       } elsif ($cmdname eq 'xref' or $cmdname eq 'inforef') {
@@ -6012,8 +6003,10 @@ sub _convert_xref_commands($$$$)
       }
     } elsif (defined($book) and defined($name)) {
       $substrings = {
-              'section' => {'type' => '_converted', 'text' => $name},
-              'book' => {'type' => '_converted', 'text' => $book }};
+       'section' =>
+         Texinfo::TreeElement::new({'type' => '_converted', 'text' => $name}),
+        'book' =>
+         Texinfo::TreeElement::new({'type' => '_converted', 'text' => $book })};
       if ($cmdname eq 'pxref') {
         $tree = $self->cdt('see `{section}\' in @cite{{book}}', $substrings);
       } elsif ($cmdname eq 'xref' or $cmdname eq 'inforef') {
@@ -6022,7 +6015,8 @@ sub _convert_xref_commands($$$$)
         $tree = $self->cdt('`{section}\' in @cite{{book}}', $substrings);
       }
     } elsif (defined($book)) { # should seldom or even never happen
-      $substrings = {'book' => {'type' => '_converted', 'text' => $book }};
+      $substrings = {'book' =>
+        Texinfo::TreeElement::new({'type' => '_converted', 'text' => $book })};
       if ($cmdname eq 'pxref') {
         $tree = $self->cdt('see @cite{{book}}', $substrings);
       } elsif ($cmdname eq 'xref' or $cmdname eq 'inforef') {
@@ -6031,8 +6025,9 @@ sub _convert_xref_commands($$$$)
         $tree = $self->cdt('@cite{{book}}', $substrings);
       }
     } elsif (defined($reference)) {
-      $substrings = { 'reference'
-                        => {'type' => '_converted', 'text' => $reference} };
+      $substrings = { 'reference' =>
+            Texinfo::TreeElement::new({'type' => '_converted',
+                                       'text' => $reference}) };
       if ($cmdname eq 'pxref') {
         $tree = $self->cdt('see {reference}', $substrings);
       } elsif ($cmdname eq 'xref' or $cmdname eq 'inforef') {
@@ -6041,8 +6036,8 @@ sub _convert_xref_commands($$$$)
         $tree = $self->cdt('{reference}', $substrings);
       }
     } elsif (defined($name)) {
-      $substrings = { 'section'
-                        => {'type' => '_converted', 'text' => $name} };
+      $substrings = { 'section' =>
+        Texinfo::TreeElement::new({'type' => '_converted', 'text' => $name}) };
       if ($cmdname eq 'pxref') {
         $tree = $self->cdt('see `{section}\'', $substrings);
       } elsif ($cmdname eq 'xref' or $cmdname eq 'inforef') {
@@ -6060,21 +6055,19 @@ sub _convert_xref_commands($$$$)
   }
   return $self->convert_tree($tree, "convert xref $cmdname");
 }
-foreach my $command(keys(%ref_commands)) {
-  $default_commands_conversion{$command} = \&_convert_xref_commands;
+
+foreach my $cmdname(keys(%ref_commands)) {
+  $default_commands_conversion{$cmdname} = \&_convert_xref_commands;
 }
 
-sub _convert_printindex_command($$$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
+sub _convert_printindex_command($$$$) {
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   return '' if (in_string($self));
 
   my $index_name;
-  if ($command->{'extra'} and $command->{'extra'}->{'misc_args'}
+  if (exists($command->{'extra'})
+      and exists($command->{'extra'}->{'misc_args'})
       and defined($command->{'extra'}->{'misc_args'}->[0])) {
     $index_name = $command->{'extra'}->{'misc_args'}->[0];
   } else {
@@ -6083,15 +6076,17 @@ sub _convert_printindex_command($$$$)
   my $index_entries_by_letter
     = $self->get_converter_indices_sorted_by_letter();
   if (!defined($index_entries_by_letter)
-      or !$index_entries_by_letter->{$index_name}
+      or !exists($index_entries_by_letter->{$index_name})
       or !scalar(@{$index_entries_by_letter->{$index_name}})) {
     return '';
   }
 
   my $document = $self->get_info('document');
   my $indices_information;
-  if ($document) {
+  my $identifiers_target;
+  if (defined($document)) {
     $indices_information = $document->indices_information();
+    $identifiers_target = $document->labels_information();
   }
 
   #foreach my $letter_entry (@{$index_entries_by_letter->{$index_name}}) {
@@ -6102,14 +6097,15 @@ sub _convert_printindex_command($$$$)
   #}
   my $index_element_id;
   my $current_output_unit = $self->current_output_unit();
-  if ($current_output_unit and $current_output_unit->{'unit_command'}) {
+  if (defined($current_output_unit)
+      and exists($current_output_unit->{'unit_command'})) {
     $index_element_id
-     = $self->command_id ($current_output_unit->{'unit_command'});
+     = $self->command_id($current_output_unit->{'unit_command'});
   }
   if (!defined($index_element_id)) {
     my ($output_unit, $root_command)
         = $self->get_element_root_command_element($command);
-    if ($root_command) {
+    if (defined($root_command)) {
       $index_element_id = $self->command_id($root_command);
     }
     if (not defined($index_element_id)) {
@@ -6124,6 +6120,13 @@ sub _convert_printindex_command($$$$)
   # First collect the links that are used in entries and in letter summaries
   my $symbol_idx = 0;
   my $normalized_letter_idx = 0;
+
+  my $no_unidecode;
+  $no_unidecode = 1 if (defined($self->get_conf('USE_UNIDECODE'))
+                        and !$self->get_conf('USE_UNIDECODE'));
+  my $in_test;
+  $in_test = 1 if ($self->get_conf('TEST'));
+
   foreach my $letter_entry (@{$index_entries_by_letter->{$index_name}}) {
     my $letter = $letter_entry->{'letter'};
     my $is_symbol = $letter !~ /^\p{Alpha}/;
@@ -6135,7 +6138,8 @@ sub _convert_printindex_command($$$$)
     } else {
       my $normalized_letter =
   Texinfo::Convert::NodeNameNormalization::normalize_transliterate_texinfo(
-               {'text' => $letter});
+              Texinfo::TreeElement::new({'text' => $letter}),
+                                              $in_test, $no_unidecode);
       my $letter_identifier = $normalized_letter;
       if ($normalized_letter ne $letter) {
         # disambiguate, as it could be another letter, case of @l, for example
@@ -6150,7 +6154,7 @@ sub _convert_printindex_command($$$$)
   }
 
   # FIXME not part of the API
-  $self->_new_document_context($cmdname);
+  _new_document_context($self, $cmdname);
 
   my $rule = $self->get_conf('DEFAULT_RULE');
   $rule = '' if (!defined($rule));
@@ -6172,12 +6176,8 @@ sub _convert_printindex_command($$$$)
       $entry_nr++;
       my $main_entry_element = $index_entry_ref->{'entry_element'};
       next if ($self->get_conf('NO_TOP_NODE_OUTPUT')
-               and defined($main_entry_element->{'extra'}->{'element_node'})
-               and $main_entry_element->{'extra'}->{'element_node'}->{'extra'}
-               and $main_entry_element->{'extra'}->{'element_node'}
-                                               ->{'extra'}->{'normalized'}
-               and $main_entry_element->{'extra'}->{'element_node'}
-                                       ->{'extra'}->{'normalized'} eq 'Top');
+               and exists($main_entry_element->{'extra'}->{'element_node'})
+               and $main_entry_element->{'extra'}->{'element_node'} eq 'Top');
 
       # to avoid double error messages, call
       # convert_tree_new_formatting_context below with a multiple_pass
@@ -6199,8 +6199,8 @@ sub _convert_printindex_command($$$$)
       my $in_code = 0;
       $in_code = 1
        if ($indices_information->{$index_entry_ref->{'index_name'}}->{'in_code'});
-      my $entry_ref_tree = {'contents' => [$entry_content_element]};
-      $entry_ref_tree->{'type'} = '_code' if ($in_code);
+      my $entry_ref_tree
+        = Texinfo::TreeElement::new({'contents' => [$entry_content_element]});
 
 
       # determine the trees and normalized main entry and subentries, to be
@@ -6209,43 +6209,56 @@ sub _convert_printindex_command($$$$)
       # what levels should be added.  The last level is always formatted.
       my @new_normalized_entry_levels;
       my @entry_trees;
+      # NOTE it seems that subentry is not followed in convert_to_normalized
       $new_normalized_entry_levels[0]
         = uc(Texinfo::Convert::NodeNameNormalization::convert_to_normalized(
              $entry_ref_tree));
       $entry_trees[0] = $entry_ref_tree;
-      my $subentry = $index_entry_ref->{'entry_element'};
       my $subentry_level = 1;
       my $subentries_max_level = 2;
-      while ($subentry->{'extra'} and $subentry->{'extra'}->{'subentry'}
-             and $subentry_level <= $subentries_max_level) {
-        $subentry = $subentry->{'extra'}->{'subentry'};
-        my $subentry_tree;
-        if ($subentry->{'args'} and $subentry->{'args'}->[0]
-            and $subentry->{'args'}->[0]->{'contents'}) {
-          $subentry_tree = {'contents' => [$subentry->{'args'}->[0]]};
-          $subentry_tree->{'type'} = '_code' if ($in_code);
-        }
-        if ($subentry_level >= $subentries_max_level) {
-          # at the max, concatenate the remaining subentries
-          my $other_subentries_tree
-            = $self->comma_index_subentries_tree($subentry);
-          if ($other_subentries_tree) {
-            if ($subentry_tree) {
-              push @{$subentry_tree->{'contents'}},
-                @{$other_subentries_tree->{'contents'}};
-            } else {
-              $subentry_tree
-                = {'contents' => [@{$other_subentries_tree->{'contents'}}]};
-              $subentry_tree->{'type'} = '_code' if ($in_code);
+      my @subentries_list;
+      Texinfo::Common::collect_subentries($main_entry_element,
+                                          \@subentries_list);
+      if (scalar(@subentries_list)) {
+        foreach my $subentry (@subentries_list) {
+          my $subentry_tree;
+          my $line_arg = $subentry->{'contents'}->[0];
+          if (exists($line_arg->{'contents'})
+              and scalar(@{$line_arg->{'contents'}})) {
+            my @contents;
+            foreach my $content (@{$line_arg->{'contents'}}) {
+              push @contents, $content unless (exists($content->{'cmdname'})
+                                  and $content->{'cmdname'} eq 'subentry');
             }
+            $subentry_tree
+              = Texinfo::TreeElement::new({'contents' => \@contents});
           }
-        } elsif ($subentry_tree) {
-          push @new_normalized_entry_levels,
-            uc(Texinfo::Convert::NodeNameNormalization::convert_to_normalized(
-              $subentry_tree));
+          if ($subentry_level >= $subentries_max_level) {
+            # at the max, concatenate the remaining subentries
+            my $other_subentries_tree
+              = Texinfo::Convert::Utils::comma_index_subentries_tree($subentry);
+            if (defined($other_subentries_tree)) {
+              if (defined($subentry_tree)) {
+                push @{$subentry_tree->{'contents'}},
+                  @{$other_subentries_tree->{'contents'}};
+              } else {
+                $subentry_tree = Texinfo::TreeElement::new(
+                  {'contents' => [@{$other_subentries_tree->{'contents'}}]});
+              }
+            }
+          } elsif (defined($subentry_tree)) {
+            push @new_normalized_entry_levels,
+              uc(Texinfo::Convert::NodeNameNormalization::convert_to_normalized(
+                $subentry_tree));
+          }
+          push @entry_trees, $subentry_tree;
+          $subentry_level++;
+          last if ($subentry_level > $subentries_max_level);
         }
-        push @entry_trees, $subentry_tree;
-        $subentry_level ++;
+      }
+      my $formatting_context;
+      if ($in_code) {
+        $formatting_context = $CTXF_code;
       }
       #print STDERR join('|', @new_normalized_entry_levels)."\n";
       # level/index of the last entry
@@ -6271,19 +6284,26 @@ sub _convert_printindex_command($$$$)
           # call with multiple_pass argument
           $entry
            = $self->convert_tree_new_formatting_context($entry_trees[$level],
-                                                        $convert_info,
+                                          $convert_info, $formatting_context,
                                   "index-formatted-$formatted_index_entry_nr");
         } else {
-          $entry = $self->convert_tree($entry_trees[$level],
-                                       $convert_info);
+          if ($in_code) {
+            $entry = $self->convert_tree_in_code_context($entry_trees[$level],
+                                                         $convert_info);
+          } else {
+            $entry = $self->convert_tree($entry_trees[$level],
+                                         $convert_info);
+          }
         }
         $entry = '<code>' .$entry .'</code>' if ($in_code);
-        my @td_entry_classes = ("$cmdname-index-entry");
-        # indent
-        if ($level > 0) {
-          push @td_entry_classes, "index-entry-level-$level";
+        my @td_entry_classes = ();
+        if ($level == 0) {
+          push @td_entry_classes, "$cmdname-index-entry";
+        } elsif ($level > 0) {
+          # indent
+          push @td_entry_classes, "$cmdname-index-subentry-level-$level";
         }
-        $entries_text .= '<tr><td></td>'
+        $entries_text .= '<tr>'
          # TODO same class used for leading entry rows here and
          # last element of the entry with the href below.  Could be different.
          .$self->html_attribute_class('td', \@td_entry_classes).'>'
@@ -6295,31 +6315,26 @@ sub _convert_printindex_command($$$$)
       # with an hyperlink or to seeentry/seealso
       my $entry_tree = $entry_trees[$last_entry_level];
 
+      my $referred_entry;
+      my $seeentry
+        = Texinfo::Common::index_entry_referred_entry($main_entry_element,
+                                                      'seeentry');
+      if (defined($seeentry)) {
+        $referred_entry = $seeentry;
+      } else {
+        $referred_entry
+          = Texinfo::Common::index_entry_referred_entry($main_entry_element,
+                                                        'seealso');
+      }
+
       # index entry with @seeentry or @seealso
-      if ($main_entry_element->{'extra'}
-            and ($main_entry_element->{'extra'}->{'seeentry'}
-              or $main_entry_element->{'extra'}->{'seealso'})) {
-        my $referred_entry;
-        my $seeentry = 1;
-        if ($main_entry_element->{'extra'}->{'seeentry'}) {
-          $referred_entry = $main_entry_element->{'extra'}->{'seeentry'};
-        } else {
-          $referred_entry = $main_entry_element->{'extra'}->{'seealso'};
-          $seeentry = 0;
-        }
-        my $referred_tree = {};
-        $referred_tree->{'type'} = '_code' if ($in_code);
-        if ($referred_entry->{'args'} and $referred_entry->{'args'}->[0]
-            and $referred_entry->{'args'}->[0]->{'contents'}) {
-          $referred_tree->{'contents'} = [$referred_entry->{'args'}->[0]];
-        }
+      if (defined($referred_entry)) {
         my $entry;
         # for @seealso, to appear where chapter/node ususally appear
         my $reference = '';
         my $delimiter = '';
-        my $entry_class;
         my $section_class;
-        if ($seeentry) {
+        if (defined($seeentry)) {
           my $result_tree;
           if ($in_code) {
             $result_tree
@@ -6327,31 +6342,39 @@ sub _convert_printindex_command($$$$)
           # TRANSLATORS: @: is discardable and is used to avoid a msgfmt error
         = $self->cdt('@code{{main_index_entry}}, @emph{See@:} @code{{seeentry}}',
                                         {'main_index_entry' => $entry_tree,
-                                         'seeentry' => $referred_tree});
+                                         'seeentry' => $referred_entry});
           } else {
             $result_tree
           # TRANSLATORS: redirect to another index entry
           # TRANSLATORS: @: is discardable and used to avoid a msgfmt error
                = $self->cdt('{main_index_entry}, @emph{See@:} {seeentry}',
                                         {'main_index_entry' => $entry_tree,
-                                         'seeentry' => $referred_tree});
+                                         'seeentry' => $referred_entry});
           }
           my $convert_info
               = "index $index_name l $letter index entry $entry_nr seeentry";
           if ($formatted_index_entry_nr > 1) {
             # call with multiple_pass argument
             $entry = $self->convert_tree_new_formatting_context($result_tree,
-                                                                $convert_info,
+                                                     $convert_info, undef,
                                   "index-formatted-$formatted_index_entry_nr");
           } else {
             $entry = $self->convert_tree($result_tree, $convert_info);
           }
-          $entry_class = "$cmdname-index-see-entry";
           $section_class = "$cmdname-index-see-entry-section";
         } else {
-          # TRANSLATORS: refer to another index entry
-          my $reference_tree = $self->cdt('@emph{See also} {see_also_entry}',
-                                       {'see_also_entry' => $referred_tree});
+          my $reference_tree;
+          if ($in_code) {
+            # TRANSLATORS: refer to another index entry
+            $reference_tree
+                = $self->cdt('@emph{See also} @code{{see_also_entry}}',
+                                       {'see_also_entry' => $referred_entry});
+          } else {
+            # TRANSLATORS: refer to another index entry
+            $reference_tree
+                = $self->cdt('@emph{See also} {see_also_entry}',
+                                       {'see_also_entry' => $referred_entry});
+          }
           my $conv_str_entry
         = "index $index_name l $letter index entry $entry_nr (with seealso)";
           my $conv_str_reference
@@ -6359,30 +6382,40 @@ sub _convert_printindex_command($$$$)
           if ($formatted_index_entry_nr > 1) {
             # call with multiple_pass argument
             $entry = $self->convert_tree_new_formatting_context($entry_tree,
-                                                                $conv_str_entry,
+                                         $conv_str_entry, $formatting_context,
                                    "index-formatted-$formatted_index_entry_nr");
             $reference
                = $self->convert_tree_new_formatting_context($reference_tree,
-                                                        $conv_str_reference,
+                                                 $conv_str_reference, undef,
                                 "index-formatted-$formatted_index_entry_nr");
           } else {
-            $entry = $self->convert_tree($entry_tree,
-                                         $conv_str_entry);
+            if ($in_code) {
+              $entry = $self->convert_tree_in_code_context($entry_tree,
+                                                           $conv_str_entry);
+            } else {
+              $entry = $self->convert_tree($entry_tree,
+                                           $conv_str_entry);
+            }
+
             $reference = $self->convert_tree($reference_tree,
                                              $conv_str_reference);
           }
           $entry = '<code>' .$entry .'</code>' if ($in_code);
           $delimiter = $self->get_conf('INDEX_ENTRY_COLON');
-          # TODO add the information that the entry column is with see also?
-          $entry_class = "$cmdname-index-entry";
           $section_class = "$cmdname-index-see-also";
         }
 
-        my @td_entry_classes = ($entry_class);
-        if ($last_entry_level > 0) {
-          push @td_entry_classes, "index-entry-level-$last_entry_level";
+        my @td_entry_classes = ();
+        if (defined($seeentry)) {
+          push @td_entry_classes, "$cmdname-index-see-entry";
         }
-        $entries_text .= '<tr><td></td>'
+        if ($last_entry_level == 0) {
+          push @td_entry_classes, "$cmdname-index-entry";
+        } elsif ($last_entry_level > 0) {
+          push @td_entry_classes,
+               "$cmdname-index-subentry-level-$last_entry_level";
+        }
+        $entries_text .= '<tr>'
          .$self->html_attribute_class('td', \@td_entry_classes).'>'
          . $entry .
           $delimiter . '</td>'
@@ -6402,10 +6435,15 @@ sub _convert_printindex_command($$$$)
           if ($formatted_index_entry_nr > 1) {
             # call with multiple_pass argument
             $entry = $self->convert_tree_new_formatting_context($entry_tree,
-                                                            $convert_info,
+                                       $convert_info, $formatting_context,
                                "index-formatted-$formatted_index_entry_nr");
           } else {
-            $entry = $self->convert_tree($entry_tree, $convert_info);
+            if ($in_code) {
+              $entry = $self->convert_tree_in_code_context($entry_tree,
+                                                           $convert_info);
+            } else {
+              $entry = $self->convert_tree($entry_tree, $convert_info);
+            }
           }
         }
 
@@ -6419,25 +6457,32 @@ sub _convert_printindex_command($$$$)
 
         $entry = '<code>' .$entry .'</code>' if ($in_code);
         my $target_element;
-        if ($index_entry_ref->{'entry_associated_element'}) {
+        if (exists($index_entry_ref->{'entry_associated_element'})) {
           $target_element = $index_entry_ref->{'entry_associated_element'};
         } else {
           $target_element = $main_entry_element;
         }
         my $entry_href = $self->command_href($target_element);
         my $formatted_entry = "<a href=\"$entry_href\">$entry</a>";
-        my @td_entry_classes = ("$cmdname-index-entry");
-        # subentry
-        if ($last_entry_level > 0) {
-          push @td_entry_classes, "index-entry-level-$last_entry_level";
+        my @td_entry_classes = ();
+        if ($last_entry_level == 0) {
+          push @td_entry_classes, "$cmdname-index-entry";
+        } elsif ($last_entry_level > 0) {
+          # subentry
+          push @td_entry_classes, "$cmdname-index-subentry-level-$last_entry_level";
         }
-        $entries_text .= '<tr><td></td>'
+        $entries_text .= '<tr>'
           .$self->html_attribute_class('td', \@td_entry_classes).'>'
            . $formatted_entry . $self->get_conf('INDEX_ENTRY_COLON') . '</td>';
 
         my $associated_command;
         if ($self->get_conf('NODE_NAME_IN_INDEX')) {
-          $associated_command = $main_entry_element->{'extra'}->{'element_node'};
+          my $associated_command_id
+            = $main_entry_element->{'extra'}->{'element_node'};
+          if (defined($associated_command_id)
+              and defined($identifiers_target)) {
+            $associated_command = $identifiers_target->{$associated_command_id};
+          }
           if (!defined($associated_command)) {
             $associated_command
               = $self->command_node($target_element);
@@ -6457,10 +6502,10 @@ sub _convert_printindex_command($$$$)
                              $main_entry_element->{'source_info'});
           }
         }
-        if (!$associated_command) {
+        if (!defined($associated_command)) {
           $associated_command
             = $self->command_root_element_command($target_element);
-          if (!$associated_command) {
+          if (!defined($associated_command)) {
             # Use Top if not associated command found
             $associated_command
               = $self->global_direction_unit('Top')->{'unit_command'};
@@ -6493,7 +6538,7 @@ sub _convert_printindex_command($$$$)
         $entries_text .=
           $self->html_attribute_class('td', ["$cmdname-index-section"]).'>';
 
-        if ($associated_command) {
+        if (defined($associated_command)) {
           my $associated_command_href
             = $self->command_href($associated_command);
           my $associated_command_text
@@ -6523,15 +6568,17 @@ sub _convert_printindex_command($$$$)
                                                              $first_entry);
       }
 
-      if ($letter_command and !$accent_commands{$letter_command->{'cmdname'}}
+      if (defined($letter_command)
+          and !exists($accent_commands{$letter_command->{'cmdname'}})
           and $letter_command->{'cmdname'} ne 'U'
           # special case, the uppercasing of that command is not done
           # if as a command, while it is done correctly in $letter
           and $letter_command->{'cmdname'} ne 'ss') {
         my $cmdname = $letter_command->{'cmdname'};
-        if ($letter_no_arg_commands{$cmdname}
-            and $letter_no_arg_commands{uc($cmdname)}) {
-          $letter_command = {'cmdname' => uc($cmdname)};
+        if (exists($letter_no_arg_commands{$cmdname})
+            and exists($letter_no_arg_commands{uc($cmdname)})) {
+          $letter_command
+            = Texinfo::TreeElement::new({'cmdname' => uc($cmdname)});
         }
         $formatted_letter = $self->convert_tree($letter_command,
                                                 "index letter $letter command");
@@ -6542,9 +6589,11 @@ sub _convert_printindex_command($$$$)
       $formatted_letters{$letter} = $formatted_letter;
 
       $result_index_entries .= '<tr>' .
-        "<th id=\"$letter_id{$letter}\">".$formatted_letter
+        $self->html_attribute_class('th', ["index-letter-header-$cmdname",
+                                     "$index_name-letter-header-$cmdname"])
+           ." colspan=\"2\" id=\"$letter_id{$letter}\">".$formatted_letter
         . "</th></tr>\n" . $entries_text
-        . "<tr><td colspan=\"3\">${rule}</td></tr>\n";
+        . "<tr><td colspan=\"2\">${rule}</td></tr>\n";
       push @letter_entries, $letter_entry;
     }
   }
@@ -6566,7 +6615,7 @@ sub _convert_printindex_command($$$$)
   }
 
   if (scalar(@non_alpha) + scalar(@alpha) == 0) {
-    $self->_pop_document_context();
+    _pop_document_context($self);
     return '';
   }
 
@@ -6592,7 +6641,8 @@ sub _convert_printindex_command($$$$)
   # format the summary
   if (scalar(@non_alpha) + scalar(@alpha) > 1) {
     my $summary_header = $self->html_attribute_class('table',
-            ["$index_name-letters-header-$cmdname"]).'><tr><th>'
+            ["index-letters-header-$cmdname",
+             "$index_name-letters-header-$cmdname"]).'><tr><th>'
         # TRANSLATORS: before list of letters and symbols grouping index entries
       . $self->convert_tree($self->cdt('Jump to'), 'Tr letters header text')
       . ": $non_breaking_space </th><td>" .
@@ -6603,25 +6653,18 @@ sub _convert_printindex_command($$$$)
 
   # now format the index entries
   $result
-   .= $self->html_attribute_class('table', ["$index_name-entries-$cmdname"])
-   .">\n" . '<tr><td></td>'
-   . $self->html_attribute_class('th', ["entries-header-$cmdname"]).'>'
-     # TRANSLATORS: index entries column header in index formatting
-   . $self->convert_tree($self->cdt('Index Entry'), 'Tr th idx entries 1')
-   .'</th>'
-   . $self->html_attribute_class('th', ["sections-header-$cmdname"]).'>'
-     # TRANSLATORS: section of index entry column header in index formatting
-   . $self->convert_tree($self->cdt('Section'), 'Tr th idx entries 2')
-   ."</th></tr>\n"
-   . "<tr><td colspan=\"3\">${rule}</td></tr>\n";
+   .= $self->html_attribute_class('table', ["index-entries-$cmdname",
+                                    "$index_name-entries-$cmdname"]).">\n";
+  $result .= "<tr><td colspan=\"2\">${rule}</td></tr>\n";
   $result .= $result_index_entries;
   $result .= "</table>\n";
 
-  $self->_pop_document_context();
+  _pop_document_context($self);
 
   if (scalar(@non_alpha) + scalar(@alpha) > 1) {
     my $summary_footer = $self->html_attribute_class('table',
-                 ["$index_name-letters-footer-$cmdname"]).'><tr><th>'
+                 ["index-letters-footer-$cmdname",
+                  "$index_name-letters-footer-$cmdname"]).'><tr><th>'
         # TRANSLATORS: before list of letters and symbols grouping index entries
       . $self->convert_tree($self->cdt('Jump to'), 'Tr letters footer text')
       . ": $non_breaking_space </th><td>"
@@ -6630,13 +6673,11 @@ sub _convert_printindex_command($$$$)
   }
   return $result . "</div>\n";
 }
+
 $default_commands_conversion{'printindex'} = \&_convert_printindex_command;
 
-sub _convert_informative_command($$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
+sub _convert_informative_command($$$) {
+  my ($self, $cmdname, $command) = @_;
 
   return '' if (in_string($self));
 
@@ -6650,11 +6691,8 @@ foreach my $informative_command (@informative_global_commands) {
     = \&_convert_informative_command;
 }
 
-sub _convert_contents_command($$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
+sub _convert_contents_command($$$) {
+  my ($self, $cmdname, $command) = @_;
 
   return '' if (in_string($self));
   $cmdname = 'shortcontents' if ($cmdname eq 'summarycontents');
@@ -6663,30 +6701,26 @@ sub _convert_contents_command($$$)
 
   my $document = $self->get_info('document');
   my $sections_list;
-  if ($document) {
+  if (defined($document)) {
     $sections_list = $document->sections_list();
   }
 
   if ($self->get_conf('CONTENTS_OUTPUT_LOCATION') eq 'inline'
       and ($cmdname eq 'contents' or $cmdname eq 'shortcontents')
       and $self->get_conf($cmdname)
-      and $sections_list
+      and defined($sections_list)
       and scalar(@{$sections_list}) > 1) {
-    return $self->_contents_inline_element($cmdname, $command);
+    return _contents_inline_element($self, $cmdname, $command);
   }
   return '';
 }
 
-foreach my $contents_comand (@contents_commands) {
-  $default_commands_conversion{$contents_comand} = \&_convert_contents_command;
+foreach my $contents_command (@contents_commands) {
+  $default_commands_conversion{$contents_command} = \&_convert_contents_command;
 }
 
 sub _convert_def_command($$$$$) {
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
-  my $args = shift;
-  my $content = shift;
+  my ($self, $cmdname, $command, $args, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -6697,7 +6731,7 @@ sub _convert_def_command($$$$$) {
     # The def* class is used for the def line, the first-def* class is
     # used for the whole block.
     my $command_name;
-    if ($Texinfo::Common::def_aliases{$cmdname}) {
+    if (exists($Texinfo::Common::def_aliases{$cmdname})) {
       $command_name = $Texinfo::Common::def_aliases{$cmdname};
       push @classes, "first-$cmdname-alias-first-$command_name";
     } else {
@@ -6725,11 +6759,11 @@ sub _convert_def_command($$$$$) {
 # Texinfo::Config::texinfo_register_type_formatting()
 my %default_types_conversion;
 
-foreach my $command (keys(%def_commands), 'defblock') {
-  if ($line_commands{$command}) {
-    $default_commands_conversion{$command} = \&_convert_def_line_type;
+foreach my $cmdname (keys(%def_commands), 'defblock') {
+  if (exists($line_commands{$cmdname})) {
+    $default_commands_conversion{$cmdname} = \&_convert_def_line_type;
   } else {
-    $default_commands_conversion{$command} = \&_convert_def_command;
+    $default_commands_conversion{$cmdname} = \&_convert_def_command;
   }
 }
 
@@ -6741,11 +6775,22 @@ foreach my $small_command (keys(%small_block_associated_command)) {
     = $default_commands_conversion{$small_block_associated_command{$small_command}};
 }
 
-sub _open_node_part_command($$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $element = shift;
+# Can be used to check that all the relevant commands are converted
+if (0) {
+  foreach my $cmdname (keys(%Texinfo::Common::all_commands)) {
+    if (!exists($default_commands_conversion{$cmdname})) {
+      # should be @if* @*index and item_LINE
+      if ($cmdname =~ /^if/ or $cmdname =~ /index$/ or $cmdname eq 'item_LINE') {}
+      else
+      {
+        warn "MISSING $cmdname\n";
+      }
+    }
+  }
+}
+
+sub _open_node_part_command($$$) {
+  my ($self, $cmdname, $element) = @_;
 
   if ($self->get_conf('NO_TOP_NODE_OUTPUT')) {
     my $in_skipped_node_top
@@ -6754,13 +6799,20 @@ sub _open_node_part_command($$$)
     my $node_element;
     if ($cmdname eq 'node') {
       $node_element = $element;
-    } elsif ($cmdname eq 'part' and $element->{'extra'}
-             and $element->{'extra'}->{'part_following_node'}) {
-      $node_element = $element->{'extra'}->{'part_following_node'};
+    } elsif ($cmdname eq 'part') {
+      my $document = $self->get_info('document');
+      if (defined($document)) {
+        my $sections_list = $document->sections_list();
+        my $part_relations
+          = $sections_list->[$element->{'extra'}->{'section_number'} -1];
+        if (exists($part_relations->{'part_following_node'})) {
+          $node_element = $part_relations->{'part_following_node'}->{'element'};
+        }
+      }
     }
-    if ($node_element or $cmdname eq 'part') {
-      if ($node_element and $node_element->{'extra'}
-          and $node_element->{'extra'}->{'normalized'}
+    if (defined($node_element) or $cmdname eq 'part') {
+      if (defined($node_element) and exists($node_element->{'extra'})
+          and exists($node_element->{'extra'}->{'normalized'})
           and $node_element->{'extra'}->{'normalized'} eq 'Top') {
         $in_skipped_node_top = 1;
         $self->set_shared_conversion_state('top', 'in_skipped_node_top',
@@ -6778,23 +6830,41 @@ sub _open_node_part_command($$$)
 $default_commands_open{'node'} = \&_open_node_part_command;
 $default_commands_open{'part'} = \&_open_node_part_command;
 
-sub _open_quotation_command($$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $command = shift;
+sub _open_quotation_titlepage_stack($$) {
+  my ($self, $element_authors_number) = @_;
+
+  my $quotation_titlepage_nr = $self->get_shared_conversion_state('quotation',
+                                           'quotation_titlepage_stack');
+  $quotation_titlepage_nr = 0 if (!defined($quotation_titlepage_nr));
+
+  $quotation_titlepage_nr++;
+
+  $self->set_shared_conversion_state('quotation', 'quotation_titlepage_stack',
+                                     $quotation_titlepage_nr);
+
+
+  $self->set_shared_conversion_state('quotation', 'element_authors_number',
+                           $quotation_titlepage_nr, $element_authors_number);
+}
+
+sub _open_quotation_command($$$) {
+  my ($self, $cmdname, $command) = @_;
 
   my $formatted_quotation_arg_to_prepend;
-  if ($command->{'args'} and $command->{'args'}->[0]
-      and $command->{'args'}->[0]->{'contents'}
-      and @{$command->{'args'}->[0]->{'contents'}}) {
+  # arguments_line type element
+  my $arguments_line = $command->{'contents'}->[0];
+  my $block_line_args = $arguments_line->{'contents'}->[0];
+  if (exists($block_line_args->{'contents'})
+      and scalar(@{$block_line_args->{'contents'}})) {
     $formatted_quotation_arg_to_prepend
      = $self->convert_tree($self->cdt('@b{{quotation_arg}:} ',
-             {'quotation_arg' => $command->{'args'}->[0]}),
+                        {'quotation_arg' => $block_line_args}),
                            "open $cmdname prepended arg");
   }
   $self->register_pending_formatted_inline_content($cmdname,
                                  $formatted_quotation_arg_to_prepend);
+  _open_quotation_titlepage_stack($self, 0);
+
   return '';
 }
 
@@ -6815,60 +6885,61 @@ foreach my $small_command (keys(%small_block_associated_command)) {
 # Texinfo::Config::texinfo_register_output_unit_formatting()
 my %default_output_units_conversion;
 
-sub default_output_unit_conversion($$)
-{
-  my $self = shift;
-  my $type = shift;
+sub default_output_unit_conversion($$) {
+  my ($self, $type) = @_;
+
   return $default_output_units_conversion{$type};
 }
 
-sub output_unit_conversion($$)
-{
-  my $self = shift;
-  my $type = shift;
+sub output_unit_conversion($$) {
+  my ($self, $type) = @_;
+
   return $self->{'output_units_conversion'}->{$type};
 }
 
-sub default_type_conversion($$)
-{
-  my $self = shift;
-  my $type = shift;
+sub default_type_conversion($$) {
+  my ($self, $type) = @_;
+
   return $default_types_conversion{$type};
 }
 
-sub type_conversion($$)
-{
-  my $self = shift;
-  my $type = shift;
+sub type_conversion($$) {
+  my ($self, $type) = @_;
+
   return $self->{'types_conversion'}->{$type};
 }
 
 my %default_types_open;
 
-sub default_type_open($$)
-{
-  my $self = shift;
-  my $type = shift;
+sub default_type_open($$) {
+  my ($self, $type) = @_;
+
   return $default_types_open{$type};
 }
 
-
 # Ignored commands
-foreach my $type ('ignorable_spaces_after_command', 'postamble_after_end',
-            'preamble_before_beginning',
-            'preamble_before_setfilename',
+foreach my $type (
+            'ignorable_spaces_after_command',
+            'ignorable_spaces_before_command',
             'spaces_at_end',
             'spaces_before_paragraph',
+            # may be better not to ignore spaces when a : is postpended
+            # and the user really wants a space
+            #'space_at_end_menu_node',
             'spaces_after_close_brace') {
   $default_types_conversion{$type} = undef;
 }
 
-sub _convert_paragraph_type($$$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+foreach my $type (
+            'postamble_after_end',
+            'preamble_before_beginning',
+            'preamble_before_setfilename',
+            'arguments_line') {
+  $default_types_conversion{$type} = undef;
+}
+
+sub _convert_paragraph_type($$$$) {
+  my ($self, $type, $element, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -6892,7 +6963,7 @@ sub _convert_paragraph_type($$$$)
 
   if ($content =~ /\S/) {
     my $align = $self->in_align();
-    if ($align and $HTML_align_commands{$align}) {
+    if ($align and exists($HTML_align_commands{$align})) {
       return $self->html_attribute_class('p', [$align.'-paragraph']).">"
                              .$content."</p>";
     } else {
@@ -6906,11 +6977,8 @@ sub _convert_paragraph_type($$$$)
 $default_types_conversion{'paragraph'} = \&_convert_paragraph_type;
 
 
-sub _open_inline_container_type($$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
+sub _open_inline_container_type($$$) {
+  my ($self, $type, $element) = @_;
 
   my $pending_formatted = $self->get_pending_formatted_inline_content();
 
@@ -6924,26 +6992,22 @@ $default_types_open{'paragraph'} = \&_open_inline_container_type;
 $default_types_open{'preformatted'} = \&_open_inline_container_type;
 
 
-sub _preformatted_class($)
-{
+sub _preformatted_class($) {
   my $self = shift;
+
   my $pre_class;
   my $pre_classes = $self->preformatted_classes_stack();
   foreach my $class (@$pre_classes) {
-    $pre_class = $class unless ($pre_class
-                           and $preformatted_code_commands{$pre_class}
-                           and !($preformatted_code_commands{$class}
+    $pre_class = $class unless (defined($pre_class)
+                           and exists($preformatted_code_commands{$pre_class})
+                           and !(exists($preformatted_code_commands{$class})
                                  or $class eq 'menu'));
   }
   return $pre_class.'-preformatted';
 }
 
-sub _convert_preformatted_type($$$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+sub _convert_preformatted_type($$$$) {
+  my ($self, $type, $element, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -6964,7 +7028,7 @@ sub _convert_preformatted_type($$$$)
   # menu_entry_description is always in a preformatted container
   # in the tree, as the whole menu is meant to be an
   # environment where spaces and newlines are preserved.
-  if ($element->{'parent'}->{'type'}
+  if (exists($element->{'parent'}->{'type'})
       and $element->{'parent'}->{'type'} eq 'menu_entry_description') {
     if (!inside_preformatted($self)) {
       # If not in preformatted block command,
@@ -6984,22 +7048,13 @@ sub _convert_preformatted_type($$$$)
   my $result = $self->html_attribute_class('pre', [$pre_class]).'>'
                                                    . $content . '</pre>';
 
-  # this may happen with lines without textual content
-  # between a def* and def*x.
-  if ($element->{'parent'}->{'cmdname'}
-      and $element->{'parent'}->{'cmdname'} =~ /^def/) {
-    $result = '<dd>'.$result.'</dd>';
-  }
   return $result;
 }
 
 $default_types_conversion{'preformatted'} = \&_convert_preformatted_type;
 
 sub _convert_balanced_braces_type($$$$) {
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+  my ($self, $type, $element, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -7011,16 +7066,16 @@ $default_types_conversion{'balanced_braces'} = \&_convert_balanced_braces_type;
 # use the type and not the index commands names, as they are diverse and
 # can be dynamically added, so it is difficult to use as selector for output
 # formatting.  The command name can be obtained here as $element->{'cmdname'}.
-sub _convert_index_entry_command_type($$$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+sub _convert_index_entry_command_type($$$$) {
+  my ($self, $type, $element, $content) = @_;
 
   my $index_id = $self->command_id($element);
+  # since in_multiple_conversions returning true while multi_expanded_region
+  # returns undef can only happen when expanding target and heading commands
+  # text, in which there should not be index commands, using one function
+  # or the other in the conddition should not give a different result.
   if (defined($index_id) and $index_id ne ''
-      and !in_multi_expanded($self)
+      and !in_multiple_conversions($self)
       and !in_string($self)) {
     my $result = &{$self->formatting_function('format_separate_anchor')}($self,
                                                    $index_id, 'index-entry-id');
@@ -7032,10 +7087,7 @@ sub _convert_index_entry_command_type($$$$)
 $default_types_conversion{'index_entry_command'} = \&_convert_index_entry_command_type;
 
 sub _convert_definfoenclose_type($$$$) {
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+  my ($self, $type, $element, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -7052,8 +7104,7 @@ $default_types_conversion{'definfoenclose_command'}
   = \&_convert_definfoenclose_type;
 
 # Note: has an XS override
-sub _entity_text
-{
+sub _entity_text {
   my $text = shift;
 
   $text =~ s/---/\&mdash\;/g;
@@ -7066,17 +7117,13 @@ sub _entity_text
   return $text;
 }
 
-sub _convert_text($$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $text = shift;
+sub _convert_text($$$$) {
+  my ($self, $type, $element, $text) = @_;
 
   if (in_verbatim($self)) {
     # API info: using the API to allow for customization would be:
     #return &{$self->formatting_function('format_protect_text')}($self, $text);
-    return $self->_default_format_protect_text($text);
+    return _default_format_protect_text($self, $text);
   }
   return $text if (in_raw($self));
 
@@ -7137,12 +7184,8 @@ sub _convert_text($$$)
 
 $default_types_conversion{'text'} = \&_convert_text;
 
-sub _css_string_convert_text($$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $text = shift;
+sub _css_string_convert_text($$$$) {
+  my ($self, $type, $element, $text) = @_;
 
   $text = uc($text) if (in_upper_case($self));
 
@@ -7164,23 +7207,20 @@ sub _css_string_convert_text($$$)
 }
 $default_css_string_types_conversion{'text'} = \&_css_string_convert_text;
 
-sub _simplify_text_for_comparison($)
-{
+sub _simplify_text_for_comparison($) {
   my $text = shift;
+
   $text =~ s/[^\p{Word}]//g;
   return $text;
 }
 
 sub _convert_untranslated_def_line_arg_type($$$$) {
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+  my ($self, $type, $element, $content) = @_;
 
   my $translated;
   my $category_text = $element->{'contents'}->[0]->{'text'};
-  if ($element->{'extra'}
-      and $element->{'extra'}->{'translation_context'}) {
+  if (exists($element->{'extra'})
+      and exists($element->{'extra'}->{'translation_context'})) {
     $translated = $self->pcdt($element->{'extra'}->{'translation_context'},
                               $category_text);
   } else {
@@ -7196,10 +7236,7 @@ $default_types_conversion{'untranslated_def_line_arg'}
 
 
 sub _convert_row_type($$$$) {
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+  my ($self, $type, $element, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -7207,8 +7244,7 @@ sub _convert_row_type($$$$) {
 
   if ($content =~ /\S/) {
     my $result = '<tr>' . $content . '</tr>';
-    if ($element->{'contents'}
-        and scalar(@{$element->{'contents'}})
+    if (exists($element->{'contents'})
         and $element->{'contents'}->[0]->{'cmdname'} ne 'headitem') {
       # if headitem, end of line added in _convert_multitable_head_type
       $result .= "\n";
@@ -7221,10 +7257,7 @@ sub _convert_row_type($$$$) {
 $default_types_conversion{'row'} = \&_convert_row_type;
 
 sub _convert_multitable_head_type($$$$) {
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+  my ($self, $type, $element, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -7240,10 +7273,7 @@ sub _convert_multitable_head_type($$$$) {
 $default_types_conversion{'multitable_head'} = \&_convert_multitable_head_type;
 
 sub _convert_multitable_body_type($$$$) {
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+  my ($self, $type, $element, $content) = @_;
 
   return $content if (in_string($self));
   if ($content =~ /\S/) {
@@ -7255,30 +7285,27 @@ sub _convert_multitable_body_type($$$$) {
 
 $default_types_conversion{'multitable_body'} = \&_convert_multitable_body_type;
 
-sub _formatted_nodedescription_nr($$)
-{
-  my $self = shift;
-  my $node_description = shift;
+# The node is used, not the nodedescription because it is easier to
+# find the node in XS
+sub _formatted_nodedescription_nr($$) {
+  my ($self, $node) = @_;
 
   # update the number of time the node description was formatted
   my $formatted_nodedescription_nr
     = $self->get_shared_conversion_state('nodedescription',
                                     'formatted_nodedescriptions',
-                                     $node_description);
+                                     $node);
   $formatted_nodedescription_nr = 0
      if (!defined($formatted_nodedescription_nr));
   $formatted_nodedescription_nr++;
   $self->set_shared_conversion_state('nodedescription',
                                     'formatted_nodedescriptions',
-                    $node_description, $formatted_nodedescription_nr);
+                              $node, $formatted_nodedescription_nr);
   return $formatted_nodedescription_nr;
 }
 
-sub _convert_menu_entry_type($$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
+sub _convert_menu_entry_type($$$) {
+  my ($self, $type, $element) = @_;
 
   my $name_entry;
   my $menu_description;
@@ -7302,56 +7329,73 @@ sub _convert_menu_entry_type($$$)
 
   my $href;
   my $rel = '';
-  my $section;
+  my $associated_title_command;
 
   my $node_description;
+  my $long_description = 0;
   my $formatted_nodedescription_nr;
 
   # external node
   my $external_node;
-  if ($menu_entry_node->{'extra'}
-      and $menu_entry_node->{'extra'}->{'manual_content'}) {
+  if (exists($menu_entry_node->{'extra'})
+      and exists($menu_entry_node->{'extra'}->{'manual_content'})) {
     $href = $self->command_href($menu_entry_node, undef, $element);
     $external_node = 1;
-  # may not be defined in case of menu entry node consisting only of spaces
-  } elsif ($menu_entry_node->{'extra'}
-           and defined($menu_entry_node->{'extra'}->{'normalized'})) {
+  # may not exist in case of menu entry node consisting only of spaces
+  } elsif (exists($menu_entry_node->{'extra'})
+           and exists($menu_entry_node->{'extra'}->{'normalized'})) {
     my $node = $self->label_command($menu_entry_node->{'extra'}->{'normalized'});
     if ($node) {
-      # if !NODE_NAME_IN_MENU, we pick the associated section, except if
-      # the node is the element command
-      if ($node->{'extra'}
-          and $node->{'extra'}->{'associated_section'}
-          and !$self->get_conf('NODE_NAME_IN_MENU')
-          and !($self->command_root_element_command($node) eq $node)) {
-        $section = $node->{'extra'}->{'associated_section'};
-        $href = $self->command_href($section, undef, $element);
+      my $node_relations;
+      if ($node->{'cmdname'} eq 'node') {
+        my $document = $self->get_info('document');
+        if (defined($document)) {
+          my $nodes_list = $document->nodes_list();
+          $node_relations
+            = $nodes_list->[$node->{'extra'}->{'node_number'} -1];
+
+          if (exists($node_relations->{'node_description'})) {
+            $node_description = $node_relations->{'node_description'};
+          } elsif (exists($node_relations->{'node_long_description'})) {
+            $node_description = $node_relations->{'node_long_description'};
+            $long_description = 1;
+          }
+        }
+      }
+      # if !NODE_NAME_IN_MENU, we pick the associated title command element
+      if (!$self->get_conf('NODE_NAME_IN_MENU') and defined($node_relations)) {
+        $associated_title_command
+          = $node_relations->{'associated_title_command'};
+      }
+
+      if (defined($associated_title_command)) {
+        $href = $self->command_href($associated_title_command,
+                                    undef, $element);
       } else {
         $href = $self->command_href($node, undef, $element);
       }
-      if ($node->{'extra'} and $node->{'extra'}->{'isindex'}) {
+      if (exists($node->{'extra'}) and $node->{'extra'}->{'isindex'}) {
         # Mark the target as an index.  See
         # http://microformats.org/wiki/existing-rel-values#HTML5_link_type_extensions
         $rel = ' rel="index"';
       }
-      if ($node->{'extra'} and $node->{'extra'}->{'node_description'}) {
+      if (defined($node_description)
         # not menu_description probably cannot happen
-        if (not $menu_description
+          and (not defined($menu_description)
             # empty description
-            or (not $menu_description->{'contents'}
+            or (not exists($menu_description->{'contents'})
                 or (scalar(@{$menu_description->{'contents'}}) == 1
                     # preformatted inside menu_entry_description
-                    and (not ($menu_description->{'contents'}->[0]->{'contents'})
+                    and (not (exists($menu_description->{'contents'}->[0]
+                                                             ->{'contents'}))
                          or (scalar(@{$menu_description->{'contents'}->[0]
                                                          ->{'contents'}}) == 1)
-                             and defined($menu_description->{'contents'}->[0]
+                             and exists($menu_description->{'contents'}->[0]
                                                  ->{'contents'}->[0]->{'text'})
                              and $menu_description->{'contents'}->[0]
-                                  ->{'contents'}->[0]->{'text'} !~ /\S/)))) {
-          $node_description = $node->{'extra'}->{'node_description'};
-          $formatted_nodedescription_nr
-            = _formatted_nodedescription_nr($self, $node_description);
-        }
+                                  ->{'contents'}->[0]->{'text'} !~ /\S/))))) {
+        $formatted_nodedescription_nr
+          = _formatted_nodedescription_nr($self, $node);
       }
     }
   }
@@ -7375,7 +7419,7 @@ sub _convert_menu_entry_type($$$)
     $leading_text =~ s/\*/$MENU_SYMBOL/;
     my $result_name_node = $leading_text;
 
-    if ($name_entry) {
+    if (defined($name_entry)) {
       $result_name_node
         .= $self->convert_tree($name_entry,
                                "menu_arg menu_entry_name preformatted");
@@ -7385,14 +7429,9 @@ sub _convert_menu_entry_type($$$)
                                "menu_arg name separator preformatted");
     }
 
-    if ($menu_entry_node) {
-      # 'contents' seems to always be defined.  If it is
-      # not the case, it should not be an issue as an undefined
-      # 'contents' is ignored.
-      my $name = $self->convert_tree(
-         {'type' => '_code',
-          'contents' => [$menu_entry_node]},
-                       "menu_arg menu_entry_node preformatted");
+    if (defined($menu_entry_node)) {
+      my $name = $self->convert_tree_in_code_context($menu_entry_node,
+                              "menu_arg menu_entry_node preformatted");
       if (defined($href) and !$in_string) {
         $result_name_node .= "<a href=\"$href\"$rel$accesskey>$name</a>";
       } else {
@@ -7415,10 +7454,12 @@ sub _convert_menu_entry_type($$$)
     my $description = '';
     if ($formatted_nodedescription_nr) {
       my $description_element;
-      if ($node_description->{'cmdname'} eq 'nodedescription') {
-        $description_element = $node_description->{'args'}->[0];
+      if (!$long_description) {
+        $description_element = $node_description->{'contents'}->[0];
       } else {
-        $description_element = {'contents' => $node_description->{'contents'}};
+        # nodedescriptionblock
+        $description_element = Texinfo::TreeElement::new(
+           {'contents' => $node_description->{'contents'}});
       }
       my $multiple_formatted;
       if ($formatted_nodedescription_nr > 1) {
@@ -7428,7 +7469,7 @@ sub _convert_menu_entry_type($$$)
       $description
         .= $self->convert_tree_new_formatting_context($description_element,
                                    'menu_arg node description preformatted',
-                                   $multiple_formatted, undef,
+                                   undef, $multiple_formatted, undef,
                                    'menu');
     } elsif ($menu_description) {
       $description .= $self->convert_tree($menu_description,
@@ -7440,25 +7481,30 @@ sub _convert_menu_entry_type($$$)
 
   my $name;
   my $name_no_number;
-  if ($section and defined($href)) {
-    $name = $self->command_text($section);
+  if (defined($associated_title_command) and defined($href)) {
+    $name = $self->command_text($associated_title_command);
     if ($name ne '') {
       $name = "<a href=\"$href\"$rel$accesskey>$name</a>";
-      $name_no_number = $self->command_text($section, 'text_nonumber');
+      $name_no_number
+       = $self->command_text($associated_title_command, 'text_nonumber');
     }
   }
+  # A leading menu symbol is only inserted if the section name is not
+  # used since the section name usually comes with a section number (unless
+  # NUMBER_SECTIONS is 0, or the section is unnumbered/heading/xrefname)
   if (!defined($name) or $name eq '') {
-    if ($name_entry) {
+    if (defined($name_entry)) {
       $name = $self->convert_tree($name_entry, 'convert menu_entry_name');
     }
     if (!defined($name) or $name eq '') {
-      if ($menu_entry_node->{'extra'}
-          and $menu_entry_node->{'extra'}->{'manual_content'}) {
+      if (exists($menu_entry_node->{'extra'})
+          and exists($menu_entry_node->{'extra'}->{'manual_content'})) {
         $name = $self->command_text($menu_entry_node);
-      } elsif ($menu_entry_node->{'extra'}
-               and $menu_entry_node->{'extra'}->{'node_content'}) {
-        $name = $self->convert_tree({'type' => '_code',
-                 'contents' => [$menu_entry_node->{'extra'}->{'node_content'}]},
+      } elsif (exists($menu_entry_node->{'extra'})
+               and exists($menu_entry_node->{'extra'}->{'node_content'})) {
+        $name = $self->convert_tree_in_code_context(
+                 Texinfo::TreeElement::new({
+            'contents' => [$menu_entry_node->{'extra'}->{'node_content'}]}),
                                     'menu_arg name');
       } else {
         $name = '';
@@ -7474,10 +7520,12 @@ sub _convert_menu_entry_type($$$)
   my $description = '';
   if ($formatted_nodedescription_nr) {
     my $description_element;
-    if ($node_description->{'cmdname'} eq 'nodedescription') {
-      $description_element = $node_description->{'args'}->[0];
+    if (!$long_description) {
+      $description_element = $node_description->{'contents'}->[0];
     } else {
-      $description_element = {'contents' => $node_description->{'contents'}};
+      # nodedescriptionblock
+      $description_element = Texinfo::TreeElement::new(
+        {'contents' => $node_description->{'contents'}});
     }
     my $multiple_formatted;
     if ($formatted_nodedescription_nr > 1) {
@@ -7486,9 +7534,9 @@ sub _convert_menu_entry_type($$$)
     }
     $description
       = $self->convert_tree_new_formatting_context($description_element,
-                                            'menu_arg node description',
+                                     'menu_arg node description', undef,
                                      $multiple_formatted, undef, 'menu');
-  } elsif ($menu_description) {
+  } elsif (defined($menu_description)) {
     $description = $self->convert_tree($menu_description,
                                          'menu_arg description');
   }
@@ -7502,12 +7550,8 @@ sub _convert_menu_entry_type($$$)
 
 $default_types_conversion{'menu_entry'} = \&_convert_menu_entry_type;
 
-sub _convert_menu_comment_type($$$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+sub _convert_menu_comment_type($$$$) {
+  my ($self, $type, $element, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -7521,12 +7565,8 @@ sub _convert_menu_comment_type($$$$)
 
 $default_types_conversion{'menu_comment'} = \&_convert_menu_comment_type;
 
-sub _convert_before_item_type($$$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+sub _convert_before_item_type($$$$) {
+  my ($self, $type, $element, $content) = @_;
 
   return '' if (!defined ($content) or $content !~ /\S/);
   return $content if (in_string($self));
@@ -7546,12 +7586,8 @@ sub _convert_before_item_type($$$$)
 
 $default_types_conversion{'before_item'} = \&_convert_before_item_type;
 
-sub _convert_table_term_type($$$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+sub _convert_table_term_type($$$$) {
+  my ($self, $type, $element, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -7560,12 +7596,8 @@ sub _convert_table_term_type($$$$)
 
 $default_types_conversion{'table_term'} = \&_convert_table_term_type;
 
-sub _convert_def_line_type($$$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+sub _convert_def_line_type($$$$) {
+  my ($self, $type, $element, $content) = @_;
 
   if (in_string($self)) {
     # should probably never happen
@@ -7576,7 +7608,12 @@ sub _convert_def_line_type($$$$)
 
   my $index_label = '';
   my $index_id = $self->command_id($element);
-  if (defined($index_id) and $index_id ne '' and !in_multi_expanded($self)) {
+  # since in_multiple_conversions returning true while multi_expanded_region
+  # returns undef can only happen when expanding target and heading commands
+  # text, in which there should not be @def*, using one function
+  # or the other in the conddition should not give a different result.
+  if (defined($index_id) and $index_id ne ''
+      and !in_multiple_conversions($self)) {
     $index_label = " id=\"$index_id\"";
   }
   my ($category_element, $class_element,
@@ -7586,7 +7623,7 @@ sub _convert_def_line_type($$$$)
   my $original_def_cmdname = $element->{'extra'}->{'original_def_cmdname'};
   my $original_command_name;
   my $alias_class;
-  if ($Texinfo::Common::def_aliases{$original_def_cmdname}) {
+  if (exists($Texinfo::Common::def_aliases{$original_def_cmdname})) {
     $original_command_name = $Texinfo::Common::def_aliases{$original_def_cmdname};
     $alias_class = "$original_def_cmdname-alias-$original_command_name";
   } else {
@@ -7595,7 +7632,7 @@ sub _convert_def_line_type($$$$)
 
   my $def_command = $element->{'extra'}->{'def_command'};
   my $base_command_name;
-  if ($Texinfo::Common::def_aliases{$def_command}) {
+  if (exists($Texinfo::Common::def_aliases{$def_command})) {
     $base_command_name
         = $Texinfo::Common::def_aliases{$def_command};
   } else {
@@ -7614,11 +7651,10 @@ sub _convert_def_line_type($$$$)
   push @classes, 'def-line';
 
   my $def_call = '';
-  if ($type_element) {
+  if (defined($type_element)) {
     my $explanation = "DEF_TYPE $def_command";
-    my $type_text = $self->convert_tree({'type' => '_code',
-                                         'contents' => [$type_element]},
-                                        $explanation);
+    my $type_text = $self->convert_tree_in_code_context($type_element,
+                                                        $explanation);
     if ($type_text ne '') {
       $def_call .= $self->html_attribute_class('code', ['def-type']).'>'.
           $type_text .'</code>';
@@ -7633,21 +7669,21 @@ sub _convert_def_line_type($$$$)
     }
   }
 
-  if ($name_element) {
+  if (defined($name_element)) {
+    my $def_name_text = $self->convert_tree_in_code_context($name_element,
+                                                     "DEF_NAME $def_command");
+
     $def_call .= $self->html_attribute_class('strong', ['def-name']).'>'.
-       $self->convert_tree({'type' => '_code', 'contents' => [$name_element]},
-                           "DEF_NAME $def_command")
-       .'</strong>';
+       $def_name_text .'</strong>';
   }
 
-  if ($arguments) {
+  if (defined($arguments)) {
     my $explanation = "DEF_ARGS $def_command";
   # arguments not only metasyntactic variables
   # (deftypefn, deftypevr, deftypeop, deftypecv)
-    if ($Texinfo::Common::def_no_var_arg_commands{$base_command_name}) {
-      my $arguments_formatted
-        = $self->convert_tree({'type' => '_code', 'contents' => [$arguments]},
-                              $explanation);
+    if (exists($Texinfo::Common::def_no_var_arg_commands{$base_command_name})) {
+      my $arguments_formatted = $self->convert_tree_in_code_context($arguments,
+                                                                 $explanation);
       if ($arguments_formatted =~ /\S/) {
         $def_call .= ' ' unless($element->{'extra'}->{'omit_def_name_space'});
         $def_call .= $self->html_attribute_class('code',
@@ -7656,7 +7692,9 @@ sub _convert_def_line_type($$$$)
       }
     } else {
       # only metasyntactic variable arguments (deffn, defvr, deftp, defop, defcv)
-      # FIXME not part of the API
+      # TODO not in API
+      # Has an effect only for those @def* in @example and similar block
+      # commands that sets code expansion.
       _set_code_context($self, 0);
       my $arguments_formatted = $self->convert_tree($arguments, $explanation);
       _pop_code_context($self);
@@ -7671,11 +7709,14 @@ sub _convert_def_line_type($$$$)
 
   if ($self->get_conf('DEF_TABLE')) {
     my $category_result = '';
-    my $definition_category_tree
-      = Texinfo::Convert::Utils::definition_category_tree($self, $element);
+    my $def_category_tree
+      = Texinfo::Convert::Utils::definition_category_tree($element,
+                                     $self->{'current_lang_translations'},
+                                     $self->get_conf('COMMAND_LINE_ENCODING'),
+                                     $self->get_conf('DEBUG'), $self);
     $category_result
-      = $self->convert_tree($definition_category_tree)
-        if (defined($definition_category_tree));
+      = $self->convert_tree($def_category_tree)
+        if (defined($def_category_tree));
 
     return $self->html_attribute_class('tr', \@classes)
       . "$index_label>".$self->html_attribute_class('td', ['call-def']).'>'
@@ -7685,29 +7726,29 @@ sub _convert_def_line_type($$$$)
 
   my $result = $self->html_attribute_class('dt', \@classes) . "$index_label>";
 
-  if ($category_element) {
-    my $category_tree;
-    if ($class_element) {
+  if (defined($category_element)) {
+    my $e_category_tree;
+    if (defined($class_element)) {
       my $substrings = {'category' => $category_element,
                         'class' => $class_element};
       if ($base_command_name eq 'deftypeop'
-          and $type_element
+          and defined($type_element)
           and $self->get_conf('deftypefnnewline')
           and $self->get_conf('deftypefnnewline') eq 'on') {
-        $category_tree = $self->cdt('{category} on @code{{class}}:@* ',
-                                    $substrings);
+        $e_category_tree = $self->cdt('{category} on @code{{class}}:@* ',
+                                      $substrings);
       } elsif ($base_command_name eq 'defop'
                or $base_command_name eq 'deftypeop') {
-        $category_tree = $self->cdt('{category} on @code{{class}}: ',
-                                    $substrings);
+        $e_category_tree = $self->cdt('{category} on @code{{class}}: ',
+                                      $substrings);
       } elsif ($base_command_name eq 'defcv'
                or $base_command_name eq 'deftypecv') {
-        $category_tree = $self->cdt('{category} of @code{{class}}: ',
-                                    $substrings);
+        $e_category_tree = $self->cdt('{category} of @code{{class}}: ',
+                                      $substrings);
       }
     } else {
       my $substrings = {'category' => $category_element};
-      if ($type_element
+      if (defined($type_element)
           and ($base_command_name eq 'deftypefn'
                or $base_command_name eq 'deftypeop')
           and $self->get_conf('deftypefnnewline')
@@ -7719,25 +7760,25 @@ sub _convert_def_line_type($$$$)
         # an explicit <br> in that case.  Probably requires changing
         # the conversion of @* in a @def* line in preformatted, nothing
         # really specific of @deftypefnnewline on.
-        $category_tree = $self->cdt('{category}:@* ', $substrings);
+        $e_category_tree = $self->cdt('{category}:@* ', $substrings);
       } else {
-        $category_tree = $self->cdt('{category}: ', $substrings);
+        $e_category_tree = $self->cdt('{category}: ', $substrings);
       }
     }
-    if ($category_tree) {
+    if (defined($e_category_tree)) {
       my $open = $self->html_attribute_class('span', ['category-def']);
       if ($open ne '') {
         $result .= $open.'>';
       }
       my $explanation = "DEF_CATEGORY $def_command";
-      $result .= $self->convert_tree($category_tree, $explanation);
+      $result .= $self->convert_tree($e_category_tree, $explanation);
       if ($open ne '') {
         $result .= '</span>';
       }
     }
   }
 
-  my $anchor = $self->_get_copiable_anchor($index_id);
+  my $anchor = _get_copiable_anchor($self, $index_id);
   if (defined($anchor)) {
     $result .= '<span>';
   }
@@ -7750,8 +7791,9 @@ sub _convert_def_line_type($$$$)
   return $result;
 }
 
-sub _get_copiable_anchor {
+sub _get_copiable_anchor($$) {
   my ($self, $id) = @_;
+
   if (defined($id) and $id ne '' and $self->get_conf('COPIABLE_LINKS')) {
     my $paragraph_symbol = $self->get_info('paragraph_symbol');
     return $self->html_attribute_class('a', ['copiable-link'])
@@ -7762,12 +7804,8 @@ sub _get_copiable_anchor {
 
 $default_types_conversion{'def_line'} = \&_convert_def_line_type;
 
-sub _convert_def_item_type($$$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+sub _convert_def_item_type($$$$) {
+  my ($self, $type, $element, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -7786,12 +7824,8 @@ $default_types_conversion{'def_item'} = \&_convert_def_item_type;
 $default_types_conversion{'inter_def_item'} = \&_convert_def_item_type;
 $default_types_conversion{'before_defline'} = \&_convert_def_item_type;
 
-sub _convert_table_definition_type($$$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $element = shift;
-  my $content = shift;
+sub _convert_table_definition_type($$$$) {
+  my ($self, $type, $element, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -7808,12 +7842,8 @@ $default_types_conversion{'inter_item'}
                                   = \&_convert_table_definition_type;
 
 # Function for converting special output units
-sub _convert_special_unit_type($$$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $output_unit = shift;
-  my $content = shift;
+sub _convert_special_unit_type($$$$) {
+  my ($self, $type, $output_unit, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -7850,7 +7880,7 @@ sub _convert_special_unit_type($$$$)
   $result .= ">\n";
   if ($self->get_conf('HEADERS')
       # first in page
-      or (defined($output_unit->{'unit_filename'})
+      or (exists($output_unit->{'unit_filename'})
           and $self->count_elements_in_filename('current',
                              $output_unit->{'unit_filename'}) == 1)) {
     $result .= &{$self->formatting_function('format_navigation_header')}($self,
@@ -7879,12 +7909,8 @@ $default_output_units_conversion{'special_unit'}
 # module (in _prepare_conversion_units), it's not a tree element (created
 # by the parser).
 # $CONTENT is the contents of the output unit, already converted.
-sub _convert_unit_type($$$$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $output_unit = shift;
-  my $content = shift;
+sub _convert_unit_type($$$$) {
+  my ($self, $type, $output_unit, $content) = @_;
 
   $content = '' if (!defined($content));
 
@@ -7892,11 +7918,21 @@ sub _convert_unit_type($$$$)
     return $content;
   }
   my $result = '';
-  if (not $output_unit->{'tree_unit_directions'}
-      or not $output_unit->{'tree_unit_directions'}->{'prev'}) {
-    $result .= $self->get_info('title_titlepage');
-    if (not $output_unit->{'tree_unit_directions'}
-        or not $output_unit->{'tree_unit_directions'}->{'next'}) {
+  if (not exists($output_unit->{'tree_unit_directions'})
+      or not exists($output_unit->{'tree_unit_directions'}->{'prev'})) {
+    my $global_commands;
+
+    my $document = $self->get_info('document');
+    if (defined($document)) {
+      $global_commands = $document->global_commands_information();
+    }
+
+    if (!(defined($global_commands)
+          and exists($global_commands->{'maketitle'}))) {
+      $result .= $self->get_info('title_titlepage');
+    }
+    if (not exists($output_unit->{'tree_unit_directions'})
+        or not exists($output_unit->{'tree_unit_directions'}->{'next'})) {
       # only one unit, use simplified formatting
       $result .= $content;
       # if there is one unit it also means that there is no formatting
@@ -7917,7 +7953,7 @@ sub _convert_unit_type($$$$)
   }
   $result .= $content;
   my $unit_command;
-  if ($output_unit->{'unit_command'}) {
+  if (exists($output_unit->{'unit_command'})) {
     $unit_command = $output_unit->{'unit_command'};
   }
   $result .= &{$self->formatting_function('format_element_footer')}($self, $type,
@@ -7928,24 +7964,23 @@ sub _convert_unit_type($$$$)
 
 $default_output_units_conversion{'unit'} = \&_convert_unit_type;
 
-sub _contents_shortcontents_in_title($)
-{
+sub _contents_shortcontents_in_title($) {
   my $self = shift;
 
   my $result = '';
 
   my $document = $self->get_info('document');
   my $sections_list;
-  if ($document) {
+  if (defined($document)) {
     $sections_list = $document->sections_list();
   }
 
-  if ($sections_list
+  if (defined($sections_list)
       and scalar(@{$sections_list}) > 1
       and $self->get_conf('CONTENTS_OUTPUT_LOCATION') eq 'after_title') {
     foreach my $cmdname ('shortcontents', 'contents') {
       if ($self->get_conf($cmdname)) {
-        my $contents_text = $self->_contents_inline_element($cmdname, undef);
+        my $contents_text = _contents_inline_element($self, $cmdname, undef);
         if ($contents_text ne '') {
           $result .= $contents_text;
           my $rule = $self->get_conf('DEFAULT_RULE');
@@ -7959,26 +7994,73 @@ sub _contents_shortcontents_in_title($)
   return $result;
 }
 
+sub _format_maketile($$) {
+  my ($self, $document) = @_;
+
+  my $document_info
+    = Texinfo::Convert::Utils::get_document_documentinfo($document);
+
+  if (defined($document_info)) {
+    my @contents;
+    my $titlepage_text
+      = $self->html_attribute_class('div', ['maketitle-titlepage']).">\n";
+    foreach my $cmdname ('title', 'subtitle', 'author') {
+      if (exists($document_info->{$cmdname})) {
+        push @contents, @{$document_info->{$cmdname}};
+      }
+    }
+    my $element = Texinfo::TreeElement::new({'contents' => \@contents});
+    # we do not need to collect the author commands in documentinfo, so
+    # we use a little trick to initialize the authors number to -1
+    # to mean that we are in documentinfo
+    _open_quotation_titlepage_stack($self, -1);
+    my $quotation_titlepage_nr = $self->get_shared_conversion_state('quotation',
+                                                  'quotation_titlepage_stack');
+    $titlepage_text .= $self->convert_tree($element, 'format maketitle');
+    $quotation_titlepage_nr--;
+    $self->set_shared_conversion_state('quotation',
+                                       'quotation_titlepage_stack',
+                                       $quotation_titlepage_nr);
+    $titlepage_text .= "</div>\n";
+    return $titlepage_text;
+  }
+  return undef;
+}
+
 # Convert @titlepage.  Falls back to simpletitle.
-sub _default_format_titlepage($)
-{
+sub _default_format_titlepage($) {
   my $self = shift;
 
   my $titlepage_text;
   my $global_commands;
 
   my $document = $self->get_info('document');
-  if ($document) {
+  if (defined($document)) {
     $global_commands = $document->global_commands_information();
   }
 
-  if ($global_commands and $global_commands->{'titlepage'}) {
-    $titlepage_text = $self->convert_tree({'contents'
-               => $global_commands->{'titlepage'}->{'contents'}},
+  if (defined($global_commands) and exists($global_commands->{'titlepage'})) {
+    # we do not need to collect the author commands in titlepage, so
+    # we use a little trick to initialize the authors number to -1
+    # to mean that we are in titlepage
+    _open_quotation_titlepage_stack($self, -1);
+    $titlepage_text = $self->convert_tree(
+      Texinfo::TreeElement::new(
+       {'contents' => $global_commands->{'titlepage'}->{'contents'}}),
                                           'convert titlepage');
+    my $quotation_titlepage_nr = $self->get_shared_conversion_state('quotation',
+                                                  'quotation_titlepage_stack');
+    $quotation_titlepage_nr--;
+    $self->set_shared_conversion_state('quotation',
+                                       'quotation_titlepage_stack',
+                                       $quotation_titlepage_nr);
+  } elsif (defined($global_commands)
+           and exists($global_commands->{'maketitle'})
+           and defined($document)) {
+    $titlepage_text = _format_maketile($self, $document);
   } else {
     my $simpletitle_tree = $self->get_info('simpletitle_tree');
-    if ($simpletitle_tree) {
+    if (defined($simpletitle_tree)) {
       my $simpletitle_command_name
        = $self->get_info('simpletitle_command_name');
       my $title_text
@@ -7998,12 +8080,11 @@ sub _default_format_titlepage($)
       $result .= $rule."\n";
     }
   }
-  $result .= $self->_contents_shortcontents_in_title();
+  $result .= _contents_shortcontents_in_title($self);
   return $result;
 }
 
-sub _default_format_title_titlepage($)
-{
+sub _default_format_title_titlepage($) {
   my $self = shift;
 
   if ($self->get_conf('SHOW_TITLE')) {
@@ -8012,7 +8093,7 @@ sub _default_format_title_titlepage($)
     } else {
       my $result = '';
       my $simpletitle_tree = $self->get_info('simpletitle_tree');
-      if ($simpletitle_tree) {
+      if (defined($simpletitle_tree)) {
         my $simpletitle_command_name
               = $self->get_info('simpletitle_command_name');
         my $title_text
@@ -8023,7 +8104,7 @@ sub _default_format_title_titlepage($)
                                               $simpletitle_command_name,
                             [$simpletitle_command_name], $title_text, 0);
       }
-      $result .= $self->_contents_shortcontents_in_title();
+      $result .= _contents_shortcontents_in_title($self);
       return $result;
     }
   }
@@ -8031,39 +8112,36 @@ sub _default_format_title_titlepage($)
 }
 
 # for output units, both normal and special
-sub _default_format_element_footer($$$$;$)
-{
-  my $self = shift;
-  my $type = shift;
-  my $unit = shift;
-  my $content = shift;
-  my $command = shift;
+sub _default_format_element_footer($$$$;$) {
+  my ($self, $type, $output_unit, $content, $command) = @_;
 
   my $result = '';
-  my $is_top = $self->unit_is_top_output_unit($unit);
-  my $next_is_top = ($unit->{'tree_unit_directions'}->{'next'}
+  my $is_top = $self->unit_is_top_output_unit($output_unit);
+  my $next_is_top = (exists($output_unit->{'tree_unit_directions'}->{'next'})
                      and $self->unit_is_top_output_unit(
-                            $unit->{'tree_unit_directions'}->{'next'}));
-  my $next_is_special = (defined($unit->{'tree_unit_directions'}->{'next'})
-               and defined($unit->{'tree_unit_directions'}->{'next'}
+                            $output_unit->{'tree_unit_directions'}->{'next'}));
+  my $next_is_special
+      = (exists($output_unit->{'tree_unit_directions'}->{'next'})
+         and exists($output_unit->{'tree_unit_directions'}->{'next'}
                                                             ->{'unit_type'})
-               and $unit->{'tree_unit_directions'}->{'next'}
+         and $output_unit->{'tree_unit_directions'}->{'next'}
                                        ->{'unit_type'} eq 'special_unit');
 
-  my $end_page = (!$unit->{'tree_unit_directions'}->{'next'}
-       or (defined($unit->{'unit_filename'})
-           and $unit->{'unit_filename'}
-               ne $unit->{'tree_unit_directions'}->{'next'}->{'unit_filename'}
+  my $is_end_page = (!exists($output_unit->{'tree_unit_directions'}->{'next'})
+       or (exists($output_unit->{'unit_filename'})
+           and $output_unit->{'unit_filename'}
+               ne $output_unit->{'tree_unit_directions'}->{'next'}
+                                                  ->{'unit_filename'}
            and $self->count_elements_in_filename('remaining',
-                         $unit->{'unit_filename'}) == 1));
+                         $output_unit->{'unit_filename'}) == 1));
 
-  my $is_special = (defined($unit->{'unit_type'})
-                    and $unit->{'unit_type'} eq 'special_unit');
+  my $is_special = (defined($output_unit->{'unit_type'})
+                    and $output_unit->{'unit_type'} eq 'special_unit');
 
   my $split = $self->get_conf('SPLIT');
-  if (($end_page or $next_is_top or $next_is_special or $is_top)
+  if (($is_end_page or $next_is_top or $next_is_special or $is_top)
        and $self->get_conf('VERTICAL_HEAD_NAVIGATION')
-       and (!$split or $split ne 'node'
+       and (!defined($split) or $split ne 'node'
             or $self->get_conf('HEADERS') or $is_special or $is_top)) {
    $result .= "</td>
 </tr>
@@ -8072,7 +8150,7 @@ sub _default_format_element_footer($$$$;$)
 
   my $buttons;
 
-  if ($end_page) {
+  if ($is_end_page) {
     my $closed_strings = $self->close_registered_sections_level(
                                             $self->current_filename(), 0);
     $result .= join('', @{$closed_strings});
@@ -8083,17 +8161,17 @@ sub _default_format_element_footer($$$$;$)
     if (($is_top or $is_special)
         and ($split or !$self->get_conf('MONOLITHIC'))
         and (($self->get_conf('HEADERS')
-              or ($split and $split ne 'node')))) {
+              or (defined($split) and $split ne 'node')))) {
       if ($is_top) {
         $buttons = $self->get_conf('TOP_FOOTER_BUTTONS');
       } else {
         $buttons = $self->get_conf('MISC_BUTTONS');
       }
-    } elsif ($split and $split eq 'section') {
+    } elsif (defined($split) and $split eq 'section') {
       $buttons = $self->get_conf('SECTION_FOOTER_BUTTONS');
-    } elsif ($split and $split eq 'chapter') {
+    } elsif (defined($split) and $split eq 'chapter') {
       $buttons = $self->get_conf('CHAPTER_FOOTER_BUTTONS');
-    } elsif ($split and $split eq 'node') {
+    } elsif (defined($split) and $split eq 'node') {
       if ($self->get_conf('HEADERS')) {
         my $no_footer_word_count;
         if ($self->get_conf('WORDS_IN_PAGE')) {
@@ -8126,10 +8204,11 @@ sub _default_format_element_footer($$$$;$)
   # NOTE the following condition is almost a duplication of the
   # condition appearing in end_page except that the file counter
   # needs not to be 1
-  if (!$unit->{'tree_unit_directions'}->{'next'}
-      or (defined($unit->{'unit_filename'})
-          and $unit->{'unit_filename'}
-           ne $unit->{'tree_unit_directions'}->{'next'}->{'unit_filename'})) {
+  if (!exists($output_unit->{'tree_unit_directions'}->{'next'})
+      or (exists($output_unit->{'unit_filename'})
+          and $output_unit->{'unit_filename'}
+           ne $output_unit->{'tree_unit_directions'}->{'next'}
+                          ->{'unit_filename'})) {
     my $footnotestyle = $self->get_conf('footnotestyle');
     if (!defined($footnotestyle) or $footnotestyle ne 'separate') {
       $result
@@ -8137,16 +8216,17 @@ sub _default_format_element_footer($$$$;$)
     }
   }
 
-  if ($buttons or !$end_page or $self->get_conf('PROGRAM_NAME_IN_FOOTER')) {
+  if ($buttons or !$is_end_page
+      or $self->get_conf('PROGRAM_NAME_IN_FOOTER')) {
     my $rule;
     my $split = $self->get_conf('SPLIT');
-    if (!$end_page and ($is_top or $next_is_top or ($next_is_special
+    if (!$is_end_page and ($is_top or $next_is_top or ($next_is_special
                                                     and !$is_special))) {
       $rule = $self->get_conf('BIG_RULE');
     } elsif (!$buttons or $is_top or $is_special
-             or ($end_page and $split
+             or ($is_end_page and defined($split)
                  and ($split eq 'chapter' or $split eq 'section'))
-             or ($split and $split eq 'node'
+             or (defined($split) and $split eq 'node'
                  and $self->get_conf('HEADERS'))) {
       $rule = $self->get_conf('DEFAULT_RULE');
     }
@@ -8155,7 +8235,8 @@ sub _default_format_element_footer($$$$;$)
 
   if ($buttons) {
     my $cmdname;
-    $cmdname = $command->{'cmdname'} if ($command and $command->{'cmdname'});
+    $cmdname = $command->{'cmdname'} if (defined($command)
+                                         and exists($command->{'cmdname'}));
     $result .= &{$self->formatting_function('format_navigation_panel')}($self,
                                                     $buttons, $cmdname, $command);
   }
@@ -8166,92 +8247,83 @@ sub _default_format_element_footer($$$$;$)
 # is not done within the document formatting flow, but the formatted
 # output may still end up in the document.  In particular for
 # command_text() which caches its computations.
-sub _new_document_context($$;$$)
-{
-  my $self = shift;
-  my $context = shift;
-  my $document_global_context = shift;
-  my $block_command = shift;
+sub _new_document_context($$;$$$) {
+  my ($self, $context, $context_type, $document_global_context,
+      $block_command) = @_;
 
-  push @{$self->{'document_context'}},
-          {'context' => $context,
+  my $doc_context =
+         {'context' => $context,
            'formatting_context' => [{'context_name' => '_format'}],
            'composition_context' => [''],
            'preformatted_context' => [0],
            'inside_preformatted' => 0,
-           'monospace' => [0],
            'document_global_context' => $document_global_context,
            'block_commands' => [],
           };
+
   if (defined($document_global_context)) {
-    $self->{'document_global_context'}++;
+    $self->{'document_global_context_counter'}++;
   }
+
+  if (defined($context_type) and ($context_type & $CTXF_code)) {
+    $doc_context->{'monospace'} = [1];
+  } else {
+    $doc_context->{'monospace'} = [0];
+  }
+
   if (defined($block_command)) {
-    push @{$self->{'document_context'}->[-1]->{'block_commands'}},
+    push @{$doc_context->{'block_commands'}},
             $block_command;
   }
+
+  if (defined($context_type) and ($context_type & $CTXF_string)) {
+    $doc_context->{'string'}++;
+  }
+  push @{$self->{'document_context'}}, $doc_context;
 }
 
-sub _pop_document_context($)
-{
+sub _pop_document_context($) {
   my $self = shift;
 
   my $context = pop @{$self->{'document_context'}};
   if (defined($context->{'document_global_context'})) {
-    $self->{'document_global_context'}--;
+    $self->{'document_global_context_counter'}--;
   }
 }
 
-sub _set_code_context($$)
-{
+sub _set_string_context($) {
   my $self = shift;
-  my $code = shift;
-  push @{$self->{'document_context'}->[-1]->{'monospace'}}, $code;
-}
 
-sub _pop_code_context($)
-{
-  my $self = shift;
-  pop @{$self->{'document_context'}->[-1]->{'monospace'}};
-}
-
-sub _set_string_context($)
-{
-  my $self = shift;
   $self->{'document_context'}->[-1]->{'string'}++;
 }
 
-sub _unset_string_context($)
-{
+sub _unset_string_context($) {
   my $self = shift;
+
   $self->{'document_context'}->[-1]->{'string'}--;
 }
 
-sub _set_raw_context($)
-{
+sub _set_raw_context($) {
   my $self = shift;
+
   $self->{'document_context'}->[-1]->{'raw'}++;
 }
 
-sub _unset_raw_context($)
-{
+sub _unset_raw_context($) {
   my $self = shift;
+
   $self->{'document_context'}->[-1]->{'raw'}--;
 }
 
-sub _set_multiple_conversions($$)
-{
-  my $self = shift;
-  my $multiple_pass = shift;
+sub _set_multiple_conversions($$) {
+  my ($self, $multiple_pass) = @_;
 
-  $self->{'multiple_conversions'}++;
   push @{$self->{'multiple_pass'}}, $multiple_pass;
 }
 
-sub _unset_multiple_conversions($)
-{
+sub _unset_multiple_conversions($) {
   my $self = shift;
-  $self->{'multiple_conversions'}--;
+
   pop @{$self->{'multiple_pass'}};
 }
 
@@ -8260,8 +8332,9 @@ my %customizable_file_id_setting_references;
 foreach my $customized_reference ('external_target_split_name',
                 'external_target_non_split_name',
                 'label_target_name', 'node_file_name',
-                'sectioning_command_target_name', 'unit_file_name',
-                'special_unit_target_file_name') {
+                'redirection_file_names',
+                'sectioning_command_target_name',
+                'special_unit_target_file_name', 'unit_file_name') {
   $customizable_file_id_setting_references{$customized_reference} = 1;
 }
 
@@ -8304,39 +8377,38 @@ foreach my $customized_reference ('external_target_split_name',
   'shortcontents' => \&_default_format_special_body_shortcontents,
 );
 
-sub _reset_unset_no_arg_commands_formatting_context($$$$;$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $reset_context = shift;
-  my $ref_context = shift;
-  my $translate = shift;
+# $RESET_CONTEXT is the context being set or reset.
+# $REF_CONTEXT is the context that should be used for defaults, if
+#              defined and there is no information for $CMDNAME $RESET_CONTEXT.
+#              In that case, 'unset' should exist for $RESET_CONTEXT.
+sub _reset_unset_no_arg_commands_formatting_context($$$$;$) {
+  my ($self, $cmdname, $reset_context, $ref_context, $translate) = @_;
 
-  # should never happen as unset is set at configuration
-  if (!defined ($self->{'no_arg_commands_formatting'}->{$cmdname}->{$reset_context})) {
-    $self->{'no_arg_commands_formatting'}->{$cmdname}->{$reset_context} = {};
-    $self->{'no_arg_commands_formatting'}->{$cmdname}->{$reset_context}->{'unset'} = 1;
-  }
-  my $no_arg_command_context
-     = $self->{'no_arg_commands_formatting'}->{$cmdname}->{$reset_context};
-  if (defined($ref_context)) {
-    if ($no_arg_command_context->{'unset'}) {
-      foreach my $key (keys(%{$self->{'no_arg_commands_formatting'}->{$cmdname}->{$ref_context}})) {
-        # both 'translated_converted' and (possibly translated) 'text' are
-        # reused
-        $no_arg_command_context->{$key}
-          = $self->{'no_arg_commands_formatting'}->{$cmdname}->{$ref_context}->{$key}
-      }
+  my $conversion_contexts = $self->{'no_arg_commands_formatting'}->{$cmdname};
+
+  # should never happen as unset is set at initialization in that case
+  #if (!exists($conversion_contexts->{$reset_context})) {
+  #  die "Non-existing no_arg_commands_formatting $cmdname $reset_context";
+  #}
+  my $no_arg_command_context = $conversion_contexts->{$reset_context};
+
+  if (defined($ref_context) and exists($no_arg_command_context->{'unset'})) {
+    foreach my $key (keys(%{$conversion_contexts->{$ref_context}})) {
+      # If present, both 'translated_converted' and (possibly translated)
+      # 'text' are referred to.
+      # In case of 'text', if 'translated_tree' is referred to and
+      # $translate is set, the 'text' will be replaced just below.
+      $no_arg_command_context->{$key}
+        = $conversion_contexts->{$ref_context}->{$key};
     }
   }
   if ($translate
-      and $no_arg_command_context->{'translated_tree'}
-      and not defined($no_arg_command_context->{'translated_converted'})) {
+      and exists($conversion_contexts->{'translated_tree'})
+      and not exists($no_arg_command_context->{'translated_converted'})) {
     my $translated_tree
-      = $no_arg_command_context->{'translated_tree'};
+      = $conversion_contexts->{'translated_tree'};
     my $translation_result;
-    my $explanation
-       = "Translated NO ARG \@$cmdname ctx $reset_context";
+    my $explanation = "Translated NO ARG \@$cmdname ctx $reset_context";
     my $context_str = "Tr $cmdname ctx $reset_context";
     if ($reset_context eq 'normal') {
       $translation_result
@@ -8344,32 +8416,27 @@ sub _reset_unset_no_arg_commands_formatting_context($$$$;$)
     } elsif ($reset_context eq 'preformatted') {
       # there does not seems to be anything simpler...
       my $preformatted_cmdname = 'example';
-      $self->_new_document_context($context_str);
+      _new_document_context($self, $context_str);
       _open_command_update_context($self, $preformatted_cmdname);
       $translation_result
         = $self->convert_tree($translated_tree, $explanation);
       _convert_command_update_context($self, $preformatted_cmdname);
-      $self->_pop_document_context();
+      _pop_document_context($self);
     } elsif ($reset_context eq 'string') {
-      $self->_new_document_context($context_str);
-      _set_string_context($self);
+      _new_document_context($self, $context_str, $CTXF_string);
       $translation_result = $self->convert_tree($translated_tree,
                                                 $explanation);
-      $self->_pop_document_context();
+      _pop_document_context($self);
     } elsif ($reset_context eq 'css_string') {
       $translation_result = $self->html_convert_css_string($translated_tree,
                                                            $context_str);
     }
-    $no_arg_command_context->{'text'}
-      = $translation_result;
+    $no_arg_command_context->{'text'} = $translation_result;
   }
 }
 
-sub _complete_no_arg_commands_formatting($$;$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  my $translate = shift;
+sub _complete_no_arg_commands_formatting($$;$) {
+  my ($self, $cmdname, $translate) = @_;
 
   _reset_unset_no_arg_commands_formatting_context($self, $cmdname,
                                             'normal', undef, $translate);
@@ -8382,9 +8449,9 @@ sub _complete_no_arg_commands_formatting($$;$)
 }
 
 # transform <hr> to <hr/>
-sub _xhtml_re_close_lone_element($)
-{
+sub _xhtml_re_close_lone_element($) {
   my $element = shift;
+
   if ($element =~ /\/\s*>$/) {
     # already a closed lone element
     return $element;
@@ -8401,10 +8468,9 @@ my %htmlxref_entries = (
 );
 
 # $FILES is an array reference of file names binary strings.
-sub _parse_htmlxref_files($$)
-{
-  my $self = shift;
-  my $files = shift;
+sub _parse_htmlxref_files($$) {
+  my ($self, $files) = @_;
+
   my $htmlxref = {};
 
   foreach my $file (@$files) {
@@ -8428,15 +8494,16 @@ sub _parse_htmlxref_files($$)
     }
     my $line_nr = 0;
     my %variables;
-    while (my $hline = <HTMLXREF>) {
-      my $line = $hline;
+    while (1) {
+      my $hline = <HTMLXREF>;
+      last if (!defined($hline));
+      #my $line = $hline;
       $line_nr++;
-      next if $hline =~ /^\s*#/;
-      #$hline =~ s/[#]\s.*//;
       $hline =~ s/^\s*//;
-      next if $hline =~ /^\s*$/;
+      next if $hline =~ /^#/;
+      next if $hline =~ /^$/;
       chomp ($hline);
-      if ($hline =~ s/^\s*(\w+)\s*=\s*//) {
+      if ($hline =~ s/^(\w+)\s*=\s*//) {
         # handle variables
         my $var = $1;
         my $re = join '|', map { quotemeta $_ } keys %variables;
@@ -8448,12 +8515,12 @@ sub _parse_htmlxref_files($$)
       my @htmlxref = split /\s+/, $hline;
       my $manual = shift @htmlxref;
       my $split_or_mono = shift @htmlxref;
-      #print STDERR "$split_or_mono $Texi2HTML::Config::htmlxref_entries{$split_or_mono} $line_nr\n";
+      #print STDERR "$fname: $line_nr: $manual $split_or_mono\n";
       if (!defined($split_or_mono)) {
         $self->converter_line_warn(__("missing type"),
                  {'file_name' => $fname, 'line_nr' => $line_nr});
         next;
-      } elsif (!defined($htmlxref_entries{$split_or_mono})) {
+      } elsif (!exists($htmlxref_entries{$split_or_mono})) {
         $self->converter_line_warn(sprintf(__("unrecognized type: %s"),
                                         $split_or_mono),
                     {'file_name' => $fname, 'line_nr' => $line_nr});
@@ -8467,8 +8534,10 @@ sub _parse_htmlxref_files($$)
       #       __("missing %s URL prefix for `%s'"), $split_or_mono, $manual),
       #           {'file_name' => $fname, 'line_nr' => $line_nr});
       #}
-      next if ($htmlxref->{$manual}
-               and defined($htmlxref->{$manual}->{$split_or_mono}));
+
+      # keep previously set value
+      next if (exists($htmlxref->{$manual})
+               and exists($htmlxref->{$manual}->{$split_or_mono}));
 
       if (defined($href)) { # substitute 'variables'
         my $re = join '|', map { quotemeta $_ } keys %variables;
@@ -8476,9 +8545,11 @@ sub _parse_htmlxref_files($$)
                                                       : "\${$1}"/ge;
         $href =~ s/\/*$// if ($split_or_mono ne 'mono');
       } else {
+        # Store empty text instead of undef, such that exists can safely
+        # be used.
         $href = '';
       }
-      $htmlxref->{$manual} = {} if (!$htmlxref->{$manual});
+      $htmlxref->{$manual} = {} if (!exists($htmlxref->{$manual}));
       $htmlxref->{$manual}->{$split_or_mono} = $href;
     }
     if (!close (HTMLXREF)) {
@@ -8495,8 +8566,8 @@ sub _parse_htmlxref_files($$)
   return $htmlxref;
 }
 
-sub _load_htmlxref_files {
-  my ($self) = @_;
+sub _load_htmlxref_files($) {
+  my $self = shift;
 
   my $deprecated_dirs = $self->{'deprecated_config_directories'};
 
@@ -8518,7 +8589,7 @@ sub _load_htmlxref_files {
           $htmlxref_file_name));
     }
   } else {
-    my @htmlxref_dirs = ();
+    my @htmlxref_dirs;
     if ($self->get_conf('TEST')) {
       my $curdir = File::Spec->curdir();
       # to have reproducible tests, do not use system or user
@@ -8527,13 +8598,14 @@ sub _load_htmlxref_files {
 
       if ($Texinfo::ModulePath::texinfo_uninstalled) {
         unshift @htmlxref_dirs, join('/', (
-          $Texinfo::ModulePath::top_srcdir, 'tp', 't', 'input_files'));
+          $Texinfo::ModulePath::t2a_srcdir, 'perl', 't', 'input_files'));
       }
     } elsif ($self->get_conf('TEXINFO_LANGUAGE_DIRECTORIES')
        and scalar(@{$self->get_conf('TEXINFO_LANGUAGE_DIRECTORIES')}) > 0) {
       @htmlxref_dirs = @{$self->get_conf('TEXINFO_LANGUAGE_DIRECTORIES')};
     }
-    unshift @htmlxref_dirs, '.';
+
+    my $cnf_directory_name;
 
     # no htmlxref for tests, unless explicitly specified
     if ($self->get_conf('TEST')) {
@@ -8542,35 +8614,98 @@ sub _load_htmlxref_files {
       } else {
         $htmlxref_file_name = undef;
       }
-    } elsif (defined($self->get_conf('HTMLXREF_FILE'))) {
-      $htmlxref_file_name = $self->get_conf('HTMLXREF_FILE');
+    } else {
+      $cnf_directory_name = 'htmlxref.d';
+      if (defined($self->get_conf('HTMLXREF_FILE'))) {
+        $htmlxref_file_name = $self->get_conf('HTMLXREF_FILE');
+      }
     }
 
+    my ($encoded_htmlxref_file_name, $htmlxref_file_encoding);
+    # encode file name and handle specific cases for the main htmlxref file
+    # without search in directories.
     if (defined($htmlxref_file_name)) {
-      my ($encoded_htmlxref_file_name, $htmlxref_file_encoding)
+      ($encoded_htmlxref_file_name, $htmlxref_file_encoding)
         = $self->encoded_output_file_name($htmlxref_file_name);
-      my ($htmlxref_files_array_ref, $deprecated_dirs_used)
-        = Texinfo::Common::locate_file_in_dirs($encoded_htmlxref_file_name,
-                                               \@htmlxref_dirs, 1,
-                                               $deprecated_dirs);
-      if (defined($htmlxref_files_array_ref)) {
-        @htmlxref_files = @$htmlxref_files_array_ref;
-
-        if (defined($deprecated_dirs_used)) {
-          foreach my $dir (@$deprecated_dirs_used) {
-            my $encoding = $self->get_conf('COMMAND_LINE_ENCODING');
-            my ($dir_name, $replacement_dir);
-            if (defined($encoding)) {
-              $dir_name = decode($encoding, $dir);
-              $replacement_dir = decode($encoding, $deprecated_dirs->{$dir})
-            } else {
-              $dir_name = $dir;
-              $replacement_dir = $deprecated_dirs->{$dir};
-            }
-            $self->converter_document_warn(sprintf(__(
-                      "%s directory is deprecated. Use %s instead"),
-                             $dir_name, $replacement_dir));
+      if (File::Spec->file_name_is_absolute($encoded_htmlxref_file_name)) {
+        if (-e $encoded_htmlxref_file_name and -r $encoded_htmlxref_file_name) {
+          push @htmlxref_files, $encoded_htmlxref_file_name;
+        }
+        $htmlxref_file_name = undef;
+      } else {
+        my ($volume, $path_directories, $file)
+          = File::Spec->splitpath($htmlxref_file_name);
+        my @path_directories = File::Spec->splitdir($path_directories);
+        # do not search in directories if the file name already contains
+        # directories.
+        if (scalar(@path_directories) > 0) {
+          if (-e $encoded_htmlxref_file_name
+              and -r $encoded_htmlxref_file_name) {
+            push @htmlxref_files, $encoded_htmlxref_file_name;
           }
+          $htmlxref_file_name = undef;
+        }
+      }
+    }
+
+    # now search in directories
+    if (defined($htmlxref_file_name) or defined($cnf_directory_name)) {
+      my ($encoded_cnf_directory_name, $cnf_directory_encoding);
+      if (defined($cnf_directory_name)) {
+        ($encoded_cnf_directory_name, $cnf_directory_encoding)
+          = $self->encoded_output_file_name($cnf_directory_name);
+      }
+
+      my $deprecated_dirs_used;
+      foreach my $dir (@htmlxref_dirs) {
+        next unless (-d $dir);
+        my $deprecated_dir_set = 0;
+        if (defined($htmlxref_file_name)) {
+          my $possible_file = "$dir/$encoded_htmlxref_file_name";
+          if (-e $possible_file and -r $possible_file) {
+            if (defined($deprecated_dirs) and $deprecated_dirs->{$dir}) {
+              $deprecated_dirs_used = [] if (!defined($deprecated_dirs_used));
+              push @$deprecated_dirs_used, $dir;
+              $deprecated_dir_set = 1;
+            }
+            push (@htmlxref_files, $possible_file);
+          }
+        }
+        if (defined($cnf_directory_name)) {
+          my $cnf_dir = "$dir/$encoded_cnf_directory_name";
+          if (-d $cnf_dir) {
+            my $file_found = 0;
+            # the internal simple quotes are for the case of spaces in $cnf_dir.
+            my @possible_files = glob("'$cnf_dir/*.cnf'");
+            foreach my $possible_file (sort(@possible_files)) {
+              if (-e $possible_file and -r $possible_file) {
+                push (@htmlxref_files, $possible_file);
+                $file_found = 1;
+              }
+            }
+            if (!$deprecated_dir_set and $file_found
+                and $deprecated_dirs and $deprecated_dirs->{$dir}) {
+              $deprecated_dirs_used = [] if (!defined($deprecated_dirs_used));
+              push @$deprecated_dirs_used, $dir;
+              $deprecated_dir_set = 1;
+            }
+          }
+        }
+      }
+      if (defined($deprecated_dirs_used)) {
+        foreach my $dir (@$deprecated_dirs_used) {
+          my $encoding = $self->get_conf('COMMAND_LINE_ENCODING');
+          my ($dir_name, $replacement_dir);
+          if (defined($encoding)) {
+            $dir_name = decode($encoding, $dir);
+            $replacement_dir = decode($encoding, $deprecated_dirs->{$dir})
+          } else {
+            $dir_name = $dir;
+            $replacement_dir = $deprecated_dirs->{$dir};
+          }
+          $self->converter_document_warn(sprintf(__(
+                    "%s directory is deprecated. Use %s instead"),
+                           $dir_name, $replacement_dir));
         }
       }
     }
@@ -8586,11 +8721,15 @@ sub _load_htmlxref_files {
 # converter state
 #
 #   No API
+#  all_directions          # determined parallelly in C
 #  deprecated_config_directories
 #
-#  output_init_conf
-#
 #     API exists
+#
+#   Get through converter set_global_document_commands with 'before'.  No
+#   specific API to set, but can use get_conf or force_conf in setup handler
+#  commands_init_conf
+#
 #  shared_conversion_state
 #   Set through the shared_conversion_state API (among others):
 #  explained_commands         # used only in an @-command conversion function
@@ -8618,6 +8757,11 @@ sub _load_htmlxref_files {
 #    API exists in Texinfo::Config for setting, not for getting
 #  stage_handlers
 #
+#   No API, but set by command-line and can be overriden by CSS
+#   change API functions
+#  files_css_import_lines
+#  files_css_rule_lines
+#
 #    API exists
 #  css_element_class_styles
 #  css_import_lines
@@ -8630,8 +8774,13 @@ sub _load_htmlxref_files {
 #  types_conversion
 #  types_open
 #
-#    API exists for setting, not for getting and used in commands_conversion
+#    API exists for setting, no need to access directly, accessed through
+#    no_arg_commands_formatting
 #  customized_no_arg_commands_formatting
+#
+#    API exists for setting (through customized_no_arg_commands_formatting
+#    for no_arg_commands_formatting), not for getting and used in
+#    commands_conversion
 #  no_arg_commands_formatting
 #  style_commands_formatting
 #
@@ -8653,7 +8802,7 @@ sub _load_htmlxref_files {
 #  associated_inline_content
 #
 #    API exists
-#  multiple_conversions
+#  multiple_pass
 #
 #    API exists
 #  targets         for directions.  Keys are elements references, values are
@@ -8703,18 +8852,17 @@ my %special_characters = (
   'non_breaking_space' => [$xml_named_entity_nbsp, '00A0'],
 );
 
-sub _XS_html_converter_initialize_beginning($)
-{
+sub _XS_html_converter_initialize_beginning($) {
 }
 
-sub _XS_html_converter_get_customization($$$$$$$$$$$$$$$$$$)
-{
+sub _XS_html_converter_get_customization($$$$$$$$$$$$$$$$$$$) {
 }
 
+# this allows to get some debugging output for the file without setting
+# the customization variable.
 my $debug;  # whether to print debugging output
 
-sub converter_initialize($)
-{
+sub converter_initialize($) {
   my $self = shift;
 
   # beginning of initialization done either in Perl or XS
@@ -8756,11 +8904,14 @@ sub converter_initialize($)
     }
 
     _load_htmlxref_files($self);
+    _prepare_css($self);
   }
 
   $self->{'output_units_conversion'} = {};
   my $customized_output_units_conversion
     = Texinfo::Config::GNUT_get_output_units_conversion();
+  $customized_output_units_conversion = {}
+    if (!defined($customized_output_units_conversion));
   foreach my $type (keys(%default_output_units_conversion)) {
     if (exists($customized_output_units_conversion->{$type})) {
       $self->{'output_units_conversion'}->{$type}
@@ -8772,7 +8923,10 @@ sub converter_initialize($)
   }
 
   $self->{'types_conversion'} = {};
-  my $customized_types_conversion = Texinfo::Config::GNUT_get_types_conversion();
+  my $customized_types_conversion
+    = Texinfo::Config::GNUT_get_types_conversion();
+  $customized_types_conversion = {}
+    if (!defined($customized_types_conversion));
   foreach my $type (keys(%default_types_conversion)) {
     if (exists($customized_types_conversion->{$type})) {
       $self->{'types_conversion'}->{$type}
@@ -8784,8 +8938,8 @@ sub converter_initialize($)
   }
 
   $self->{'types_open'} = {};
-  my $customized_types_open
-     = Texinfo::Config::GNUT_get_types_open();
+  my $customized_types_open = Texinfo::Config::GNUT_get_types_open();
+  $customized_types_open = {} if (!defined($customized_types_open));
   foreach my $type (keys(%default_types_conversion)) {
     if (exists($customized_types_open->{$type})) {
       $self->{'types_open'}->{$type}
@@ -8804,46 +8958,57 @@ sub converter_initialize($)
   foreach my $type (keys(%default_pre_class_types)) {
     $self->{'pre_class_types'}->{$type} = $default_pre_class_types{$type};
   }
-  my $customized_type_formatting
-    = Texinfo::Config::GNUT_get_types_formatting_info();
-  foreach my $type (keys(%$customized_type_formatting)) {
-    # Used in cvs.init.
-    $self->{'code_types'}->{$type}
-     = $customized_type_formatting->{$type}->{'code'};
-    $self->{'pre_class_types'}->{$type}
-     = $customized_type_formatting->{$type}->{'pre_class'};
+
+  my $customized_code_types = Texinfo::Config::GNUT_get_types_code_info();
+  if (defined($customized_code_types)) {
+    foreach my $type (keys(%$customized_code_types)) {
+      $self->{'code_types'}->{$type} = $customized_code_types->{$type};
+    }
+  }
+
+  my $customized_pre_class_types = Texinfo::Config::GNUT_get_types_pre_class();
+  if (defined($customized_pre_class_types)) {
+    foreach my $type (keys(%$customized_pre_class_types)) {
+      $self->{'pre_class_types'}->{$type}
+         = $customized_pre_class_types->{$type};
+    }
   }
 
   $self->{'upper_case_commands'} = {};
-  foreach my $command (keys(%default_upper_case_commands)) {
-    $self->{'upper_case_commands'}->{$command}
-     = $default_upper_case_commands{$command};
+  foreach my $cmdname (keys(%default_upper_case_commands)) {
+    $self->{'upper_case_commands'}->{$cmdname}
+     = $default_upper_case_commands{$cmdname};
   }
   my $customized_upper_case_commands
     = Texinfo::Config::GNUT_get_upper_case_commands_info();
-  foreach my $command (keys(%$customized_upper_case_commands)) {
-    $self->{'upper_case_commands'}->{$command}
-      = $customized_upper_case_commands->{$command};
+  if (defined($customized_upper_case_commands)) {
+    foreach my $cmdname (keys(%$customized_upper_case_commands)) {
+      $self->{'upper_case_commands'}->{$cmdname}
+        = $customized_upper_case_commands->{$cmdname};
+    }
   }
 
   $self->{'commands_conversion'} = {};
   my $customized_commands_conversion
      = Texinfo::Config::GNUT_get_commands_conversion();
-  foreach my $command (keys(%line_commands), keys(%brace_commands),
+  $customized_commands_conversion = {}
+    if (!defined($customized_commands_conversion));
+  foreach my $cmdname (keys(%line_commands), keys(%brace_commands),
      keys (%block_commands), keys(%nobrace_commands)) {
-    if (exists($customized_commands_conversion->{$command})) {
-      $self->{'commands_conversion'}->{$command}
-          = $customized_commands_conversion->{$command};
+    if (exists($customized_commands_conversion->{$cmdname})) {
+      $self->{'commands_conversion'}->{$cmdname}
+          = $customized_commands_conversion->{$cmdname};
     } else {
-      if ($self->get_conf('FORMAT_MENU') ne 'menu'
-           and ($command eq 'menu' or $command eq 'detailmenu')) {
-        $self->{'commands_conversion'}->{$command} = undef;
-      } elsif ($format_raw_commands{$command}
-               and !$self->{'expanded_formats'}->{$command}) {
-        $self->{'commands_conversion'}->{$command} = undef;
-      } elsif (exists($default_commands_conversion{$command})) {
-        $self->{'commands_conversion'}->{$command}
-           = $default_commands_conversion{$command};
+      my $format_menu = $self->get_conf('FORMAT_MENU');
+      if ($format_menu ne 'menu' and $format_menu ne 'menu_no_detailmenu'
+          and ($cmdname eq 'menu' or $cmdname eq 'detailmenu')) {
+        $self->{'commands_conversion'}->{$cmdname} = undef;
+      } elsif (exists($format_raw_commands{$cmdname})
+               and !$self->{'expanded_formats'}->{$cmdname}) {
+        $self->{'commands_conversion'}->{$cmdname} = undef;
+      } elsif (exists($default_commands_conversion{$cmdname})) {
+        $self->{'commands_conversion'}->{$cmdname}
+           = $default_commands_conversion{$cmdname};
       }
     }
   }
@@ -8851,44 +9016,45 @@ sub converter_initialize($)
   $self->{'commands_open'} = {};
   my $customized_commands_open
      = Texinfo::Config::GNUT_get_commands_open();
-  foreach my $command (keys(%line_commands), keys(%brace_commands),
+  $customized_commands_open = {} if (!defined($customized_commands_open));
+  foreach my $cmdname (keys(%line_commands), keys(%brace_commands),
      keys (%block_commands), keys(%nobrace_commands)) {
-    if (exists($customized_commands_open->{$command})) {
-      $self->{'commands_open'}->{$command}
-          = $customized_commands_open->{$command};
-    } elsif (exists($default_commands_open{$command})) {
-      $self->{'commands_open'}->{$command}
-           = $default_commands_open{$command};
+    if (exists($customized_commands_open->{$cmdname})) {
+      $self->{'commands_open'}->{$cmdname}
+          = $customized_commands_open->{$cmdname};
+    } elsif (exists($default_commands_open{$cmdname})) {
+      $self->{'commands_open'}->{$cmdname}
+           = $default_commands_open{$cmdname};
     }
   }
 
   # get all the customization
-  my %style_commands_customized_formatting_info = ();
-  foreach my $command (keys(%default_style_commands_formatting)) {
+  my %style_commands_customized_formatting_info;
+  foreach my $cmdname (keys(%default_style_commands_formatting)) {
     foreach my $context (@style_commands_contexts) {
       my $style_commands_formatting_info
-        = Texinfo::Config::GNUT_get_style_command_formatting($command, $context);
+        = Texinfo::Config::GNUT_get_style_command_formatting($cmdname, $context);
       if (defined($style_commands_formatting_info)) {
-        if (!$style_commands_customized_formatting_info{$command}) {
-          $style_commands_customized_formatting_info{$command} = {};
+        if (!exists($style_commands_customized_formatting_info{$cmdname})) {
+          $style_commands_customized_formatting_info{$cmdname} = {};
         }
-        $style_commands_customized_formatting_info{$command}->{$context}
+        $style_commands_customized_formatting_info{$cmdname}->{$context}
           = $style_commands_formatting_info;
       }
     }
   }
 
   $self->{'style_commands_formatting'} = {};
-  foreach my $command (keys(%default_style_commands_formatting)) {
-    $self->{'style_commands_formatting'}->{$command} = {};
+  foreach my $cmdname (keys(%default_style_commands_formatting)) {
+    $self->{'style_commands_formatting'}->{$cmdname} = {};
     foreach my $context (@style_commands_contexts) {
-      if ($style_commands_customized_formatting_info{$command}
-          and $style_commands_customized_formatting_info{$command}->{$context}) {
-        $self->{'style_commands_formatting'}->{$command}->{$context}
-          = $style_commands_customized_formatting_info{$command}->{$context};
-      } elsif (exists($default_style_commands_formatting{$command}->{$context})) {
-        $self->{'style_commands_formatting'}->{$command}->{$context}
-          = $default_style_commands_formatting{$command}->{$context};
+      if (exists($style_commands_customized_formatting_info{$cmdname})
+          and $style_commands_customized_formatting_info{$cmdname}->{$context}) {
+        $self->{'style_commands_formatting'}->{$cmdname}->{$context}
+          = $style_commands_customized_formatting_info{$cmdname}->{$context};
+      } elsif (exists($default_style_commands_formatting{$cmdname}->{$context})) {
+        $self->{'style_commands_formatting'}->{$cmdname}->{$context}
+          = $default_style_commands_formatting{$cmdname}->{$context};
       }
     }
   }
@@ -8912,7 +9078,7 @@ sub converter_initialize($)
     $self->{'accent_entities'}->{$accent_command} = [];
 
     my ($accent_command_entity, $accent_command_text_with_entities);
-    if ($customized_accent_entities{$accent_command}) {
+    if (exists($customized_accent_entities{$accent_command})) {
       ($accent_command_entity, $accent_command_text_with_entities)
         = @{$customized_accent_entities{$accent_command}};
     }
@@ -8940,14 +9106,14 @@ sub converter_initialize($)
   # get customization only at that point, as the defaults may be changed
   # with the encoding
   my $customized_no_arg_commands_formatting = {};
-  foreach my $command (keys(%{$default_no_arg_commands_formatting{'normal'}})) {
-    $customized_no_arg_commands_formatting->{$command} = {};
-    foreach my $context (@no_args_commands_contexts) {
+  foreach my $cmdname (keys(%{$default_no_arg_commands_formatting{'normal'}})) {
+    $customized_no_arg_commands_formatting->{$cmdname} = {};
+    foreach my $context (@no_args_commands_contexts, 'translated_to_convert') {
       my $no_arg_command_customized_formatting
-        = Texinfo::Config::GNUT_get_no_arg_command_formatting($command,
+        = Texinfo::Config::GNUT_get_no_arg_command_formatting($cmdname,
                                                               $context);
       if (defined($no_arg_command_customized_formatting)) {
-        $customized_no_arg_commands_formatting->{$command}->{$context}
+        $customized_no_arg_commands_formatting->{$cmdname}->{$context}
            = $no_arg_command_customized_formatting;
       }
     }
@@ -8959,16 +9125,19 @@ sub converter_initialize($)
   $self->{'file_id_setting'} = {};
   my $customized_file_id_setting_references
     = Texinfo::Config::GNUT_get_file_id_setting_references();
-  # first check the validity of the names
-  foreach my $customized_file_id_setting_ref
+  if (defined($customized_file_id_setting_references)) {
+    # first check the validity of the names
+    foreach my $custom_file_id_setting
        (sort(keys(%{$customized_file_id_setting_references}))) {
-    if (!$customizable_file_id_setting_references{$customized_file_id_setting_ref}) {
-      $self->converter_document_warn(
-                           sprintf(__("Unknown file and id setting function: %s"),
-                                   $customized_file_id_setting_ref));
-    } else {
-      $self->{'file_id_setting'}->{$customized_file_id_setting_ref}
-        = $customized_file_id_setting_references->{$customized_file_id_setting_ref};
+      if (!exists($customizable_file_id_setting_references{
+                                           $custom_file_id_setting})) {
+        $self->converter_document_warn(
+                       sprintf(__("Unknown file and id setting function: %s"),
+                               $custom_file_id_setting));
+      } else {
+        $self->{'file_id_setting'}->{$custom_file_id_setting}
+          = $customized_file_id_setting_references->{$custom_file_id_setting};
+      }
     }
   }
 
@@ -8976,13 +9145,17 @@ sub converter_initialize($)
        = Texinfo::Config::GNUT_get_formatting_references();
   # first check that all the customized_formatting_references
   # are in default_formatting_references
-  foreach my $customized_formatting_reference
+  if (defined($customized_formatting_references)) {
+    foreach my $custom_formatting_ref
        (sort(keys(%{$customized_formatting_references}))) {
-    if (!exists($default_formatting_references{$customized_formatting_reference})) {
-      $self->converter_document_warn(
-            sprintf(__("Unknown formatting function: %s"),
-                                          $customized_formatting_reference));
+      if (!exists($default_formatting_references{$custom_formatting_ref})) {
+        $self->converter_document_warn(
+              sprintf(__("Unknown formatting function: %s"),
+                                          $custom_formatting_ref));
+      }
     }
+  } else {
+    $customized_formatting_references = {};
   }
 
   $self->{'formatting_function'} = {};
@@ -8998,6 +9171,8 @@ sub converter_initialize($)
 
   my $customized_special_unit_info
     = Texinfo::Config::GNUT_get_special_unit_info();
+  $customized_special_unit_info = {}
+     if (!defined($customized_special_unit_info));
 
   $self->{'special_unit_info'} = {};
   foreach my $type (keys(%default_special_unit_info)) {
@@ -9016,22 +9191,24 @@ sub converter_initialize($)
     }
   }
 
-  $self->{'translated_special_unit_info'} = {};
+  # Note that with XS this information is not actually used, as
+  # it is only accessed through functions that are overriden
+  $self->{'translated_special_unit_info_texinfo'} = {};
+  $self->{'translated_special_unit_info_tree'} = {};
   foreach my $type (keys(%default_translated_special_unit_info)) {
-    $self->{'special_unit_info'}->{$type} = {};
-    $self->{'special_unit_info'}->{$type.'_tree'} = {};
-    $self->{'translated_special_unit_info'}->{$type.'_tree'} = [$type, {}];
+    $self->{'translated_special_unit_info_texinfo'}->{$type} = {};
+    $self->{'translated_special_unit_info_tree'}->{$type} = {};
     foreach my $special_unit_variety
                  (keys(%{$default_translated_special_unit_info{$type}})) {
       if (exists($customized_special_unit_info->{$type})
           and exists($customized_special_unit_info
                           ->{$type}->{$special_unit_variety})) {
-        $self->{'translated_special_unit_info'}->{$type.'_tree'}
-                                               ->[1]->{$special_unit_variety}
+        $self->{'translated_special_unit_info_texinfo'}->{$type}
+                                                 ->{$special_unit_variety}
          = $customized_special_unit_info->{$type}->{$special_unit_variety};
       } else {
-        $self->{'translated_special_unit_info'}->{$type.'_tree'}
-                                               ->[1]->{$special_unit_variety}
+        $self->{'translated_special_unit_info_texinfo'}->{$type}
+                                               ->{$special_unit_variety}
           = $default_translated_special_unit_info{$type}
                                                    ->{$special_unit_variety};
       }
@@ -9051,34 +9228,70 @@ sub converter_initialize($)
       = $customized_special_unit_body->{$special_unit_variety};
   }
 
-  my @all_directions = @all_directions_except_special_units;
+  # "directions" not associated to output units, but associated to text.
+  $self->{'global_texts_directions'} = {};
+  $self->{'global_texts_directions'}->{'Space'} = 1;
+
+  $self->{'all_directions'} = {};
+  foreach my $direction (@all_directions_except_special_units) {
+    $self->{'all_directions'}->{$direction} = 1;
+  }
+
+  $self->{'customized_text_directions'}
+    = Texinfo::Config::GNUT_get_text_directions();
+
+  if (defined($self->{'customized_text_directions'})) {
+    foreach my $direction (keys(%{$self->{'customized_text_directions'}})) {
+      if (!exists($self->{'all_directions'}->{$direction})) {
+        $self->{'global_texts_directions'}->{$direction} = 1;
+        $self->{'all_directions'}->{$direction} = 1;
+      }
+    }
+  }
+
+  $self->{'customized_global_directions'}
+    = Texinfo::Config::GNUT_get_global_directions();
+
+  if (defined($self->{'customized_global_directions'})) {
+    foreach my $direction (keys(%{$self->{'customized_global_directions'}})) {
+      $self->{'all_directions'}->{$direction} = 1;
+    }
+  }
+
+  # customized_global_directions are not used further here, as the output
+  # unit need to be found with the document
+
   foreach my $variety (keys(%{$self->{'special_unit_info'}->{'direction'}})) {
     my $direction = $self->{'special_unit_info'}->{'direction'}->{$variety};
     if (defined($direction)) {
-      push @all_directions, $direction;
+      $self->{'all_directions'}->{$direction} = 1;
     }
   }
-  #print STDERR join('|', @all_directions)."\n";
+  #print STDERR join('|', sort(keys(%all_directions)))."\n";
+
+  my $customized_direction_strings
+      = Texinfo::Config::GNUT_get_direction_string_info();
+  $customized_direction_strings = {}
+    if (!defined($customized_direction_strings));
 
   # Fill the translated direction strings information, corresponding to:
   #   - strings already converted
   #   - strings not already converted
   # Each of those types of translated strings are translated later on
   # and the translated values are put in $self->{'direction_strings'}.
-  my $customized_direction_strings
-      = Texinfo::Config::GNUT_get_direction_string_info();
   $self->{'translated_direction_strings'} = {};
   foreach my $string_type (keys(%default_translated_directions_strings)) {
     $self->{'translated_direction_strings'}->{$string_type} = {};
-    foreach my $direction (@all_directions) {
-      if ($customized_direction_strings->{$string_type}
-            and $customized_direction_strings->{$string_type}->{$direction}) {
+    foreach my $direction (keys(%{$self->{'all_directions'}})) {
+      if (exists($customized_direction_strings->{$string_type})
+          and exists($customized_direction_strings->{$string_type}->{$direction})) {
         $self->{'translated_direction_strings'}->{$string_type}->{$direction}
           = $customized_direction_strings->{$string_type}->{$direction};
       } else {
-        if ($default_translated_directions_strings{$string_type}->{$direction}
-            and $default_translated_directions_strings{$string_type}
-                                           ->{$direction}->{'converted'}) {
+        if (exists($default_translated_directions_strings{$string_type}
+                                                     ->{$direction})
+            and exists($default_translated_directions_strings{$string_type}
+                                           ->{$direction}->{'converted'})) {
           $self->{'translated_direction_strings'}->{$string_type}
                   ->{$direction} = {'converted' => {}};
           foreach my $context ('normal', 'string') {
@@ -9117,7 +9330,8 @@ sub converter_initialize($)
                              \%default_output_units_conversion,
                              \%defaults_format_special_unit_body_contents,
                              $customized_upper_case_commands,
-                             $customized_type_formatting,
+                             $customized_code_types,
+                             $customized_pre_class_types,
                              \%customized_accent_entities,
                              \%style_commands_customized_formatting_info,
                              $customized_no_arg_commands_formatting,
@@ -9129,17 +9343,88 @@ sub converter_initialize($)
   return $self;
 }
 
-sub _XS_html_convert_tree($$;$)
-{
+# remove data that leads to cycles related to output units and references
+# to output units.
+sub converter_release_output_units($) {
+  my $self = shift;
+
+  # remove references to output units
+  if (exists($self->{'global_units_directions'})) {
+    %{$self->{'global_units_directions'}} = ();
+  }
+
+  # Cannot do that, the content is still needed by the Converter
+  #@{$self->{'document_units'}} = ();
+  $self->{'document_units'} = [];
+}
+
+# remove data that leads to cycles and references to elements.
+sub converter_destroy($) {
+  my $self = shift;
+
+  if (exists($self->{'converter_info'})) {
+    foreach my $key ('document', 'simpletitle_tree', 'title_tree') {
+      delete $self->{'converter_info'}->{$key};
+    }
+  }
+
+  delete $self->{'current_node'};
+  delete $self->{'current_root_command'};
+
+  # a separate cache used if the user defines the translate_message function.
+  delete $self->{'translation_cache'};
+
+  # remove shared conversion states pointing to elements
+  if (exists($self->{'shared_conversion_state'})) {
+    if (exists($self->{'shared_conversion_state'}->{'nodedescription'})
+        and exists($self->{'shared_conversion_state'}->{'nodedescription'}
+                               ->{'formatted_nodedescriptions'})) {
+      delete $self->{'shared_conversion_state'}->{'nodedescription'}
+                               ->{'formatted_nodedescriptions'};
+    }
+    if (exists($self->{'shared_conversion_state'}->{'quotation'})
+        and exists($self->{'shared_conversion_state'}->{'quotation'}
+                                       ->{'elements_authors'})) {
+      delete $self->{'shared_conversion_state'}->{'quotation'}
+                                       ->{'elements_authors'};
+    }
+  }
+
+  if (exists($self->{'no_arg_commands_formatting'})) {
+    foreach my $cmdname (keys(%{$self->{'no_arg_commands_formatting'}})) {
+      my $no_arg_command_ctx = $self->{'no_arg_commands_formatting'}->{$cmdname};
+      if (defined($no_arg_command_ctx->{'translated_tree'})) {
+        my $tree = $no_arg_command_ctx->{'translated_tree'};
+        # always a copy
+        Texinfo::ManipulateTree::tree_remove_parents($tree);
+      }
+    }
+  }
+
+  delete $self->{'translated_special_unit_info_tree'};
+
+  if (exists($self->{'targets'})) {
+    foreach my $command (keys(%{$self->{'targets'}})) {
+      my $target = $self->{'targets'}->{$command};
+      # can be tree elements or results of translations through cdt
+      delete $target->{'tree'};
+      delete $target->{'tree_nonumber'};
+      # tree elements
+      delete $target->{'name_tree'};
+      delete $target->{'name_tree_nonumber'};
+      delete $target->{'root_element_command'};
+      delete $target->{'node_command'};
+    }
+  }
+}
+
+sub _XS_html_convert_tree($$;$) {
   return undef;
 }
 
 # the entry point for _convert
-sub convert_tree($$;$)
-{
-  my $self = shift;
-  my $tree = shift;
-  my $explanation = shift;
+sub convert_tree($$;$) {
+  my ($self, $tree, $explanation) = @_;
 
   # No XS, convert_tree is not called on trees registered in XS
   #my $XS_result = _XS_html_convert_tree($self, $tree, $explanation);
@@ -9151,15 +9436,14 @@ sub convert_tree($$;$)
   #cluck if (! defined($explanation));
   #print STDERR "CONVERT_TREE".(defined($explanation) ? " ".$explanation : '')."\n"
   #    if ($self->get_conf('DEBUG'));
-  return $self->_convert($tree, $explanation);
+  return _convert($self, $tree, $explanation);
 }
 
 # Protect an url, in which characters with specific meaning in url are
 # considered to have their specific meaning.
-sub url_protect_url_text($$)
-{
-  my $self = shift;
-  my $input_string = shift;
+sub url_protect_url_text($$) {
+  my ($self, $input_string) = @_;
+
   # turn end of lines to spaces, as it is most likely what is expected
   # rather than a percent encoded end of line.
   $input_string =~ s/[\n\r]+/ /g;
@@ -9174,10 +9458,9 @@ sub url_protect_url_text($$)
 # Protect a file path used in an url.  Characters appearing in file paths
 # are not protected.   All the other characters that can be percent
 # protected are protected, including characters with specific meaning in url.
-sub url_protect_file_text($$)
-{
-  my $self = shift;
-  my $input_string = shift;
+sub url_protect_file_text($$) {
+  my ($self, $input_string) = @_;
+
   # turn end of lines to spaces, as it is most likely what is expected.
   $input_string =~ s/[\n\r]+/ /g;
   # percent encode character string.  It is better use UTF-8 irrespective
@@ -9190,9 +9473,9 @@ sub url_protect_file_text($$)
   return &{$self->formatting_function('format_protect_text')}($self, $href);
 }
 
-sub _normalized_to_id($)
-{
+sub _normalized_to_id($) {
   my $id = shift;
+
   if (!defined($id)) {
     cluck "_normalized_to_id id not defined";
     return '';
@@ -9201,10 +9484,8 @@ sub _normalized_to_id($)
   return $id;
 }
 
-sub _default_format_css_lines($;$)
-{
-  my $self = shift;
-  my $filename = shift;
+sub _default_format_css_lines($;$) {
+  my ($self, $filename) = @_;
 
   return '' if ($self->get_conf('NO_CSS'));
 
@@ -9217,7 +9498,7 @@ sub _default_format_css_lines($;$)
                  and !@$css_rule_lines
                  and (!defined($css_refs) or !@$css_refs);
 
-  my $css_text = "<style type=\"text/css\">\n<!--\n";
+  my $css_text = "<style type=\"text/css\">\n";
   $css_text .= join('', @$css_import_lines) . "\n"
     if (@$css_import_lines);
   foreach my $element_class (@$css_element_classes) {
@@ -9227,7 +9508,7 @@ sub _default_format_css_lines($;$)
   }
   $css_text .= join('', @$css_rule_lines) . "\n"
     if (@$css_rule_lines);
-  $css_text .= "-->\n</style>\n";
+  $css_text .= "</style>\n";
   foreach my $ref (@$css_refs) {
     $css_text .= $self->close_html_lone_element(
          '<link rel="stylesheet" type="text/css" href="'.
@@ -9236,11 +9517,8 @@ sub _default_format_css_lines($;$)
   return $css_text;
 }
 
-sub _process_css_file($$$)
-{
-  my $self = shift;
-  my $fh =shift;
-  my $file = shift;
+sub _process_css_file($$$) {
+  my ($self, $fh, $file) = @_;
 
   my $in_rules = 0;
   my $in_comment = 0;
@@ -9253,7 +9531,9 @@ sub _process_css_file($$$)
   # the Content-Type: HTTP header but it is not relevant here.
   # https://developer.mozilla.org/en-US/docs/Web/CSS/@charset
   my $input_perl_encoding = 'utf-8';
-  while (my $input_line = <$fh>) {
+  while (1) {
+    my $input_line = <$fh>;
+    last if (!defined($input_line));
     my $line = Encode::decode($input_perl_encoding, $input_line);
     $line_nr++;
     if ($line_nr == 1) {
@@ -9339,9 +9619,11 @@ sub _process_css_file($$$)
   return ($imports, $rules);
 }
 
-sub _prepare_css($)
-{
+sub _prepare_css($) {
   my $self = shift;
+
+  $self->{'files_css_rule_lines'} = [];
+  $self->{'files_css_import_lines'} = [];
 
   return if ($self->get_conf('NO_CSS'));
 
@@ -9371,10 +9653,12 @@ sub _prepare_css($)
         next;
       }
       unless (open(CSSFILE, $css_file_path)) {
-        my $css_file_name = $css_file_path;
+        my $css_file_name;
         my $encoding = $self->get_conf('COMMAND_LINE_ENCODING');
         if (defined($encoding)) {
-          $css_file_name = decode($encoding, $css_file_name);
+          $css_file_name = decode($encoding, $css_file_path);
+        } else {
+          $css_file_name = $css_file_path;
         }
         $self->converter_document_warn(sprintf(__(
              "could not open --include-file %s: %s"),
@@ -9383,17 +9667,16 @@ sub _prepare_css($)
       }
       $css_file_fh = \*CSSFILE;
     }
-    # FIXME set binary mode?  Or set explicitly text mode?
-    # Would need some testing on windows
-    # binmode($css_file_fh)
     my ($import_lines, $rules_lines);
     ($import_lines, $rules_lines)
-      = $self->_process_css_file($css_file_fh, $css_file_path);
+      = _process_css_file($self, $css_file_fh, $css_file_path);
     if (!close($css_file_fh)) {
-      my $css_file_name = $css_file_path;
+      my $css_file_name;
       my $encoding = $self->get_conf('COMMAND_LINE_ENCODING');
       if (defined($encoding)) {
-        $css_file_name = decode($encoding, $css_file_name);
+        $css_file_name = decode($encoding, $css_file_path);
+      } else {
+        $css_file_name = $css_file_path;
       }
       $self->converter_document_warn(
             sprintf(__("error on closing CSS file %s: %s"),
@@ -9417,28 +9700,22 @@ sub _prepare_css($)
       }
     }
   }
-  foreach my $line (@css_import_lines) {
-    $self->css_add_info('imports', $line);
-  }
-  foreach my $line (@css_rule_lines) {
-    $self->css_add_info('rules', $line);
-  }
+
+  push @{$self->{'files_css_import_lines'}}, @css_import_lines;
+  push @{$self->{'files_css_rule_lines'}}, @css_rule_lines;
 }
 
 # Get the name of a file containing a label, as well as the identifier within
 # that file to link to that label.  $normalized is the normalized label name
-# and $label_element is the label contents element.  Labels are typically associated
-# to @node, @anchor or @float and to external nodes.
-sub _normalized_label_id_file($$$)
-{
-  my $self = shift;
-  my $normalized = shift;
-  my $label_element = shift;
+# and $label_element is the label contents element.  Labels are typically
+# associated to @node, @*anchor or @float and to external nodes.
+sub _normalized_label_id_file($$$) {
+  my ($self, $normalized, $label_element) = @_;
 
   my $target;
   if (!defined($normalized) and defined($label_element)) {
     $normalized
-      = Texinfo::Convert::NodeNameNormalization::convert_to_identifier(
+      = Texinfo::Convert::NodeNameNormalization::convert_to_node_identifier(
         $label_element);
   }
 
@@ -9459,28 +9736,25 @@ sub _normalized_label_id_file($$$)
   return ($filename, $target);
 }
 
-sub _register_id($$)
-{
-  my $self = shift;
-  my $id = shift;
+sub _register_id($$) {
+  my ($self, $id) = @_;
+
   $self->{'seen_ids'}->{$id} = 1;
 }
 
-sub _id_is_registered($$)
-{
-  my $self = shift;
-  my $id = shift;
-  if ($self->{'seen_ids'}->{$id}) {
+sub _id_is_registered($$) {
+  my ($self, $id) = @_;
+
+  if (exists($self->{'seen_ids'}->{$id})) {
     return 1;
   } else {
     return 0;
   }
 }
 
-sub _unique_target($$)
-{
-  my $self = shift;
-  my $target_base = shift;
+sub _unique_target($$) {
+  my ($self, $target_base) = @_;
+
   my $nr=1;
   my $target = $target_base;
   while (_id_is_registered($self, $target)) {
@@ -9493,10 +9767,8 @@ sub _unique_target($$)
 }
 
 
-sub _new_sectioning_command_target($$)
-{
-  my $self = shift;
-  my $command = shift;
+sub _new_sectioning_command_target($$) {
+  my ($self, $command) = @_;
 
   my ($normalized_name, $filename)
     = $self->normalized_sectioning_command_filename($command);
@@ -9518,7 +9790,7 @@ sub _new_sectioning_command_target($$)
   # These are undefined if the $target is set to ''.
   my $target_contents;
   my $target_shortcontents;
-  if ($sectioning_heading_commands{$command->{'cmdname'}}) {
+  if (exists($sectioning_heading_commands{$command->{'cmdname'}})) {
     if ($target ne '') {
       my $target_base_contents = 'toc-'.$normalized_name;
       $target_contents = _unique_target($self, $target_base_contents);
@@ -9564,7 +9836,7 @@ sub _new_sectioning_command_target($$)
 # This set with two different codes
 #  * the target information, id and normalized filename of 'identifiers_target',
 #    ie everything that may be the target of a ref: @node, @float label,
-#    @anchor.
+#    @anchor, @namedanchor.
 #  * The target information of sectioning elements
 # @node and section commands targets are therefore both set.
 #
@@ -9573,29 +9845,28 @@ sub _new_sectioning_command_target($$)
 # Note that 'node_filename', which is set here for Top target information
 # too, is not used later for Top anchors or links, see the NOTE below
 # associated with setting TOP_NODE_FILE_TARGET.
-sub _set_root_commands_targets_node_files($)
-{
+sub _set_root_commands_targets_node_files($) {
   my $self = shift;
 
   my $sections_list;
   my $labels_list;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $sections_list = $self->{'document'}->sections_list();
     $labels_list = $self->{'document'}->labels_list();
   }
 
-  if ($labels_list) {
+  if (defined($labels_list)) {
     my $extension = '';
     $extension = '.'.$self->get_conf('EXTENSION')
                 if (defined($self->get_conf('EXTENSION'))
                     and $self->get_conf('EXTENSION') ne '');
 
     foreach my $target_element (@$labels_list) {
-      next if (not $target_element->{'extra'}
+      next if (not exists($target_element->{'extra'})
                or not $target_element->{'extra'}->{'is_target'});
       my $label_element = Texinfo::Common::get_label_element($target_element);
       my ($node_filename, $target)
-        = $self->_normalized_label_id_file($target_element->{'extra'}
+        = _normalized_label_id_file($self, $target_element->{'extra'}
                                                               ->{'normalized'},
                                            $label_element);
       $node_filename .= $extension;
@@ -9612,7 +9883,6 @@ sub _set_root_commands_targets_node_files($)
           $self->converter_document_warn(sprintf(__(
               "user-defined node file name not set for `%s'"),
               $node_filename));
-
         } elsif ($self->get_conf('DEBUG')) {
           warn "user-defined node file name undef for `$node_filename'\n";
         }
@@ -9629,26 +9899,28 @@ sub _set_root_commands_targets_node_files($)
     }
   }
 
-  if ($sections_list) {
-    foreach my $root_element (@{$sections_list}) {
-      $self->_new_sectioning_command_target($root_element);
+  if (defined($sections_list)) {
+    foreach my $section_relations (@{$sections_list}) {
+      my $section_element = $section_relations->{'element'};
+      _new_sectioning_command_target($self, $section_element);
     }
   }
 }
 
-sub _set_heading_commands_targets($)
-{
+sub _set_heading_commands_targets($) {
   my $self = shift;
 
   my $global_commands;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $global_commands = $self->{'document'}->global_commands_information();
   }
-  if ($global_commands) {
-    foreach my $cmdname (sort(keys(%sectioning_heading_commands))) {
-      if (!$root_commands{$cmdname} and $global_commands->{$cmdname}) {
+  if (defined($global_commands)) {
+    foreach my $cmdname (sort(keys(%sectioning_heading_commands)),
+                         'xrefname') {
+      if (!exists($root_commands{$cmdname})
+          and exists($global_commands->{$cmdname})) {
         foreach my $command (@{$global_commands->{$cmdname}}) {
-          $self->_new_sectioning_command_target($command);
+          _new_sectioning_command_target($self, $command);
         }
       }
     }
@@ -9662,11 +9934,8 @@ sub _html_get_tree_root_element($$;$);
 # mostly relevant for footnote only.
 # If no known root element type is found, the returned root element is undef,
 # and not set to the element at the tree root
-sub _html_get_tree_root_element($$;$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $find_container = shift;
+sub _html_get_tree_root_element($$;$) {
+  my ($self, $command, $find_container) = @_;
 
   # can be used to debug/understand what is going on
   #my $debug = 1;
@@ -9676,24 +9945,27 @@ sub _html_get_tree_root_element($$;$)
 
   my ($output_unit, $root_command);
   while (1) {
-    if ($current->{'type'} and $current->{'type'} eq 'special_unit_element') {
+    if (exists($current->{'type'})
+       and $current->{'type'} eq 'special_unit_element') {
       return ($current->{'associated_unit'}, $current);
     }
-    if ($current->{'cmdname'}) {
-      if ($root_commands{$current->{'cmdname'}}) {
+    if (exists($current->{'cmdname'})) {
+      if (exists($root_commands{$current->{'cmdname'}})) {
         $root_command = $current;
         #print STDERR "CMD ROOT $current->{'cmdname'}\n" if ($debug);
-      } elsif ($block_commands{$current->{'cmdname'}}
+      } elsif (exists($block_commands{$current->{'cmdname'}})
                and $block_commands{$current->{'cmdname'}} eq 'region') {
-        if ($current->{'cmdname'} eq 'copying' and $self->{'document'}) {
+        if ($current->{'cmdname'} eq 'copying'
+            and exists($self->{'document'})) {
           my $global_commands
               = $self->{'document'}->global_commands_information();
-          if ($global_commands and $global_commands->{'insertcopying'}) {
+          if (defined($global_commands)
+              and exists($global_commands->{'insertcopying'})) {
             foreach my $insertcopying (@{$global_commands
                                                         ->{'insertcopying'}}) {
               #print STDERR "INSERTCOPYING\n" if ($debug);
               my ($output_unit, $root_command)
-                = $self->_html_get_tree_root_element($insertcopying,
+                = _html_get_tree_root_element($self, $insertcopying,
                                                      $find_container);
               return ($output_unit, $root_command)
                 if (defined($output_unit) or defined($root_command));
@@ -9714,16 +9986,16 @@ sub _html_get_tree_root_element($$;$)
         my ($special_unit_variety, $special_unit, $class_base,
             $special_unit_direction)
          = $self->command_name_special_unit_information($current->{'cmdname'});
-        if ($special_unit) {
+        if (defined($special_unit)) {
           #print STDERR "SPECIAL $current->{'cmdname'}: $special_unit_variety ($special_unit_direction)\n" if ($debug);
           return ($special_unit, undef);
         }
       }
     }
-    if ($current->{'associated_unit'}) {
+    if (exists($current->{'associated_unit'})) {
       #print STDERR "ASSOCIATED_UNIT ".Texinfo::Common::debug_print_output_unit($current->{'associated_unit'})."\n" if ($debug);
       return ($current->{'associated_unit'}, $root_command);
-    } elsif ($current->{'parent'}) {
+    } elsif (exists($current->{'parent'})) {
       #print STDERR "PARENT ".Texinfo::Common::debug_print_element($current->{'parent'})."\n" if ($debug);
       $current = $current->{'parent'};
     } else {
@@ -9733,18 +10005,10 @@ sub _html_get_tree_root_element($$;$)
   }
 }
 
-sub _html_set_pages_files($$$$$$$$$)
-{
-  my $self = shift;
-  my $output_units = shift;
-  my $special_units = shift;
-  my $associated_output_units = shift;
-  my $output_file = shift;
-  my $destination_directory = shift;
-  my $output_filename = shift;
-  my $document_name = shift;
-
-  $self->initialize_output_units_files();
+sub _html_set_pages_files($$$$$$$$) {
+  my ($self, $output_units, $special_units, $associated_output_units,
+      $output_file, $destination_directory, $output_filename,
+      $document_name) = @_;
 
   my @filenames_order;
   my %unit_file_name_paths;
@@ -9769,18 +10033,18 @@ sub _html_set_pages_files($$$$$$$$$)
          'file_info_path' => $output_file};
   } else {
     my $identifiers_target;
-    if ($self->{'document'}) {
+    if (exists($self->{'document'})) {
       $identifiers_target = $self->{'document'}->labels_information();
     }
 
     # first determine the top node file name.
     my $node_top;
     $node_top = $identifiers_target->{'Top'}
-                               if ($identifiers_target);
+                               if (defined($identifiers_target));
 
     my $top_node_filename = $self->top_node_filename($document_name);
     my $node_top_output_unit;
-    if ($node_top and defined($top_node_filename)) {
+    if (defined($node_top) and defined($top_node_filename)) {
       $node_top_output_unit = $node_top->{'associated_unit'};
       die "BUG: No output unit for top node" if (!defined($node_top_output_unit));
       push @filenames_order, $top_node_filename;
@@ -9801,18 +10065,19 @@ sub _html_set_pages_files($$$$$$$$$)
       next if ($node_top_output_unit and $output_unit eq $node_top_output_unit);
 
       my $file_output_unit = $output_unit->{'first_in_page'};
-      if (!$file_output_unit) {
+      if (!defined($file_output_unit)) {
         cluck ("No first_in_page for $output_unit\n");
       }
       if (not exists($unit_file_name_paths{$file_output_unit})) {
         my $node_filename;
         foreach my $root_command (@{$file_output_unit->{'unit_contents'}}) {
-          if ($root_command->{'cmdname'}
+          if (exists($root_command->{'cmdname'})
               and $root_command->{'cmdname'} eq 'node') {
             # double node are not normalized, they are handled here
-            if (!defined($root_command->{'extra'}->{'normalized'})
-                or !defined($identifiers_target->{
-                            $root_command->{'extra'}->{'normalized'}})) {
+            if (!exists($root_command->{'extra'})
+                or !exists($root_command->{'extra'}->{'normalized'})
+                or !exists($identifiers_target->{
+                           $root_command->{'extra'}->{'normalized'}})) {
               $node_filename = 'unknown_node';
               $node_filename .= $extension;
 
@@ -9828,7 +10093,7 @@ sub _html_set_pages_files($$$$$$$$$)
               # 'identifiers_target', and thus in targets.  It is a bug otherwise.
               $node_filename
                 = $self->{'targets'}->{$root_command}->{'node_filename'};
-              if (not $files_source_info{$node_filename}
+              if (not exists($files_source_info{$node_filename})
                   or $files_source_info{$node_filename}
                             ->{'file_info_type'} ne 'stand_in_file') {
 
@@ -9847,10 +10112,10 @@ sub _html_set_pages_files($$$$$$$$$)
         }
         if (not defined($node_filename)) {
           # use section to do the file name if there is no node
-          my $command = $file_output_unit->{'unit_command'};
-          if ($command) {
-            if ($command->{'cmdname'} eq 'top' and !$node_top
-                and defined($top_node_filename)) {
+          my $command = $file_output_unit->{'unit_section'};
+          if (defined($command)) {
+            if ($command->{'element'}->{'cmdname'} eq 'top'
+                and !defined($node_top) and defined($top_node_filename)) {
               $unit_file_name_paths{$file_output_unit} = $top_node_filename;
 
               # existing top_node_filename can happen, see
@@ -9864,28 +10129,29 @@ sub _html_set_pages_files($$$$$$$$$)
                      'file_info_path' => undef};
             } else {
               my $section_filename
-                   = $self->{'targets'}->{$command}->{'section_filename'};
+                = $self->{'targets'}->{$command->{'element'}}
+                     ->{'section_filename'};
               $unit_file_name_paths{$file_output_unit} = $section_filename;
 
-              if (not $files_source_info{$section_filename}
+              if (not exists($files_source_info{$section_filename})
                   or $files_source_info{$section_filename}
                                 ->{'file_info_type'} ne 'stand_in_file') {
 
                 push @filenames_order, $section_filename
-                  unless exists($files_source_info{$section_filename});
+                  unless (exists($files_source_info{$section_filename}));
 
                 $files_source_info{$section_filename}
                   = {'file_info_type' => 'section',
-                     'file_info_element' => $command,
+                     'file_info_element' => $command->{'element'},
                      'file_info_path' => undef};
               }
             }
           } else {
             # when everything else has failed
-            if ($file_nr == 0 and !$node_top
+            if ($file_nr == 0 and !defined($node_top)
                 and defined($top_node_filename)) {
               $unit_file_name_paths{$file_output_unit} = $top_node_filename;
-              unless ($files_source_info{$top_node_filename}) {
+              unless (exists($files_source_info{$top_node_filename})) {
                 push @filenames_order, $top_node_filename;
                 $files_source_info{$top_node_filename}
                   = {'file_info_type' => 'stand_in_file',
@@ -9897,7 +10163,7 @@ sub _html_set_pages_files($$$$$$$$$)
               $filename .= $extension;
               $unit_file_name_paths{$file_output_unit} = $filename;
 
-              unless ($files_source_info{$filename}) {
+              unless (exists($files_source_info{$filename})) {
                 push @filenames_order, $filename;
                 $files_source_info{$filename}
                    = {'file_info_type' => 'stand_in_file',
@@ -9920,7 +10186,7 @@ sub _html_set_pages_files($$$$$$$$$)
     my $filename = $unit_file_name_paths{$output_unit};
     my $file_source_info = $files_source_info{$filename};
     # check
-    if (!$file_source_info) {
+    if (!defined($file_source_info)) {
       print STDERR "BUG: no files_source_info: $filename\n";
     }
     my $filepath = $file_source_info->{'file_info_path'};
@@ -9932,7 +10198,7 @@ sub _html_set_pages_files($$$$$$$$$)
                $self, $output_unit, $filename, $filepath);
       if (defined($user_filename)) {
         my $user_file_source_info;
-        if (defined($files_source_info{$user_filename})) {
+        if (exists($files_source_info{$user_filename})) {
           $user_file_source_info = $files_source_info{$user_filename};
           my $previous_filepath = $user_file_source_info->{'file_info_path'};
           # It is likely that setting different paths for the same file is
@@ -9954,7 +10220,7 @@ sub _html_set_pages_files($$$$$$$$$)
         }
         $filename = $user_filename;
         push @filenames_order, $filename
-          unless $user_file_source_info;
+          unless (defined($user_file_source_info));
         $files_source_info{$filename} = {'file_info_type' => 'special_file',
                                          'file_info_name' => 'user_defined',
                                          'file_info_path' => $user_filepath};
@@ -9972,7 +10238,8 @@ sub _html_set_pages_files($$$$$$$$$)
       .": $output_unit_filename($self->{'file_counters'}->{$output_unit_filename})\n"
              if ($self->get_conf('DEBUG'));
   }
-  if ($special_units) {
+
+  if (defined($special_units)) {
     foreach my $special_unit (@$special_units) {
       my $unit_command = $special_unit->{'unit_command'};
       my $filename
@@ -9999,7 +10266,7 @@ sub _html_set_pages_files($$$$$$$$$)
                                 'file_info_type' => 'special_unit',
                                 'file_info_path' => undef};
         $files_source_info{$filename} = $file_source_info
-          unless($files_source_info{$filename}
+          unless(exists($files_source_info{$filename})
                  and $files_source_info{$filename}->{'file_info_type'}
                        ne 'stand_in_file');
       }
@@ -10015,7 +10282,8 @@ sub _html_set_pages_files($$$$$$$$$)
   # output units will be output into, this is done after document output
   # units got files.
   # In practice only used for contents and shortcontents.
-  if ($associated_output_units and scalar(@$associated_output_units)) {
+  if (defined($associated_output_units)
+      and scalar(@$associated_output_units)) {
     foreach my $special_unit (@$associated_output_units) {
       my $associated_output_unit = $special_unit->{'associated_document_unit'};
       my $unit_command = $special_unit->{'unit_command'};
@@ -10046,11 +10314,8 @@ sub _html_set_pages_files($$$$$$$$$)
 # such as the content between @node lines in the Texinfo source.
 # Also setup targets associated to tree elements and to elements associated
 # to special units.
-sub _prepare_conversion_units($$$)
-{
-  my $self = shift;
-  my $document = shift;
-  my $document_name = shift;
+sub _prepare_conversion_units($$$) {
+  my ($self, $document, $document_name) = @_;
 
   my ($output_units, $special_units, $associated_special_units);
 
@@ -10078,59 +10343,64 @@ sub _prepare_conversion_units($$$)
   # makes sense to have something consistent in the whole document for
   # footnotes position.
   ($special_units, $associated_special_units)
-     = $self->_prepare_special_units($output_units);
+     = _prepare_special_units($self, $output_units);
   # reset to the default
   $self->set_global_document_commands('before', \@conf_for_special_units);
 
   # Do that before the other elements, to be sure that special page ids
   # are registered before elements id are.
-  $self->_set_special_units_targets_files($special_units, $document_name);
+  _set_special_units_targets_files($self, $special_units, $document_name);
 
-  $self->_prepare_associated_special_units_targets($associated_special_units);
+  _prepare_associated_special_units_targets($self, $associated_special_units);
 
-  $self->_set_root_commands_targets_node_files();
+  _set_root_commands_targets_node_files($self);
 
-  $self->_prepare_index_entries_targets();
-  $self->_prepare_footnotes_targets();
+  _prepare_index_entries_targets($self);
+  _prepare_footnotes_targets($self);
 
-  $self->_set_heading_commands_targets();
+  _set_heading_commands_targets($self);
+
+  $self->register_output_units_lists([$output_units,
+                                 $special_units, $associated_special_units]);
 
   return ($output_units, $special_units, $associated_special_units);
 }
 
-sub _prepare_units_directions_files($$$$$$$$)
-{
-  my $self = shift;
-  my $output_units = shift;
-  my $special_units = shift;
-  my $associated_special_units = shift;
-  my $output_file = shift;
-  my $destination_directory = shift;
-  my $output_filename = shift;
-  my $document_name = shift;
+sub _prepare_units_directions_files($$$$$$$$) {
+  my ($self, $output_units, $special_units, $associated_special_units,
+      $output_file, $destination_directory, $output_filename,
+      $document_name) = @_;
 
   my $identifiers_target;
-  if ($self->{'document'}) {
+  my $nodes_list;
+  if (exists($self->{'document'})) {
     $identifiers_target = $self->{'document'}->labels_information();
+    $nodes_list = $self->{'document'}->nodes_list();
   }
 
-  $self->_prepare_output_units_global_targets($output_units, $special_units,
+  _prepare_output_units_global_targets($self, $output_units, $special_units,
                                               $associated_special_units);
 
-  Texinfo::OutputUnits::split_pages($output_units, $self->get_conf('SPLIT'));
+  Texinfo::OutputUnits::split_pages($output_units, $nodes_list,
+                                    $self->get_conf('SPLIT'));
+
+  # reset even if $output_file eq '', as 'file_counters' is accessed
+  # below, so it needs to be empty in the case of $output_file eq ''.
+  $self->initialize_output_units_files();
 
   # determine file names associated with the different pages, and setup
   # the counters for special element pages.
   my $files_source_info;
   if ($output_file ne '') {
     $files_source_info =
-      $self->_html_set_pages_files($output_units, $special_units,
+      _html_set_pages_files($self, $output_units, $special_units,
                     $associated_special_units, $output_file,
                     $destination_directory, $output_filename, $document_name);
   }
 
   # do output units directions.
-  Texinfo::OutputUnits::units_directions($identifiers_target, $output_units,
+  Texinfo::OutputUnits::units_directions($identifiers_target, $nodes_list,
+                                         $output_units,
                                          $self->get_conf('DEBUG'));
 
   _prepare_special_units_directions($self, $special_units);
@@ -10143,7 +10413,7 @@ sub _prepare_units_directions_files($$$$$$$$)
   # Texinfo::Convert::Converter
   $self->{'elements_in_file_count'} = {};
   # condition could also be based on $output_file ne ''
-  if ($self->{'file_counters'}) {
+  if (exists($self->{'file_counters'})) {
     # 'file_counters' is dynamic, decreased when the element is encountered
     # 'elements_in_file_count' is not modified afterwards
     foreach my $filename (keys(%{$self->{'file_counters'}})) {
@@ -10152,21 +10422,33 @@ sub _prepare_units_directions_files($$$$$$$$)
     }
   }
 
+  #if (1 or $self->get_conf('DEBUG') >= 30) {
+  #  if ($self->{'document'}) {
+  #    my $tree = $self->{'document'}->tree();
+  #    my $use_filename = 0;
+  #    if ($self->get_conf('TEST')) {
+  #      $use_filename = 1;
+  #    }
+  #    my $output_units_output
+  #      = Texinfo::OutputUnits::print_output_units_tree_details($output_units,
+  #              $tree, $use_filename);
+  #  }
+  #}
+
   return $files_source_info;
 }
 
-sub _register_special_unit($$)
-{
-  my $self = shift;
-  my $special_unit_variety = shift;
+sub _register_special_unit($$) {
+  my ($self, $special_unit_variety) = @_;
 
   my $special_unit = {'unit_type' => 'special_unit',
                       'special_unit_variety' => $special_unit_variety,
                       'directions' => {}};
 
   # a "virtual" out of tree element used for targets
-  my $unit_command = {'type' => 'special_unit_element',
-                      'associated_unit' => $special_unit};
+  my $unit_command
+    = Texinfo::TreeElement::new({'type' => 'special_unit_element',
+                                 'associated_unit' => $special_unit});
   $special_unit->{'unit_command'} = $unit_command;
 
   return $special_unit;
@@ -10178,14 +10460,12 @@ sub _register_special_unit($$)
 # special output unit direction.  In practice, only contents and
 # shortcontents are associated with special output unit directions
 # and can be output as part of document output units.
-sub _prepare_special_units($$)
-{
-  my $self = shift;
-  my $output_units = shift;
+sub _prepare_special_units($$) {
+  my ($self, $output_units) = @_;
 
   my $global_commands;
   my $sections_list;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $global_commands = $self->{'document'}->global_commands_information();
     $sections_list = $self->{'document'}->sections_list();
   }
@@ -10194,7 +10474,7 @@ sub _prepare_special_units($$)
   my %do_special;
   # for associated special output units
   my $associated_special_units = [];
-  if ($sections_list and scalar(@{$sections_list}) > 1) {
+  if (defined($sections_list) and scalar(@{$sections_list}) > 1) {
     foreach my $cmdname ('shortcontents', 'contents') {
       my $special_unit_variety
           = $contents_command_special_unit_variety{$cmdname};
@@ -10207,19 +10487,21 @@ sub _prepare_special_units($$)
           if ($contents_location eq 'after_title') {
             $associated_output_unit = $output_units->[0];
           } elsif ($contents_location eq 'after_top') {
-            if ($global_commands and $global_commands->{'top'}) {
+            if (defined($global_commands)
+                and exists($global_commands->{'top'})) {
               my $section_top = $global_commands->{'top'};
-              if ($section_top->{'associated_unit'}) {
+              if (exists($section_top->{'associated_unit'})) {
                 $associated_output_unit = $section_top->{'associated_unit'};
               }
             }
             next unless ($associated_output_unit);
           } elsif ($contents_location eq 'inline') {
-            if ($global_commands and $global_commands->{$cmdname}) {
+            if (defined($global_commands)
+                and exists($global_commands->{$cmdname})) {
               foreach my $command(@{$global_commands->{$cmdname}}) {
                 my $root_command;
                 ($associated_output_unit, $root_command)
-                  = $self->_html_get_tree_root_element($command);
+                  = _html_get_tree_root_element($self, $command);
                 if (defined($associated_output_unit)) {
                   last;
                 }
@@ -10231,7 +10513,7 @@ sub _prepare_special_units($$)
             # only happens with an unknown CONTENTS_OUTPUT_LOCATION
             next;
           }
-          my $special_unit = $self->_register_special_unit($special_unit_variety);
+          my $special_unit = _register_special_unit($self, $special_unit_variety);
           $special_unit->{'associated_document_unit'} = $associated_output_unit;
           push @$associated_special_units, $special_unit;
         }
@@ -10239,7 +10521,7 @@ sub _prepare_special_units($$)
     }
   }
 
-  if ($global_commands and $global_commands->{'footnote'}
+  if (defined($global_commands) and exists($global_commands->{'footnote'})
       and scalar(@$output_units) > 1) {
     my $footnotestyle = $self->get_conf('footnotestyle');
     if (defined($footnotestyle) and $footnotestyle eq 'separate') {
@@ -10266,7 +10548,7 @@ sub _prepare_special_units($$)
     next unless ($do_special{$special_unit_variety});
     my $index = $self->special_unit_info('order', $special_unit_variety);
     $special_units_indices{$index} = []
-      if (not exists ($special_units_indices{$index}));
+      if (not exists($special_units_indices{$index}));
     push @{$special_units_indices{$index}}, $special_unit_variety;
   }
   # now sort according to indices
@@ -10282,14 +10564,14 @@ sub _prepare_special_units($$)
 
   foreach my $special_unit_variety (@sorted_elements_varieties) {
 
-    my $special_unit = $self->_register_special_unit($special_unit_variety);
+    my $special_unit = _register_special_unit($self, $special_unit_variety);
 
     push @$special_units, $special_unit;
 
-    if ($previous_output_unit) {
+    if (defined($previous_output_unit)) {
       $special_unit->{'tree_unit_directions'} = {};
       $previous_output_unit->{'tree_unit_directions'} = {}
-        if not $previous_output_unit->{'tree_unit_directions'};
+        if (not exists($previous_output_unit->{'tree_unit_directions'}));
       $special_unit->{'tree_unit_directions'}->{'prev'} = $previous_output_unit;
       $previous_output_unit->{'tree_unit_directions'}->{'next'} = $special_unit;
     }
@@ -10299,11 +10581,8 @@ sub _prepare_special_units($$)
   return $special_units, $associated_special_units;
 }
 
-sub _set_special_units_targets_files($$$)
-{
-  my $self = shift;
-  my $special_units = shift;
-  my $document_name = shift;
+sub _set_special_units_targets_files($$$) {
+  my ($self, $special_units, $document_name) = @_;
 
   my $extension = '';
   $extension = $self->get_conf('EXTENSION')
@@ -10359,12 +10638,10 @@ sub _set_special_units_targets_files($$$)
   }
 }
 
-sub _prepare_associated_special_units_targets($$)
-{
-  my $self = shift;
-  my $associated_output_units = shift;
+sub _prepare_associated_special_units_targets($$) {
+  my ($self, $associated_output_units) = @_;
 
-  return unless ($associated_output_units);
+  return unless (defined($associated_output_units));
 
   foreach my $special_unit (@$associated_output_units) {
     my $special_unit_variety = $special_unit->{'special_unit_variety'};
@@ -10410,12 +10687,10 @@ sub _prepare_associated_special_units_targets($$)
   }
 }
 
-sub _prepare_special_units_directions($$)
-{
-  my $self = shift;
-  my $special_units = shift;
+sub _prepare_special_units_directions($$) {
+  my ($self, $special_units) = @_;
 
-  return unless $special_units;
+  return unless(defined($special_units));
 
   foreach my $special_unit (@$special_units) {
     $special_unit->{'directions'}->{'This'} = $special_unit;
@@ -10423,12 +10698,8 @@ sub _prepare_special_units_directions($$)
 }
 
 # Associate output units to the global targets, First, Last, Top, Index.
-sub _prepare_output_units_global_targets($$$$)
-{
-  my $self = shift;
-  my $output_units = shift;
-  my $special_units = shift;
-  my $associated_special_units = shift;
+sub _prepare_output_units_global_targets($$$$) {
+  my ($self, $output_units, $special_units, $associated_special_units) = @_;
 
   $self->{'global_units_directions'}->{'First'} = $output_units->[0];
   $self->{'global_units_directions'}->{'Last'} = $output_units->[-1];
@@ -10437,42 +10708,114 @@ sub _prepare_output_units_global_targets($$$$)
     = _get_top_unit($self, $output_units);
 
   my $global_commands;
-  if ($self->{'document'}) {
+  my $nodes_list;
+  my $sections_list;
+  if (exists($self->{'document'})) {
     $global_commands = $self->{'document'}->global_commands_information();
+    $nodes_list = $self->{'document'}->nodes_list();
+    $sections_list = $self->{'document'}->sections_list();
   }
 
-  # It is always the first printindex, even if it is not output (for example
+  # Associate Index with the last @printindex.  According to Werner Lemberg,
+  # "the most general index is normally the last one, not the first"
+  # https://lists.gnu.org/archive/html/bug-texinfo/2025-01/msg00019.html
+  #
+  # It is always the last printindex, even if it is not output (for example
   # it is in @copying and @titlepage, which are certainly wrong constructs).
-  if ($global_commands and $global_commands->{'printindex'}) {
+  if (defined($global_commands) and exists($global_commands->{'printindex'})) {
     # Here document_unit can only be a document unit, or maybe undef if there
     # are no document unit at all
     my ($document_unit, $root_command)
-     = $self->_html_get_tree_root_element(
-                               $global_commands->{'printindex'}->[0]);
+     = _html_get_tree_root_element($self,
+                               $global_commands->{'printindex'}->[-1]);
     if (defined($document_unit)) {
-      if ($root_command and $root_command->{'cmdname'} eq 'node'
-          and $root_command->{'extra'}->{'associated_section'}) {
-        $root_command = $root_command->{'extra'}->{'associated_section'};
-      }
-      # find the first level 1 sectioning element to associate the printindex
-      # with.  May not work correctly if structuring was not done
-      if ($root_command and $root_command->{'cmdname'} ne 'node') {
-        while ($root_command->{'extra'}
-               and defined($root_command->{'extra'}->{'section_level'})
-               and $root_command->{'extra'}->{'section_level'} > 1
-               and $root_command->{'extra'}->{'section_directions'}
-               and $root_command->{'extra'}->{'section_directions'}->{'up'}
-               and $root_command->{'extra'}->{'section_directions'}->{'up'}
-                                        ->{'associated_unit'}) {
-          $root_command = $root_command->{'extra'}->{'section_directions'}->{'up'};
-          $document_unit = $root_command->{'associated_unit'};
+      if (defined($root_command)) {
+        my $section_relations;
+        if ($root_command->{'cmdname'} eq 'node') {
+          if (defined($nodes_list)) {
+            my $node_relations
+              = $nodes_list->[$root_command->{'extra'}->{'node_number'} -1];
+            if (exists($node_relations->{'associated_section'})) {
+              $section_relations = $node_relations->{'associated_section'};
+            }
+          }
+        } else {
+          $section_relations
+            = $sections_list->[$root_command->{'extra'}->{'section_number'} -1];
+        }
+
+        # find the first level 1 sectioning element to associate the printindex
+        # with.  May not work correctly if structuring was not done
+        if ($section_relations) {
+          my $current_command = $section_relations->{'element'};
+          while (exists($current_command->{'extra'})
+                 and defined($current_command->{'extra'}->{'section_level'})
+                 and $current_command->{'extra'}->{'section_level'} > 1
+                 and exists($section_relations->{'section_directions'})
+                 and exists($section_relations->{'section_directions'}->{'up'})
+                 and exists($section_relations->{'section_directions'}->{'up'}
+                                    ->{'element'}->{'associated_unit'})) {
+            $section_relations
+              = $section_relations->{'section_directions'}->{'up'};
+            $current_command = $section_relations->{'element'};
+            $document_unit = $current_command->{'associated_unit'};
+          }
         }
       }
       $self->{'global_units_directions'}->{'Index'} = $document_unit;
     }
   }
 
+  if ($self->{'customized_global_directions'}) {
+    foreach my $direction (sort(keys(%{$self->{'customized_global_directions'}}))) {
+      my $node_texi_name
+        = $self->{'customized_global_directions'}->{$direction};
+      if (defined($node_texi_name)
+          and not defined($self->global_direction_text($direction))) {
+          # FIXME check that relative directions are not replaced by
+          # global_units_directions (as done in C)?  It may not be an issue.
+
+        # Determine the document unit corresponding to the direction
+        # node name Texinfo code
+
+        # Parse the customized direction node name Texinfo code
+        my $node_element;
+        my $parser = Texinfo::Parser::parser({'NO_INDEX' => 1,
+                                              'NO_USER_COMMANDS' => 1,});
+        my $tree = $parser->parse_texi_line($node_texi_name, undef, 1);
+        my $errors = $parser->errors();
+        my $errors_count = Texinfo::Report::count_errors($errors);
+        if ($errors_count) {
+          warn "Global $direction node name parsing $errors_count error(s)\n";
+          warn "node name: $node_texi_name\n";
+          warn "Error messages: \n";
+          foreach my $error_message (@$errors) {
+            warn $error_message->{'error_line'};
+          }
+        }
+
+        # convert to identifier and determine the node element target
+        if ($tree) {
+          my $normalized_node
+   = Texinfo::Convert::NodeNameNormalization::convert_to_node_identifier($tree);
+          if ($normalized_node ne '' and $normalized_node =~ /[^-]/) {
+            $node_element = $self->label_command($normalized_node);
+          }
+        }
+        if (!defined($node_element)) {
+          $self->converter_document_warn(
+               sprintf(__("could not find %s node `%s'"),
+                       $direction, $node_texi_name));
+        } else {
+          $self->{'global_units_directions'}->{$direction}
+            = $node_element->{'associated_unit'};
+        }
+      }
+    }
+  }
+
   if ($self->get_conf('DEBUG')) {
+    # TODO also show the global directions added by the user
     print STDERR "GLOBAL DIRECTIONS:\n";
     foreach my $global_direction (@global_directions_order) {
       if (defined($self->global_direction_unit($global_direction))) {
@@ -10486,8 +10829,9 @@ sub _prepare_output_units_global_targets($$$$)
     print STDERR "\n";
   }
 
+  # TODO show the special units directions if DEBUG is set?
   foreach my $units_list ($special_units, $associated_special_units) {
-    if ($units_list and scalar(@$units_list)) {
+    if (defined($units_list) and scalar(@$units_list)) {
       foreach my $special_unit (@$units_list) {
         my $special_unit_variety = $special_unit->{'special_unit_variety'};
         my $special_unit_direction
@@ -10499,28 +10843,35 @@ sub _prepare_output_units_global_targets($$$$)
   }
 }
 
-sub _prepare_index_entries_targets($)
-{
+sub _prepare_index_entries_targets($) {
   my $self = shift;
 
   my $indices_information;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $indices_information = $self->{'document'}->indices_information();
   }
 
-  if ($indices_information) {
+  if (defined($indices_information)) {
     my $no_unidecode;
     $no_unidecode = 1 if (defined($self->get_conf('USE_UNIDECODE'))
                           and !$self->get_conf('USE_UNIDECODE'));
+    my $in_test;
+    $in_test = 1 if ($self->get_conf('TEST'));
 
     foreach my $index_name (sort(keys(%$indices_information))) {
       foreach my $index_entry (@{$indices_information->{$index_name}
                                                     ->{'index_entries'}}) {
         my $main_entry_element = $index_entry->{'entry_element'};
         # does not refer to the document
-        next if ($main_entry_element->{'extra'}
-                 and ($main_entry_element->{'extra'}->{'seeentry'}
-                      or $main_entry_element->{'extra'}->{'seealso'}));
+        my $seeentry
+         = Texinfo::Common::index_entry_referred_entry($main_entry_element,
+                                                       'seeentry');
+        next if (defined($seeentry));
+        my $seealso
+         = Texinfo::Common::index_entry_referred_entry($main_entry_element,
+                                                       'seealso');
+        next if (defined($seealso));
+
         my $region = '';
         $region = "$main_entry_element->{'extra'}->{'element_region'}-"
           if (defined($main_entry_element->{'extra'}->{'element_region'}));
@@ -10528,11 +10879,12 @@ sub _prepare_index_entries_targets($)
           = Texinfo::Common::index_content_element($main_entry_element, 1);
         # construct element to convert to a normalized identifier to use as
         # hrefs target
-        my $normalize_index_element
-           = {'contents' => [$entry_reference_content_element]};
+        my $normalize_index_element = Texinfo::TreeElement::new(
+           {'contents' => [$entry_reference_content_element]});
 
         my $subentries_tree
-         = $self->comma_index_subentries_tree($main_entry_element, ' ');
+         = Texinfo::Convert::Utils::comma_index_subentries_tree(
+                                               $main_entry_element, ' ');
 
         if (defined($subentries_tree)) {
           push @{$normalize_index_element->{'contents'}},
@@ -10541,7 +10893,7 @@ sub _prepare_index_entries_targets($)
 
         my $normalized_index =
           Texinfo::Convert::NodeNameNormalization::normalize_transliterate_texinfo(
-             $normalize_index_element, $no_unidecode);
+             $normalize_index_element, $in_test, $no_unidecode);
         my $target_base = "index-" . $region .$normalized_index;
         my $target = _unique_target($self, $target_base);
         _register_id($self, $target);
@@ -10554,19 +10906,18 @@ sub _prepare_index_entries_targets($)
   }
 }
 
-sub _prepare_footnotes_targets($)
-{
+sub _prepare_footnotes_targets($) {
   my $self = shift;
 
   my $footid_base = 'FOOT';
   my $docid_base = 'DOCF';
 
   my $global_commands;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $global_commands = $self->{'document'}->global_commands_information();
   }
 
-  if ($global_commands and $global_commands->{'footnote'}) {
+  if (defined($global_commands) and exists($global_commands->{'footnote'})) {
     my $footnote_nr = 0;
     foreach my $footnote (@{$global_commands->{'footnote'}}) {
       $footnote_nr++;
@@ -10598,21 +10949,21 @@ sub _prepare_footnotes_targets($)
   }
 }
 
-sub _source_info_id($)
-{
+sub _source_info_id($) {
   my $source_info = shift;
+
   my $result;
-  if (defined($source_info->{'file_name'})) {
+  if (exists($source_info->{'file_name'})) {
     $result = $source_info->{'file_name'};
   } else {
     $result = '';
   }
   $result .= '-';
-  if (defined($source_info->{'macro'})) {
+  if (exists($source_info->{'macro'})) {
     $result .= $source_info->{'macro'};
   }
   $result .= '-';
-  if (defined($source_info->{'line_nr'})) {
+  if (exists($source_info->{'line_nr'})) {
     $result .= $source_info->{'line_nr'};
   } else {
     $result .= '0';
@@ -10620,19 +10971,16 @@ sub _source_info_id($)
   return $result;
 }
 
-sub _check_htmlxref_already_warned($$$)
-{
-  my $self = shift;
-  my $manual_name = shift;
-  my $source_info = shift;
+sub _check_htmlxref_already_warned($$$) {
+  my ($self, $manual_name, $source_info) = @_;
 
   my $node_manual_key;
-  if ($source_info) {
+  if (defined($source_info)) {
     $node_manual_key = _source_info_id($source_info).'-'.$manual_name;
   } else {
     $node_manual_key = 'UNDEF-'.$manual_name;
   }
-  if ($self->{'check_htmlxref_already_warned'}->{$node_manual_key}) {
+  if (exists($self->{'check_htmlxref_already_warned'}->{$node_manual_key})) {
     return 1;
   } else {
     $self->{'check_htmlxref_already_warned'}->{$node_manual_key} = 1;
@@ -10640,41 +10988,77 @@ sub _check_htmlxref_already_warned($$$)
   }
 }
 
-sub _external_node_href($$$)
-{
-  my $self = shift;
-  my $external_node = shift;
+# returns file base name, extension and anchor associated to node
+# (anchor, float...) command adhering strictly to the HTML Xref specification.
+# The $CROSSREF_EXTENSION argument should be the external crossreference
+# filename extension, if undef, the $EXTENSION argument is used.
+sub standard_label_id_file($$$$$) {
+  my ($self, $normalized, $label_element, $crossref_extension,
+      $extension) = @_;
+
+  my $target;
+  my $filename;
+  if (!defined($normalized) and defined($label_element)) {
+    $normalized
+      = Texinfo::Convert::NodeNameNormalization::convert_to_node_identifier(
+        $label_element);
+  }
+  my $options = \%Texinfo::Options::converter_customization_options;
+
+  if (defined($normalized)) {
+    $target = _normalized_to_id($normalized);
+
+    # use default, not user-defined value
+    my $basefilename_length = $options->{'BASEFILENAME_LENGTH'};
+    $filename = substr($normalized, 0, $basefilename_length);
+  } else {
+    $target = '';
+    $filename = '';
+  }
+  # to find out the Top node, one could check $normalized
+  if (defined($self->{'file_id_setting'}->{'label_target_name'})) {
+    $target = &{$self->{'file_id_setting'}->{'label_target_name'}}($self,
+                             $normalized, $label_element, $target);
+  }
+
+  my $file_extension = '';
+  my $external_extension = $crossref_extension;
+  $external_extension = $extension
+    if (not defined($external_extension));
+  $file_extension = '.' . $external_extension
+    if (defined($external_extension) and $external_extension ne '');
+
+  return ($filename, $file_extension, $target);
+}
+
+sub _external_node_href($$$) {
+  my ($self, $external_node,
   # for messages only
-  my $source_command = shift;
+     $source_command) = @_;
 
   my $normalized = $external_node->{'extra'}->{'normalized'};
   my $node_contents = $external_node->{'extra'}->{'node_content'};
   #print STDERR "external_node: ".join('|', keys(%$external_node))."\n";
-  my ($target_filebase, $target)
-      = $self->_normalized_label_id_file($normalized, $node_contents);
+  my ($target_filebase, $external_file_extension, $target)
+     = $self->standard_label_id_file($normalized, $node_contents,
+                               $self->get_conf('EXTERNAL_CROSSREF_EXTENSION'),
+                                     $defaults{'EXTENSION'});
 
   # always undef if conversion is called through convert()
   my $default_target_split = $self->get_conf('EXTERNAL_CROSSREF_SPLIT');
 
-  my $external_file_extension = '';
-  my $external_extension = $self->get_conf('EXTERNAL_CROSSREF_EXTENSION');
-  $external_extension = $self->get_conf('EXTENSION')
-    if (not defined($external_extension));
-  $external_file_extension = '.' . $external_extension
-    if (defined($external_extension) and $external_extension ne '');
-
   # initialize to $default_target_split
-  my $target_split;
-  if (defined($default_target_split) and $default_target_split) {
-    $target_split = 1;
+  my $is_target_split;
+  if ($default_target_split) {
+    $is_target_split = 1;
   } else {
-    $target_split = 0;
+    $is_target_split = 0;
   }
-  # used if !$target_split
+  # used if !$is_target_split
   my $file = '';
-  # used if $target_split
+  # used if $is_target_split
   my $directory = '';
-  if ($external_node->{'extra'}->{'manual_content'}) {
+  if (exists($external_node->{'extra'}->{'manual_content'})) {
     Texinfo::Convert::Text::set_options_code($self->{'convert_text_options'});
     my $manual_name = Texinfo::Convert::Text::convert_to_text(
                             $external_node->{'extra'}->{'manual_content'},
@@ -10697,47 +11081,52 @@ sub _external_node_href($$$)
     $manual_base =~ s/^.*\///;
     my $split_found;
     my $htmlxref_href;
-    my $htmlxref_info = $self->{'htmlxref'}->{$manual_base};
-    if ($htmlxref_info) {
-      my $document_split = $self->get_conf('SPLIT');
-      $document_split = 'mono' if (!$document_split);
-      foreach my $split_ordered (@{$htmlxref_entries{$document_split}}) {
-        if (defined($htmlxref_info->{$split_ordered})
-            and $htmlxref_info->{$split_ordered} ne '') {
-          $split_found = $split_ordered;
-          $htmlxref_href
-            = $self->url_protect_url_text($htmlxref_info->{$split_ordered});
-          last;
+    my $htmlxref_mode = $self->get_conf('HTMLXREF_MODE');
+
+    if (!defined($htmlxref_mode) or $htmlxref_mode ne 'none') {
+      if (exists($self->{'htmlxref'}->{$manual_base})) {
+        my $htmlxref_info = $self->{'htmlxref'}->{$manual_base};
+        my $document_split = $self->get_conf('SPLIT');
+        $document_split = 'mono' if (!$document_split);
+        foreach my $split_ordered (@{$htmlxref_entries{$document_split}}) {
+          if (exists($htmlxref_info->{$split_ordered})) {
+            $split_found = $split_ordered;
+            if ($htmlxref_info->{$split_ordered} ne '') {
+              $htmlxref_href
+               = $self->url_protect_url_text($htmlxref_info->{$split_ordered});
+            }
+            last;
+          }
         }
       }
-    }
-    if (defined($split_found)) {
-      if ($split_found eq 'mono') {
-        $target_split = 0;
-      } else {
-        $target_split = 1;
-      }
-    } else { # nothing specified for that manual, use default
-      if ($self->get_conf('CHECK_HTMLXREF')) {
-        if (defined($source_command) and $source_command->{'source_info'}) {
-          if (!_check_htmlxref_already_warned($self, $manual_name,
-                                         $source_command->{'source_info'})) {
-            $self->converter_line_warn(sprintf(__(
-                    "no htmlxref.cnf entry found for `%s'"), $manual_name),
-                             $source_command->{'source_info'});
-          }
+      if (defined($split_found)) {
+        if ($split_found eq 'mono') {
+          $is_target_split = 0;
         } else {
-          if (!_check_htmlxref_already_warned($self, $manual_name, undef)) {
-            $self->converter_document_warn(sprintf(__(
-              "no htmlxref.cnf entry found for `%s'"), $manual_name),
-              );
-            cluck;
+          $is_target_split = 1;
+        }
+      } else { # nothing specified for that manual, use default
+        if ($self->get_conf('CHECK_HTMLXREF')) {
+          if (defined($source_command) and $source_command->{'source_info'}) {
+            if (!_check_htmlxref_already_warned($self, $manual_name,
+                                         $source_command->{'source_info'})) {
+              $self->converter_line_warn(sprintf(__(
+              "no HTML cross-references entry found for `%s'"), $manual_name),
+                               $source_command->{'source_info'});
+            }
+          } else {
+            if (!_check_htmlxref_already_warned($self, $manual_name, undef)) {
+              $self->converter_document_warn(sprintf(__(
+                "no HTML cross-references entry found for `%s'"), $manual_name),
+                );
+              cluck;
+            }
           }
         }
       }
     }
 
-    if ($target_split) {
+    if ($is_target_split) {
       if (defined($htmlxref_href)) {
         $directory = $htmlxref_href;
       } else {
@@ -10771,7 +11160,7 @@ sub _external_node_href($$$)
     }
   }
 
-  if ($target_split) {
+  if ($is_target_split) {
     my $file_name;
     if (($target eq 'Top' or $target eq '')
         and defined($self->get_conf('TOP_NODE_FILE_TARGET'))) {
@@ -10814,28 +11203,23 @@ sub _external_node_href($$$)
 }
 
 # Output a list of the nodes immediately below this one
-sub _mini_toc
-{
-  my ($self, $command) = @_;
+sub _mini_toc($$) {
+  my ($self, $section_relations) = @_;
 
   my $result = '';
   my $entry_index = 0;
 
-  if ($command->{'extra'}
-      and $command->{'extra'}->{'section_childs'}
-      and @{$command->{'extra'}->{'section_childs'}}) {
+  if (defined($section_relations)
+      and exists($section_relations->{'section_children'})
+      and scalar(@{$section_relations->{'section_children'}})) {
     $result .= $self->html_attribute_class('ul', ['mini-toc']).">\n";
 
-    foreach my $section (@{$command->{'extra'}->{'section_childs'}}) {
-      # using command_text leads to the same HTML formatting, but does not give
-      # the same result for the other files, as the formatting is done in a
-      # global context, while taking the tree first and calling convert_tree
-      # converts in the current page context.
-      #my $text = $self->command_text($section, 'text_nonumber');
-      my $tree = $self->command_tree($section, 1);
-      # happens with empty sectioning command
-      next if (!$tree);
-      my $text = $self->convert_tree($tree, "mini_toc \@$section->{'cmdname'}");
+    foreach my $section_relations
+                         (@{$section_relations->{'section_children'}}) {
+      my $section = $section_relations->{'element'};
+      my $text = $self->command_text($section, 'text_nonumber');
+      # could happen with empty sectioning command
+      next if (!defined($text) or $text eq '');
 
       $entry_index++;
       my $accesskey = '';
@@ -10843,55 +11227,48 @@ sub _mini_toc
         if ($self->get_conf('USE_ACCESSKEY') and $entry_index < 10);
 
       my $href = $self->command_href($section);
-      if ($text ne '') {
-        $result .= "<li>";
-        if (defined($href)) {
-          $result .= "<a href=\"$href\"$accesskey>$text</a>";
-        } else {
-          $result .= $text;
-        }
-        $result .= "</li>\n";
+      $result .= "<li>";
+      if (defined($href)) {
+        $result .= "<a href=\"$href\"$accesskey>$text</a>";
+      } else {
+        $result .= $text;
       }
+      $result .= "</li>\n";
     }
     $result .= "</ul>\n";
   }
   return $result;
 }
 
-sub _default_format_contents($$;$$)
-{
-  my $self = shift;
-  my $cmdname = shift;
-  # unused
-  my $command = shift;
-  my $filename = shift;
+sub _default_format_contents($$;$$) {
+  my ($self, $cmdname, $command, $filename) = @_;
 
   $filename = $self->current_filename() if (!defined($filename));
 
   my $document = $self->get_info('document');
   my $sections_list;
-  if ($document) {
+  my $sectioning_root;
+  if (defined($document)) {
     $sections_list = $document->sections_list();
+    $sectioning_root = $document->sectioning_root();
   }
   return ''
-   if (!$sections_list or !scalar(@$sections_list)
+   if (!defined($sections_list) or !scalar(@$sections_list)
        # this should not happen with $sections_list as set from Structuring
        # sectioning_structure, but could happen with another source.
        # We consider that if sectioning_root is set as usual, all the
        # fields are set consistently with what sectioning_structure would
        # have set.
-       or !$sections_list->[0]->{'extra'}
-       or !defined($sections_list->[0]->{'extra'}->{'sectioning_root'}));
+       or !defined($sectioning_root));
 
-  my $section_root = $sections_list->[0]
-                                   ->{'extra'}->{'sectioning_root'};
   my $is_contents;
   $is_contents = 1 if ($cmdname eq 'contents');
 
-  my $min_root_level = $section_root->{'extra'}->{'section_childs'}->[0]
-                                             ->{'extra'}->{'section_level'};
+  my $min_root_level = $sectioning_root->{'section_children'}->[0]
+                                ->{'element'}->{'extra'}->{'section_level'};
   my $max_root_level = $min_root_level;
-  foreach my $top_section (@{$section_root->{'extra'}->{'section_childs'}}) {
+  foreach my $top_relations (@{$sectioning_root->{'section_children'}}) {
+    my $top_section = $top_relations->{'element'};
     $min_root_level = $top_section->{'extra'}->{'section_level'}
       if ($top_section->{'extra'}->{'section_level'} < $min_root_level);
     $max_root_level = $top_section->{'extra'}->{'section_level'}
@@ -10916,7 +11293,7 @@ sub _default_format_contents($$;$$)
   }
 
   my $has_toplevel_contents;
-  if (@{$section_root->{'extra'}->{'section_childs'}} > 1) {
+  if (@{$sectioning_root->{'section_children'}} > 1) {
     $result .= $self->html_attribute_class('ul', \@toc_ul_classes) .">\n";
     $has_toplevel_contents = 1;
   }
@@ -10924,12 +11301,13 @@ sub _default_format_contents($$;$$)
   my $link_to_toc = (!$is_contents and $self->get_conf('SHORT_TOC_LINK_TO_TOC')
                      and ($self->get_conf('contents'))
                      and ($self->get_conf('CONTENTS_OUTPUT_LOCATION') ne 'inline'
-                          or $self->_has_contents_or_shortcontents()));
+                          or _has_contents_or_shortcontents($self)));
 
-  foreach my $top_section (@{$section_root->{'extra'}->{'section_childs'}}) {
-    my $section = $top_section;
+  foreach my $top_relations (@{$sectioning_root->{'section_children'}}) {
+    my $section_relations = $top_relations;
  SECTION:
-    while ($section) {
+    while (defined($section_relations)) {
+      my $section = $section_relations->{'element'};
       if ($section->{'cmdname'} ne 'top') {
         my $text = $self->command_text($section);
         my $href;
@@ -10953,10 +11331,9 @@ sub _default_format_contents($$;$$)
             if (defined($href)) {
               $result .= " href=\"$href\"";
             }
-            if ($section->{'extra'}
-                and $section->{'extra'}->{'associated_node'}
-                and $section->{'extra'}->{'associated_node'}->{'extra'}
-                and $section->{'extra'}->{'associated_node'}->{'extra'}->{'isindex'}) {
+            if (exists($section_relations->{'associated_node'})
+                and $section_relations->{'associated_node'}
+                            ->{'element'}->{'extra'}->{'isindex'}) {
               $result .= ' rel="index"';
             }
             $result .= ">$text</a>";
@@ -10964,13 +11341,13 @@ sub _default_format_contents($$;$$)
             $result .= $text;
           }
         }
-      } elsif ($section->{'extra'}->{'section_childs'}
-               and @{$section->{'extra'}->{'section_childs'}}
+      } elsif (exists($section_relations->{'section_children'})
+               and scalar(@{$section_relations->{'section_children'}})
                and $has_toplevel_contents) {
         $result .= "<li>";
       }
       # for shortcontents don't do child if child is not toplevel
-      if ($section->{'extra'}->{'section_childs'}
+      if (exists($section_relations->{'section_children'})
           and ($is_contents
                or $section->{'extra'}->{'section_level'} < $max_root_level)) {
         # no indenting for shortcontents
@@ -10978,47 +11355,53 @@ sub _default_format_contents($$;$$)
          . ' ' x (2*($section->{'extra'}->{'section_level'} - $min_root_level))
             if ($is_contents);
         $result .= $self->html_attribute_class('ul', \@toc_ul_classes) .">\n";
-        $section = $section->{'extra'}->{'section_childs'}->[0];
-      } elsif ($section->{'extra'}->{'section_directions'}
-               and $section->{'extra'}->{'section_directions'}->{'next'}
+        $section_relations = $section_relations->{'section_children'}->[0];
+      } elsif (exists($section_relations->{'section_directions'})
+               and exists($section_relations->{'section_directions'}->{'next'})
                and $section->{'cmdname'} ne 'top') {
         $result .= "</li>\n";
-        last if ($section eq $top_section);
-        $section = $section->{'extra'}->{'section_directions'}->{'next'};
+        last if ($section_relations eq $top_relations);
+        $section_relations
+           = $section_relations->{'section_directions'}->{'next'};
       } else {
         #last if ($section eq $top_section);
-        if ($section eq $top_section) {
+        if ($section_relations eq $top_relations) {
           $result .= "</li>\n" unless ($section->{'cmdname'} eq 'top');
           last;
         }
-        while ($section->{'extra'}->{'section_directions'}
-               and $section->{'extra'}->{'section_directions'}->{'up'}) {
-          $section = $section->{'extra'}->{'section_directions'}->{'up'};
+        while (exists($section_relations->{'section_directions'})
+               and exists($section_relations->{'section_directions'}->{'up'})) {
+          $section_relations
+            = $section_relations->{'section_directions'}->{'up'};
+          $section = $section_relations->{'element'};
+
           $result .= "</li>\n"
            . ' ' x (2*($section->{'extra'}->{'section_level'} - $min_root_level))
             . "</ul>";
-          if ($section eq $top_section) {
+          if ($section_relations eq $top_relations) {
             $result .= "</li>\n" if ($has_toplevel_contents);
             last SECTION;
           }
-          if ($section->{'extra'}->{'section_directions'}
-              and $section->{'extra'}->{'section_directions'}->{'next'}) {
+          if (exists($section_relations->{'section_directions'})
+              and exists($section_relations->{'section_directions'}
+                                                             ->{'next'})) {
             $result .= "</li>\n";
-            $section = $section->{'extra'}->{'section_directions'}->{'next'};
+            $section_relations
+              = $section_relations->{'section_directions'}->{'next'};
             last;
           }
         }
       }
     }
   }
-  if (@{$section_root->{'extra'}->{'section_childs'}} > 1) {
+  if (scalar(@{$sectioning_root->{'section_children'}}) > 1) {
     $result .= "\n</ul>";
   }
   if ($is_contents and !defined($self->get_conf('AFTER_TOC_LINES'))
       or (!$is_contents
            and !defined($self->get_conf('AFTER_SHORT_TOC_LINES')))) {
     $result .= "\n</div>\n";
-  } elsif($is_contents) {
+  } elsif ($is_contents) {
     $result .= $self->get_conf('AFTER_TOC_LINES');
   } else {
     $result .= $self->get_conf('AFTER_SHORT_TOC_LINES');
@@ -11026,17 +11409,18 @@ sub _default_format_contents($$;$$)
   return $result;
 }
 
-sub _default_format_program_string($)
-{
+sub _default_format_program_string($) {
   my $self = shift;
+
   if (defined($self->get_conf('PROGRAM'))
       and $self->get_conf('PROGRAM') ne ''
       and defined($self->get_conf('PACKAGE_URL'))) {
     return $self->convert_tree(
       $self->cdt('This document was generated on @emph{@today{}} using @uref{{program_homepage}, @emph{{program}}}.',
-         { 'program_homepage' => {'text'
-                           => $self->get_conf('PACKAGE_URL')},
-           'program' => {'text' => $self->get_conf('PROGRAM')} }),
+         { 'program_homepage' => Texinfo::TreeElement::new(
+                {'text' => $self->get_conf('PACKAGE_URL')}),
+           'program' => Texinfo::TreeElement::new(
+                      {'text' => $self->get_conf('PROGRAM')}) }),
                               'Tr program string program');
   } else {
     return $self->convert_tree(
@@ -11045,11 +11429,8 @@ sub _default_format_program_string($)
   }
 }
 
-sub _default_format_end_file($$$)
-{
-  my $self = shift;
-  my $filename = shift;
-  my $output_unit = shift;
+sub _default_format_end_file($$$) {
+  my ($self, $filename, $output_unit) = @_;
 
   my $result = '';
   if ($self->get_conf('PROGRAM_NAME_IN_FOOTER')) {
@@ -11070,12 +11451,12 @@ sub _default_format_end_file($$$)
   $result .= $pre_body_close if (defined($pre_body_close));
 
   my $jslicenses = $self->get_info('jslicenses');
-  if ($jslicenses
-      and (($jslicenses->{'infojs'}
+  if (defined($jslicenses)
+      and ((exists($jslicenses->{'infojs'})
             and scalar(keys %{$jslicenses->{'infojs'}}))
            or (($self->get_file_information('mathjax', $filename)
                 or !$self->get_conf('SPLIT'))
-               and ($jslicenses->{'mathjax'}
+               and (exists($jslicenses->{'mathjax'})
                     and scalar(keys %{$jslicenses->{'mathjax'}}))))) {
     my $js_setting = $self->get_conf('JS_WEBLABELS');
     my $js_path = $self->get_conf('JS_WEBLABELS_FILE');
@@ -11095,9 +11476,9 @@ sub _default_format_end_file($$$)
 ";
 }
 
-sub _root_html_element_attributes_string($)
-{
+sub _root_html_element_attributes_string($) {
   my $self = shift;
+
   if (defined($self->get_conf('HTML_ROOT_ELEMENT_ATTRIBUTES'))
       and $self->get_conf('HTML_ROOT_ELEMENT_ATTRIBUTES') ne '') {
     return ' '.$self->get_conf('HTML_ROOT_ELEMENT_ATTRIBUTES');
@@ -11108,52 +11489,64 @@ sub _root_html_element_attributes_string($)
 # This is used for normal output files and other files, like
 # redirection file headers.  $COMMAND is the tree element for
 # a @node that is being output in the file.
-sub _file_header_information($$;$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $filename = shift;
+sub _file_header_information($$;$) {
+  my ($self, $command, $filename) = @_;
 
   my $title;
   my $command_description;
-  if ($command) {
-    my $command_string = $self->command_text($command, 'string');
-    if (defined($command_string) and $command_string ne ''
-        and $command_string ne $self->get_info('title_string')) {
-      my $element_tree;
-      if ($self->get_conf('SECTION_NAME_IN_TITLE')
-          and $command->{'extra'}
-          and $command->{'extra'}->{'associated_section'}
-          and $command->{'extra'}->{'associated_section'}->{'args'}
-          and $command->{'extra'}->{'associated_section'}->{'args'}->[0]) {
-        $element_tree = $command->{'extra'}->{'associated_section'}->{'args'}->[0];
-      } else {
-        # this should not happen, as the command_string should be empty already
-        $element_tree = $self->command_tree($command);
+
+  my $title_string = $self->get_info('title_string');
+  if (defined($command)) {
+    my $command_string;
+    if ($self->get_conf('SECTION_NAME_IN_TITLE')
+        and exists($command->{'cmdname'})
+        and $command->{'cmdname'} eq 'node') {
+      my $associated_title_command;
+      my $document = $self->get_info('document');
+      if (defined($document)) {
+        my $nodes_list = $document->nodes_list();
+        my $node_relations
+          = $nodes_list->[$command->{'extra'}->{'node_number'} -1];
+        $associated_title_command
+          = $node_relations->{'associated_title_command'};
+
+        if (defined($associated_title_command)) {
+          $command_string
+            = $self->command_text($associated_title_command, 'string');
+        }
       }
+    }
+    if (!defined($command_string) or $command_string eq '') {
+      # happens for @node and special_unit_element.
+      # Also for @anchor and @namedanchor for redirection files.
+      # TODO use command_name?  If SECTION_NAME_IN_TITLE?
+      $command_string = $self->command_text($command, 'string');
+    }
+    if (defined($command_string) and $command_string ne ''
+        and $command_string ne $title_string) {
       # TRANSLATORS: sectioning element title for the page header
       my $title_tree = $self->cdt('{element_text} ({title})',
-                                  {'title' => $self->get_info('title_tree'),
-                                   'element_text' => $element_tree });
+                                  {'title' => {'text' => $title_string,
+                                               'type' => '_converted'},
+                                   'element_text' => {'text' => $command_string,
+                                                       'type' => '_converted'}});
 
       my $context_str = 'file_header_title-element-';
-      if ($command->{'cmdname'}) {
+      if (exists($command->{'cmdname'})) {
         $context_str .= '@'.$command->{'cmdname'};
-      } elsif ($command->{'type'}) {
+      } elsif (exists($command->{'type'})) {
         $context_str .= $command->{'type'};
       }
       # NOTE 'element_title' is not unique although this could be called
       # for each file.  We are in string context, though, so it is
       # probably not important.
       $title
-        = $self->convert_tree_new_formatting_context({'type' => '_string',
-                                                 'contents' => [$title_tree]},
-                                                     $context_str,
-                                                     'element_title');
+        = $self->convert_tree_new_formatting_context($title_tree,
+                                  $context_str, $CTXF_string, 'element_title');
     }
     $command_description = $self->command_description($command, 'string');
   }
-  $title = $self->get_info('title_string') if (!defined($title));
+  $title = $title_string if (!defined($title));
 
   my $keywords = $command_description;
   $keywords = $title if (not defined($keywords) or $keywords eq '');
@@ -11177,7 +11570,8 @@ sub _file_header_information($$;$)
   my $date = '';
   if ($self->get_conf('DATE_IN_HEADER')) {
     my $today
-      = $self->convert_tree_new_formatting_context({'cmdname' => 'today'},
+      = $self->convert_tree_new_formatting_context(
+           Texinfo::TreeElement::new({'cmdname' => 'today'}),
                                                    'DATE_IN_HEADER');
     $date =
       $self->close_html_lone_element(
@@ -11189,9 +11583,14 @@ sub _file_header_information($$;$)
 
   my $doctype = $self->get_conf('DOCTYPE');
   $doctype = '' if (!defined($doctype));
-  my $root_html_element_attributes = $self->_root_html_element_attributes_string();
+  my $root_html_element_attributes
+           = _root_html_element_attributes_string($self);
   my $body_attributes = $self->get_conf('BODY_ELEMENT_ATTRIBUTES');
-  $body_attributes = '' if (!defined($body_attributes));
+  if (!defined($body_attributes)) {
+    $body_attributes = '';
+  } elsif ($body_attributes =~ /^[^ ]/) {
+    $body_attributes = ' '.$body_attributes;
+  }
   if ($self->get_conf('HTML_MATH') and $self->get_conf('HTML_MATH') eq 'mathjax'
       and $self->get_file_information('mathjax', $filename)) {
     $body_attributes .= ' class="tex2jax_ignore"';
@@ -11234,10 +11633,10 @@ sub _file_header_information($$;$)
 
       $extra_head .= $self->close_html_lone_element(
         '<link rel="stylesheet" type="text/css" href="'.
-                     $protected_jsdir.'info.css"')."\n".
-'<script src="'.$protected_jsdir
-                      .'modernizr.js" type="text/javascript"></script>
-<script src="'.$protected_jsdir
+                     $protected_jsdir.'info.css"')."\n"
+        .'<script src="'.$protected_jsdir
+                      .'modernizr.js" type="text/javascript"></script>'."\n"
+        .'<script src="'.$protected_jsdir
                       .'info.js" type="text/javascript"></script>';
     }
   }
@@ -11299,28 +11698,26 @@ for (let component in MathJax_conf) {
           $program_and_version, $program_homepage, $program, $generator);
 }
 
-sub _get_links($$$$)
-{
-  my $self = shift;
-  my $filename = shift;
-  my $output_unit = shift;
-  my $node_command = shift;
+sub _get_links($$$$) {
+  my ($self, $filename, $output_unit, $node_command) = @_;
 
   my $links = '';
   if ($self->get_conf('USE_LINKS')) {
-    my $link_buttons = $self->get_conf('LINKS_BUTTONS');
-    return $links if (!defined($link_buttons));
-    foreach my $link (@$link_buttons) {
-      my $link_href = $self->from_element_direction($link, 'href', $output_unit,
-                                                    $filename, $node_command);
-      #print STDERR "$link -> ".(defined($link_href) ? $link_href : 'UNDEF')."\n";
+    my $link_directions = $self->get_conf('LINKS_DIRECTIONS');
+    return $links if (!defined($link_directions));
+    foreach my $link_direction (@$link_directions) {
+      my $link_href = $self->from_element_direction($link_direction, 'href',
+                                    $output_unit, $filename, $node_command);
+      #print STDERR "$link_direction -> "
+      #            .(defined($link_href) ? $link_href : 'UNDEF')."\n";
       if (defined($link_href) and $link_href ne '') {
-        my $link_string = $self->from_element_direction($link, 'string',
-                                                        $output_unit);
+        my $link_string = $self->from_element_direction($link_direction,
+                                                'string', $output_unit);
         my $link_title = '';
         $link_title = " title=\"$link_string\"" if (defined($link_string));
         my $rel = '';
-        my $button_rel = $self->direction_string($link, 'rel', 'string');
+        my $button_rel
+          = $self->direction_string($link_direction, 'rel', 'string');
         $rel = " rel=\"".$button_rel.'"' if (defined($button_rel));
         $links .= $self->close_html_lone_element(
                     "<link href=\"$link_href\"${rel}${link_title}")."\n";
@@ -11330,23 +11727,16 @@ sub _get_links($$$$)
   return $links;
 }
 
-sub _default_format_begin_file($$$)
-{
-  my $self = shift;
-  my $filename = shift;
-  my $output_unit = shift;
+sub _default_format_begin_file($$$) {
+  my ($self, $filename, $output_unit) = @_;
 
-  my ($element_command, $node_command, $command_for_title);
-  if ($output_unit) {
-    $element_command = $output_unit->{'unit_command'};
-    $node_command = $element_command;
-    if ($element_command and $element_command->{'cmdname'}
-        and $element_command->{'cmdname'} ne 'node'
-        and $element_command->{'extra'}
-        and $element_command->{'extra'}->{'associated_node'}) {
-      $node_command = $element_command->{'extra'}->{'associated_node'};
+  my ($node_command, $command_for_title);
+  if (defined($output_unit)) {
+    if (exists($output_unit->{'unit_node'})) {
+      $node_command = $output_unit->{'unit_node'}->{'element'};
     }
 
+    my $element_command = $output_unit->{'unit_command'};
     if ($self->get_conf('SPLIT') and defined($element_command)) {
       $command_for_title = $element_command;
     }
@@ -11356,9 +11746,9 @@ sub _default_format_begin_file($$$)
       $root_html_element_attributes, $body_attributes, $copying_comment,
       $after_body_open, $extra_head, $program_and_version, $program_homepage,
       $program, $generator)
-        = $self->_file_header_information($command_for_title, $filename);
+        = _file_header_information($self, $command_for_title, $filename);
 
-  my $links = $self->_get_links($filename, $output_unit, $node_command);
+  my $links = _get_links($self, $filename, $output_unit, $node_command);
 
   my $keywords_output = '';
   if (defined($keywords)) {
@@ -11387,30 +11777,30 @@ ${links}$css_lines
 $extra_head
 </head>
 
-<body $body_attributes>
+<body$body_attributes>
 $after_body_open";
 
   return $result;
 }
 
-sub _default_format_node_redirection_page($$;$)
-{
-  my $self = shift;
-  my $command = shift;
-  my $filename = shift;
+sub _default_format_node_redirection_page($$;$) {
+  my ($self, $command, $filename) = @_;
 
+  # TODO use command_name?  Only if xrefautomaticsectiontitle is on?
   my $name = $self->command_text($command);
   my $href = $self->command_href($command, $filename);
   my $direction = "<a href=\"$href\">$name</a>";
   my $string = $self->convert_tree(
     $self->cdt('The node you are looking for is at {href}.',
-      { 'href' => {'type' => '_converted', 'text' => $direction }}),
+      { 'href' =>
+        Texinfo::TreeElement::new({'type' => '_converted',
+                                   'text' => $direction })}),
       'Tr redirection sentence');
 
   my ($title, $description, $keywords, $encoding, $date, $css_lines, $doctype,
       $root_html_element_attributes, $body_attributes, $copying_comment,
       $after_body_open, $extra_head, $program_and_version, $program_homepage,
-      $program, $generator) = $self->_file_header_information($command,
+      $program, $generator) = _file_header_information($self, $command,
                                                               $filename);
 
   my $keywords_output = '';
@@ -11441,7 +11831,7 @@ $description\n".
 "$extra_head
 </head>
 
-<body $body_attributes>
+<body$body_attributes>
 $after_body_open
 <p>$string</p>
 </body>
@@ -11449,12 +11839,11 @@ $after_body_open
   return $result;
 }
 
-sub _default_format_single_footnote($$$$$$)
-{
-  my $self = shift;
-  my ($command, $footid, $number_in_doc, $href, $mark) = @_;
+sub _default_format_single_footnote($$$$$$) {
+  my ($self, $command, $footid, $number_in_doc, $href, $mark) = @_;
+
   my $footnote_text
-      = $self->convert_tree_new_formatting_context($command->{'args'}->[0],
+      = $self->convert_tree_new_formatting_context($command->{'contents'}->[0],
                             "$command->{'cmdname'} $number_in_doc $footid");
   chomp ($footnote_text);
   $footnote_text .= "\n";
@@ -11463,8 +11852,7 @@ sub _default_format_single_footnote($$$$$$)
      "<a id=\"$footid\" href=\"$href\">($mark)</a></h5>\n" . $footnote_text;
 }
 
-sub _default_format_footnotes_sequence($)
-{
+sub _default_format_footnotes_sequence($) {
   my $self = shift;
 
   my $pending_footnotes = $self->get_pending_footnotes();
@@ -11485,11 +11873,11 @@ sub _default_format_footnotes_sequence($)
     }
 
     # NOTE the @-commands in @footnote that are formatted differently depending
-    # on in_multi_expanded($self) cannot know that the original context
+    # on multi_expanded_region($self) cannot know that the original context
     # of the @footnote in the main document was $multi_expanded_region.
     # We do not want to set multi_expanded in customizable code.  However, it
     # could be possible to set a shared_conversion_state based on $multi_expanded_region
-    # and have all the conversion functions calling in_multi_expanded($self)
+    # and have all the conversion functions calling multi_expanded_region($self)
     # also check the shared_conversion_state.  The special situations
     # with those @-commands in @footnote in multi expanded
     # region do not justify this additional code and complexity.  The consequences
@@ -11502,9 +11890,9 @@ sub _default_format_footnotes_sequence($)
   return $result;
 }
 
-sub _default_format_footnotes_segment($)
-{
+sub _default_format_footnotes_segment($) {
   my $self = shift;
+
   my $foot_lines
     = &{$self->formatting_function('format_footnotes_sequence')}($self);
   return '' if ($foot_lines eq '');
@@ -11513,16 +11901,7 @@ sub _default_format_footnotes_segment($)
   $result .= $self->get_conf('DEFAULT_RULE') . "\n"
      if (defined($self->get_conf('DEFAULT_RULE'))
          and $self->get_conf('DEFAULT_RULE') ne '');
-  my $footnote_heading_tree = $self->special_unit_info('heading_tree',
-                                                          'footnotes');
-  my $footnote_heading;
-  if (defined($footnote_heading_tree)) {
-    $footnote_heading
-      = $self->convert_tree($footnote_heading_tree,
-                            'convert footnotes special heading');
-  } else {
-    $footnote_heading = '';
-  }
+  my $footnote_heading = $self->special_unit_info_text('heading', 'footnotes');
   my $level = $self->get_conf('FOOTNOTE_END_HEADER_LEVEL');
   $result .= &{$self->formatting_function('format_heading_text')}($self, undef,
                           [$class.'-heading'], $footnote_heading, $level)."\n";
@@ -11531,11 +11910,8 @@ sub _default_format_footnotes_segment($)
   return $result;
 }
 
-sub _default_format_special_body_about($$$)
-{
-  my $self = shift;
-  my $special_type = shift;
-  my $element = shift;
+sub _default_format_special_body_about($$$) {
+  my ($self, $special_type, $element) = @_;
 
   my $about = '';
   if ($self->get_conf('PROGRAM_NAME_IN_ABOUT')) {
@@ -11548,7 +11924,7 @@ sub _default_format_special_body_about($$$)
 
   my $buttons = $self->get_conf('SECTION_BUTTONS');
 
-  if (!$buttons) {
+  if (!defined($buttons)) {
     $about .= $self->convert_tree(
       $self->cdt('There are no buttons for this document.')). "\n";
     $about .= "</p>\n";
@@ -11594,7 +11970,8 @@ EOT
   }
 
   foreach my $button_spec (@{$buttons}) {
-    next if ($button_spec eq ' ' or ref($button_spec) eq 'CODE'
+    next if (defined($self->global_direction_text($button_spec))
+             or ref($button_spec) eq 'CODE'
              or ref($button_spec) eq 'SCALAR'
              or (ref($button_spec) eq 'ARRAY' and scalar(@$button_spec) != 2));
     my $direction;
@@ -11608,7 +11985,6 @@ EOT
     # if the button spec is an array we do not know what the button
     # looks like, so we do not show the button but still show explanations.
     if (ref($button_spec) ne 'ARRAY') {
-      # TODO strip FirstInFile from $button to get active icon file?
       if ($active_icons and $active_icons->{$direction}) {
         my $button_name_string
           = $self->direction_string($direction, 'button', 'string');
@@ -11725,37 +12101,27 @@ EOT
   return $about;
 }
 
-sub _default_format_special_body_contents($$$)
-{
-  my $self = shift;
-  my $special_type = shift;
-  my $element = shift;
+sub _default_format_special_body_contents($$$) {
+  my ($self, $special_type, $element) = @_;
 
   return &{$self->formatting_function('format_contents')}($self, 'contents');
 }
 
-sub _default_format_special_body_shortcontents($$$)
-{
-  my $self = shift;
-  my $special_type = shift;
-  my $element = shift;
+sub _default_format_special_body_shortcontents($$$) {
+  my ($self, $special_type, $element) = @_;
 
   return &{$self->formatting_function('format_contents')}($self,
                                                           'shortcontents');
 }
 
-sub _default_format_special_body_footnotes($$$)
-{
-  my $self = shift;
-  my $special_type = shift;
-  my $element = shift;
+sub _default_format_special_body_footnotes($$$) {
+  my ($self, $special_type, $element) = @_;
 
   return &{$self->formatting_function('format_footnotes_sequence')}($self);
 }
 
-sub _do_jslicenses_file {
-  my $self = shift;
-  my $destination_directory = shift;
+sub _do_jslicenses_file($$) {
+  my ($self, $destination_directory) = @_;
 
   my $setting = $self->get_conf('JS_WEBLABELS');
   my $path = $self->get_conf('JS_WEBLABELS_FILE');
@@ -11764,10 +12130,11 @@ sub _do_jslicenses_file {
   #   'generate' - create file at JS_WEBLABELS_FILE
   #   'reference' - reference file at JS_WEBLABELS_FILE but do not create it
   #   'omit' - do nothing
-  return if (!$setting or $setting ne 'generate' or !defined($path)
+  return if (!defined($setting) or $setting ne 'generate' or !defined($path)
              or $path eq '');
 
-  if (File::Spec->file_name_is_absolute($path) or $path =~ /^[A-Za-z]*:/) {
+  if (File::Spec->file_name_is_absolute($path) or $path =~ /^[A-Za-z]*:/
+      or $path eq '-') {
     $self->converter_document_warn(sprintf(
  __("cannot use absolute path or URL `%s' for JS_WEBLABELS_FILE when generating web labels file"), $path));
     return;
@@ -11775,7 +12142,8 @@ sub _do_jslicenses_file {
 
   my $doctype = $self->get_conf('DOCTYPE');
   $doctype = '' if (!defined($doctype));
-  my $root_html_element_attributes = $self->_root_html_element_attributes_string();
+  my $root_html_element_attributes
+      = _root_html_element_attributes_string($self);
   my $a = $doctype . "\n" ."<html${root_html_element_attributes}>"
    .'<head><title>jslicense labels</title></head>
 <body>
@@ -11783,8 +12151,8 @@ sub _do_jslicenses_file {
 ';
 
   my $jslicenses = $self->get_info('jslicenses');
-  foreach my $category (sort(keys %$jslicenses)) {
-    foreach my $file (sort(keys %{$jslicenses->{$category}})) {
+  foreach my $category (sort(keys(%$jslicenses))) {
+    foreach my $file (sort(keys(%{$jslicenses->{$category}}))) {
       my $file_info = $jslicenses->{$category}->{$file};
       $a .= "<tr>\n";
       $a .= '<td><a href="'.
@@ -11810,8 +12178,9 @@ sub _do_jslicenses_file {
      = $self->encoded_output_file_name($license_file);
   my ($fh, $error_message_licence_file, $overwritten_file)
          = Texinfo::Convert::Utils::output_files_open_out(
-                         $self->output_files_information(), $self,
-                         $licence_file_path);
+                         $self->output_files_information(),
+                         $licence_file_path, undef,
+                         $self->get_conf('OUTPUT_ENCODING_NAME'));
   if ($overwritten_file) {
     $self->converter_document_warn(
      sprintf(__("overwriting output file with js licences: %s"),
@@ -11833,18 +12202,18 @@ sub _do_jslicenses_file {
   }
 }
 
-sub _has_contents_or_shortcontents($)
-{
+sub _has_contents_or_shortcontents($) {
   my $self = shift;
+
   my $global_commands;
 
   my $document = $self->get_info('document');
-  if ($document) {
+  if (defined($document)) {
     $global_commands = $document->global_commands_information();
   }
 
   foreach my $cmdname ('contents', 'shortcontents') {
-    if ($global_commands and $global_commands->{$cmdname}) {
+    if (defined($global_commands) and exists($global_commands->{$cmdname})) {
       return 1;
     }
   }
@@ -11860,22 +12229,27 @@ sub _has_contents_or_shortcontents($)
 # or in Perl.  Called as early as possible in the conversion functions.
 # $CONTEXT is the first conversion context name.
 # $DOCUMENT is the converted Texinfo parsed document.
-sub conversion_initialization($$;$)
-{
-  my $self = shift;
-  my $context = shift;
-  my $document = shift;
+sub conversion_initialization($$;$) {
+  my ($self, $context, $document) = @_;
 
   $self->{'converter_info'} = {};
 
-  if ($document) {
+  if (defined($document)) {
     $self->set_document($document);
     $self->{'converter_info'}->{'document'} = $document;
   }
 
+  # needed if a converter is reused
+  $self->set_global_document_commands('before', \@informative_global_commands);
+  $self->set_global_document_commands('before', \@contents_commands);
+
+  $self->{'css_import_lines'} = [@{$self->{'files_css_import_lines'}}];
+  $self->{'css_rule_lines'} = [@{$self->{'files_css_rule_lines'}}];
+
   $self->{'shared_conversion_state'} = {};
 
   $self->{'document_context'} = [];
+  $self->{'document_global_context_counter'} = 0;
 
   $self->{'associated_inline_content'} = {};
 
@@ -11909,8 +12283,12 @@ sub conversion_initialization($$;$)
   $self->{'pending_footnotes'} = [];
   $self->{'pending_closes'} = {};
 
-  $self->{'css_rule_lines'} = [];
-  $self->{'css_import_lines'} = [];
+  delete $self->{'current_node'};
+  delete $self->{'current_root_command'};
+
+  # for user-defined translation results.  Always reset such as not
+  # to get a cached translation obtained for a previous conversion.
+  $self->{'translation_cache'} = {};
 
   my %special_characters_set;
 
@@ -11988,9 +12366,9 @@ sub conversion_initialization($$;$)
   }
 
   if ($self->get_conf('USE_NUMERIC_ENTITY')) {
-    foreach my $command (keys(%Texinfo::Convert::Unicode::unicode_entities)) {
-      $conf_default_no_arg_commands_formatting_normal->{$command}->{'text'}
-       = $Texinfo::Convert::Unicode::unicode_entities{$command};
+    foreach my $cmdname (keys(%Texinfo::Convert::Unicode::unicode_entities)) {
+      $conf_default_no_arg_commands_formatting_normal->{$cmdname}->{'text'}
+       = $Texinfo::Convert::Unicode::unicode_entities{$cmdname};
     }
   }
 
@@ -12003,49 +12381,68 @@ sub conversion_initialization($$;$)
   # initialized here and not with the converter because it may depend on
   # the document encoding.
   $self->{'no_arg_commands_formatting'} = {};
-  foreach my $command (keys(%{$default_no_arg_commands_formatting{'normal'}})) {
-    $self->{'no_arg_commands_formatting'}->{$command} = {};
+  foreach my $cmdname (keys(%{$default_no_arg_commands_formatting{'normal'}})) {
+    $self->{'no_arg_commands_formatting'}->{$cmdname} = {};
+    # For now, there are no 'translated_to_convert' Texinfo code for
+    # no args commands in the default case.  The translated command
+    # is common to diverse output formats
+    if (defined($self->{'customized_no_arg_commands_formatting'}
+                 ->{$cmdname}->{'translated_to_convert'})) {
+      $self->{'no_arg_commands_formatting'}->{$cmdname}
+          ->{'translated_to_convert'}
+        = $self->{'customized_no_arg_commands_formatting'}
+            ->{$cmdname}->{'translated_to_convert'};
+    }
     foreach my $context (@no_args_commands_contexts) {
       my $no_arg_command_customized_formatting
         = $self->{'customized_no_arg_commands_formatting'}
-                                             ->{$command}->{$context};
+                                             ->{$cmdname}->{$context};
       if (defined($no_arg_command_customized_formatting)) {
-        $self->{'no_arg_commands_formatting'}->{$command}->{$context}
+        $self->{'no_arg_commands_formatting'}->{$cmdname}->{$context}
            = $no_arg_command_customized_formatting;
       } else {
-        my $context_default_default_no_arg_commands_formatting
-          = $default_no_arg_commands_formatting{$context};
+        my $context_default_default_no_arg_commands_formatting;
         if ($context eq 'normal') {
           $context_default_default_no_arg_commands_formatting
            = $conf_default_no_arg_commands_formatting_normal;
+        } else {
+          $context_default_default_no_arg_commands_formatting
+           = $default_no_arg_commands_formatting{$context};
         }
         if (defined($context_default_default_no_arg_commands_formatting
-                                                              ->{$command})) {
+                                                              ->{$cmdname})) {
           if ($self->get_conf('OUTPUT_CHARACTERS')
               and Texinfo::Convert::Unicode::brace_no_arg_command(
-                         $command, $self->get_conf('OUTPUT_ENCODING_NAME'))) {
-            $self->{'no_arg_commands_formatting'}->{$command}->{$context}
+                         $cmdname, $self->get_conf('OUTPUT_ENCODING_NAME'))) {
+            $self->{'no_arg_commands_formatting'}->{$cmdname}->{$context}
               = { 'text' => Texinfo::Convert::Unicode::brace_no_arg_command(
-                           $command, $self->get_conf('OUTPUT_ENCODING_NAME'))};
+                           $cmdname, $self->get_conf('OUTPUT_ENCODING_NAME'))};
             # reset CSS for itemize command arguments
             if ($context eq 'css_string'
-                and exists($brace_commands{$command})
-                and $command ne 'bullet' and $command ne 'w'
-                and not $special_list_mark_css_string_no_arg_command{$command}) {
+                and exists($brace_commands{$cmdname})
+                and $cmdname ne 'bullet' and $cmdname ne 'w'
+                and not $special_list_mark_css_string_no_arg_command{$cmdname}) {
               my $css_string
                 = $self->{'no_arg_commands_formatting'}
-                                    ->{$command}->{$context}->{'text'};
+                                    ->{$cmdname}->{$context}->{'text'};
               $css_string = '"'.$css_string.'"';
 
-              css_set_selector_style($self, "ul.mark-$command",
+              css_set_selector_style($self, "ul.mark-$cmdname",
                                      "list-style-type: $css_string");
             }
           } else {
-            $self->{'no_arg_commands_formatting'}->{$command}->{$context}
-              = $context_default_default_no_arg_commands_formatting->{$command};
+            $self->{'no_arg_commands_formatting'}->{$cmdname}->{$context}
+              = $context_default_default_no_arg_commands_formatting->{$cmdname};
           }
         } else {
-          $self->{'no_arg_commands_formatting'}->{$command}->{$context}
+          # not possible for the normal context because the commands come
+          # from the normal context defaults, and in addition there should
+          # be normal context defaults for all the nobrace brace commands
+          # except for @today
+          #if ($context eq 'normal') {
+          #  die "Brace no args command normal no set for $cmdname";
+          #}
+          $self->{'no_arg_commands_formatting'}->{$cmdname}->{$context}
             = {'unset' => 1};
         }
       }
@@ -12054,21 +12451,18 @@ sub conversion_initialization($$;$)
 
   # set sane defaults in case there is none and the default formatting
   # function is used
-  foreach my $command (keys(%{$default_no_arg_commands_formatting{'normal'}})) {
-    if ($self->{'commands_conversion'}->{$command}
-        and $self->{'commands_conversion'}->{$command}
-            eq $default_commands_conversion{$command}) {
-      $self->_complete_no_arg_commands_formatting($command);
+  foreach my $cmdname (keys(%{$default_no_arg_commands_formatting{'normal'}})) {
+    if (exists($self->{'commands_conversion'}->{$cmdname})
+        and $self->{'commands_conversion'}->{$cmdname}
+            eq $default_commands_conversion{$cmdname}) {
+      _complete_no_arg_commands_formatting($self, $cmdname);
     }
   }
 
-  my @all_directions = @all_directions_except_special_units;
-  foreach my $variety (keys(%{$self->{'special_unit_info'}->{'direction'}})) {
-    my $direction = $self->{'special_unit_info'}->{'direction'}->{$variety};
-    if (defined($direction)) {
-      push @all_directions, $direction;
-    }
-  }
+  # for global directions always set, and for directions to special elements,
+  # only filled if special elements are actually used.
+  $self->{'global_units_directions'} = {};
+
   # three types of direction strings:
   # * strings not translated, already converted
   # * strings translated
@@ -12081,12 +12475,12 @@ sub conversion_initialization($$;$)
   # substitute_html_non_breaking_space is used and it depends on the document.
   foreach my $string_type (keys(%default_converted_directions_strings)) {
     $self->{'directions_strings'}->{$string_type} = {};
-    foreach my $direction (@all_directions) {
+    foreach my $direction (keys(%{$self->{'all_directions'}})) {
       $self->{'directions_strings'}->{$string_type}->{$direction} = {};
       my $string_contexts;
-      if ($self->{'customized_direction_strings'}->{$string_type}
-          and $self->{'customized_direction_strings'}->{$string_type}
-                                                           ->{$direction}) {
+      if (exists($self->{'customized_direction_strings'}->{$string_type})
+          and exists($self->{'customized_direction_strings'}->{$string_type}
+                                                           ->{$direction})) {
         if (defined($self->{'customized_direction_strings'}->{$string_type}
                                               ->{$direction}->{'converted'})) {
           $string_contexts
@@ -12126,17 +12520,12 @@ sub conversion_initialization($$;$)
   # indirectly
   $self->{'referred_command_stack'} = [];
 
-  $self->{'check_htmlxref_already_warned'} = {}
-    if ($self->get_conf('CHECK_HTMLXREF'));
+  $self->{'check_htmlxref_already_warned'} = {};
 
   $self->{'converter_info'}->{'expanded_formats'}
     = $self->{'expanded_formats'};
 
   $self->{'multiple_pass'} = [];
-
-  # for global directions always set, and for directions to special elements,
-  # only filled if special elements are actually used.
-  $self->{'global_units_directions'} = {};
 
   if (not defined($self->get_conf('NODE_NAME_IN_INDEX'))) {
     $self->set_conf('NODE_NAME_IN_INDEX', $self->get_conf('USE_NODES'));
@@ -12157,22 +12546,24 @@ sub conversion_initialization($$;$)
     $self->set_conf('SHOW_TITLE', 1);
   }
 
-  $self->_new_document_context($context);
+  my $use_accesskey = $self->get_conf('USE_ACCESSKEY');
+  if (!defined($use_accesskey) and $self->get_conf('SPLIT')
+      and $self->get_conf('SPLIT') eq 'node') {
+    $self->set_conf('USE_ACCESSKEY', 1);
+  }
+
+  _new_document_context($self, $context);
 }
 
-sub conversion_finalization($)
-{
+sub conversion_finalization($) {
   my $self = shift;
-  $self->_pop_document_context();
+
+  _pop_document_context($self);
 }
 
 
-sub _prepare_title_titlepage($$$$)
-{
-  my $self = shift;
-  my $output_file = shift;
-  my $output_filename = shift;
-  my $output_units = shift;
+sub _prepare_title_titlepage($$$$) {
+  my ($self, $output_file, $output_filename, $output_units) = @_;
 
   # set file name to be the first file name for formatting of title page.
   # The title page prepared here is thus only fit to be used in the first
@@ -12187,15 +12578,11 @@ sub _prepare_title_titlepage($$$$)
   # title
   $self->{'converter_info'}->{'title_titlepage'}
     = &{$self->formatting_function('format_title_titlepage')}($self);
-  $self->{'current_filename'} = undef;
+  delete $self->{'current_filename'};
 }
 
-sub _html_convert_convert($$$$)
-{
-  my $self = shift;
-  my $document = shift;
-  my $output_units = shift;
-  my $special_units = shift;
+sub _html_convert_convert($$$$) {
+  my ($self, $document, $output_units, $special_units) = @_;
 
   my $result = '';
 
@@ -12211,24 +12598,22 @@ sub _html_convert_convert($$$$)
     $result .= $output_unit_text;
     $unit_nr++;
   }
-  $self->{'current_filename'} = undef;
+  delete $self->{'current_filename'};
   return $result;
 }
 
-sub _prepare_simpletitle($)
-{
+sub _prepare_simpletitle($) {
   my $self = shift;
-  if ($self->{'document'}) {
+
+  if (exists($self->{'document'})) {
     my $global_commands = $self->{'document'}->global_commands_information();
-    if ($global_commands) {
+    if (defined($global_commands)) {
       foreach my $simpletitle_command ('settitle', 'shorttitlepage') {
-        if ($global_commands->{$simpletitle_command}) {
+        if (exists($global_commands->{$simpletitle_command})) {
           my $command = $global_commands->{$simpletitle_command};
-          next if (!$command->{'args'} or !$command->{'args'}->[0]
-                    or !$command->{'args'}->[0]->{'contents'}
-                    or !scalar(@{$command->{'args'}->[0]->{'contents'}}));
+          next if (!exists($command->{'contents'}->[0]->{'contents'}));
           $self->{'converter_info'}->{'simpletitle_tree'}
-             = $command->{'args'}->[0];
+             = $command->{'contents'}->[0];
           $self->{'converter_info'}->{'simpletitle_command_name'}
              = $simpletitle_command;
           last;
@@ -12239,9 +12624,9 @@ sub _prepare_simpletitle($)
 }
 
 # Common to output and convert, run after the first handler in output.
-sub _init_conversion_after_setup_handler($)
-{
+sub _init_conversion_after_setup_handler($) {
   my $self = shift;
+
   # the presence of contents elements in the document is used in diverse
   # places, set it once for all here
   my @contents_elements_options
@@ -12257,8 +12642,7 @@ sub _init_conversion_after_setup_handler($)
   }
 }
 
-sub _setup_convert($)
-{
+sub _setup_convert($) {
   my $self = shift;
 
   _init_conversion_after_setup_handler($self);
@@ -12267,17 +12651,15 @@ sub _setup_convert($)
 # Conversion to a string, mostly used in tests.
 # $SELF is the output converter object of class Texinfo::Convert::HTML (this
 # module), and $DOCUMENT is the parsed document from the parser and structuring
-sub convert($$)
-{
-  my $self = shift;
-  my $document = shift;
+sub convert($$) {
+  my ($self, $document) = @_;
 
   $self->conversion_initialization('_convert', $document);
 
   _setup_convert($self);
 
   my ($output_units, $special_units, $associated_special_units)
-    = $self->_prepare_conversion_units($document, undef);
+    = _prepare_conversion_units($self, $document, undef);
 
   # setup global targets.  It is not clearly relevant to have those
   # global targets when called as convert, but the Top global
@@ -12289,40 +12671,38 @@ sub convert($$)
   # are set and present in the buttons, as is the case in the default
   # buttons.  For example in converters_tests/ref_in_sectioning
   # or converters_tests/sections_and_printindex.
-  $self->_prepare_output_units_global_targets($output_units,
+  _prepare_output_units_global_targets($self, $output_units,
                                               $special_units,
                                               $associated_special_units);
 
   # setup untranslated strings
-  $self->_translate_names();
+  _translate_names($self);
 
-  $self->_prepare_simpletitle();
+  _prepare_simpletitle($self);
 
   # title.  Not often set in the default case, as convert() is only
   # used in the *.t tests, and a title requires both simpletitle_tree
   # and SHOW_TITLE set, with the default formatting function.
-  $self->_prepare_title_titlepage('', '', $output_units);
+  _prepare_title_titlepage($self, '', '', $output_units);
 
   # main conversion here
-  my $result = $self->_html_convert_convert($document, $output_units,
+  my $result = _html_convert_convert($self, $document, $output_units,
                                             $special_units);
 
   $self->conversion_finalization();
   return $result;
 }
 
-sub convert_output_unit($$;$)
-{
-  my $self = shift;
-  my $output_unit = shift;
+sub convert_output_unit($$;$) {
+  my ($self, $output_unit,
   # only used for debug
-  my $explanation = shift;
+      $explanation) = @_;
 
   $debug = $self->get_conf('DEBUG') if !defined($debug);
 
   my $unit_type_name = $output_unit->{'unit_type'};
 
-  if (exists ($self->{'output_units_conversion'}->{$unit_type_name})
+  if (exists($self->{'output_units_conversion'}->{$unit_type_name})
       and !defined($self->{'output_units_conversion'}->{$unit_type_name})) {
     if ($debug) {
       print STDERR "IGNORED OU $unit_type_name\n";
@@ -12338,7 +12718,7 @@ sub convert_output_unit($$;$)
   $self->{'current_output_unit'} = $output_unit;
 
   my $content_formatted = '';
-  if ($output_unit->{'unit_contents'}) {
+  if (exists($output_unit->{'unit_contents'})) {
     my $content_idx = 0;
     foreach my $content (@{$output_unit->{'unit_contents'}}) {
       $content_formatted
@@ -12347,7 +12727,7 @@ sub convert_output_unit($$;$)
     }
   }
   my $result = '';
-  if (exists($self->{'output_units_conversion'}->{$unit_type_name})) {
+  if (defined($self->{'output_units_conversion'}->{$unit_type_name})) {
     $result
      .= &{$self->{'output_units_conversion'}->{$unit_type_name}} ($self,
                                                $unit_type_name,
@@ -12365,9 +12745,9 @@ sub convert_output_unit($$;$)
 }
 
 # This is called from the main program on the converter.
-sub output_internal_links($)
-{
+sub output_internal_links($) {
   my $self = shift;
+
   my $out_string = '';
 
   foreach my $output_unit (@{$self->{'document_units'}}) {
@@ -12377,36 +12757,99 @@ sub output_internal_links($)
     if (defined($command)) {
       # Use '' for filename, to force a filename in href.
       $href = $self->command_href($command, '');
-      my $tree = $self->command_tree($command);
-      if ($tree) {
+      my ($tree, $in_code) = _internal_command_tree($self, $command, 0);
+      if (defined($tree)) {
         $text = Texinfo::Convert::Text::convert_to_text($tree,
                                   $self->{'convert_text_options'});
       }
       if (defined($href) or defined($text)) {
         $out_string .= $href if (defined($href));
-        $out_string .= "\ttoc\t";
+        $out_string .= "\tunit\t";
         $out_string .= $text if (defined($text));
         $out_string .= "\n";
       }
     }
   }
 
+  if (exists($self->{'document'})) {
+    my $sections_list = $self->{'document'}->sections_list();
+    foreach my $section_relations (@{$sections_list}) {
+      my $command = $section_relations->{'element'};
+      my $href = $self->command_href($command, '');
+      my ($tree, $in_code) = _internal_command_tree($self, $command, 0);
+      my $text;
+      if (defined($tree)) {
+        $text = Texinfo::Convert::Text::convert_to_text($tree,
+                                  $self->{'convert_text_options'});
+      }
+      if (defined($href) or defined($text)) {
+        $out_string .= $href if (defined($href));
+        $out_string .= "\tsection\t";
+        my $command_name
+          = Texinfo::Structuring::section_level_adjusted_command_name($command);
+        $out_string .= $command_name.' ';
+        $out_string .= $text if (defined($text));
+        $out_string .= "\n";
+      }
+    }
+
+    my $labels_list = $self->{'document'}->labels_list();
+    if (defined($labels_list)) {
+      my %commands_lists;
+      foreach my $target_element (@$labels_list) {
+        next if (not exists($target_element->{'extra'})
+                 or not $target_element->{'extra'}->{'is_target'});
+
+        my $cmdname = $target_element->{'cmdname'};
+        if (!exists($commands_lists{$cmdname})) {
+          $commands_lists{$cmdname} = [];
+        }
+        push @{$commands_lists{$cmdname}}, $target_element;
+      }
+      foreach my $cmdtype ('node', 'anchor', 'namedanchor', 'float') {
+        next unless (exists($commands_lists{$cmdtype}));
+        foreach my $target_element (@{$commands_lists{$cmdtype}}) {
+          my $label_element
+            = Texinfo::Common::get_label_element($target_element);
+          my $href = $self->command_href($target_element, '');
+          my $text;
+          if (defined($label_element)) {
+            $text = Texinfo::Convert::Text::convert_to_text($label_element,
+                                    $self->{'convert_text_options'});
+          }
+          if (defined($href) or defined($text)) {
+            $out_string .= $href if (defined($href));
+            $out_string .= "\t${cmdtype}\t";
+            $out_string .= $text if (defined($text));
+            $out_string .= "\n";
+          }
+        }
+      }
+    }
+  }
+
   my $index_entries_by_letter
     = $self->get_converter_indices_sorted_by_letter();
-  if ($index_entries_by_letter) {
+  if (defined($index_entries_by_letter)) {
     my $indices_information;
-    if ($self->{'document'}) {
+    if (exists($self->{'document'})) {
       $indices_information = $self->{'document'}->indices_information();
     }
 
-    foreach my $index_name (sort(keys (%{$index_entries_by_letter}))) {
+    foreach my $index_name (sort(keys(%{$index_entries_by_letter}))) {
       foreach my $letter_entry (@{$index_entries_by_letter->{$index_name}}) {
         foreach my $index_entry (@{$letter_entry->{'entries'}}) {
           my $main_entry_element = $index_entry->{'entry_element'};
           # does not refer to the document
-          next if ($main_entry_element->{'extra'}
-                   and ($main_entry_element->{'extra'}->{'seeentry'}
-                        or $main_entry_element->{'extra'}->{'seealso'}));
+          my $seeentry
+            = Texinfo::Common::index_entry_referred_entry($main_entry_element,
+                                                          'seeentry');
+          next if (defined($seeentry));
+          my $seealso
+            = Texinfo::Common::index_entry_referred_entry($main_entry_element,
+                                                          'seealso');
+          next if (defined($seealso));
+
           my $href;
           $href = $self->command_href($main_entry_element, '');
           # Obtain term by converting to text
@@ -12420,12 +12863,13 @@ sub output_internal_links($)
             = Texinfo::Common::index_content_element($main_entry_element);
           my @contents = ($entry_reference_content_element);
           my $subentries_tree
-            = $self->comma_index_subentries_tree($main_entry_element);
+            = Texinfo::Convert::Utils::comma_index_subentries_tree(
+                                                     $main_entry_element);
           if (defined($subentries_tree)) {
             push @contents, @{$subentries_tree->{'contents'}};
           }
           my $index_term = Texinfo::Convert::Text::convert_to_text(
-                                             {'contents' => \@contents},
+                Texinfo::TreeElement::new({'contents' => \@contents}),
                                             $self->{'convert_text_options'});
           if ($in_code) {
             Texinfo::Convert::Text::reset_options_code(
@@ -12448,12 +12892,8 @@ sub output_internal_links($)
   }
 }
 
-sub run_stage_handlers($$$$)
-{
-  my $converter = shift;
-  my $stage_handlers = shift;
-  my $document = shift;
-  my $stage = shift;
+sub _run_stage_handlers($$$$) {
+  my ($converter, $stage_handlers, $document, $stage) = @_;
 
   return 0 if (!defined($stage_handlers->{$stage}));
 
@@ -12490,10 +12930,8 @@ sub run_stage_handlers($$$$)
   return 0;
 }
 
-sub _do_js_files($$)
-{
-  my $self = shift;
-  my $destination_directory = shift;
+sub _do_js_files($$) {
+  my ($self, $destination_directory) = @_;
 
   if ($self->get_conf('INFO_JS_DIR')) {
     my $info_js_dir = $self->get_conf('INFO_JS_DIR');
@@ -12513,10 +12951,10 @@ sub _do_js_files($$)
         my $jssrcdir;
         if (!$Texinfo::ModulePath::texinfo_uninstalled) {
           $jssrcdir = join('/', (
-            $Texinfo::ModulePath::converterdatadir, 'js'));
+            $Texinfo::ModulePath::converter_datadir, 'js'));
         } else {
           $jssrcdir = join('/', (
-            $Texinfo::ModulePath::top_srcdir, 'js'));
+            $Texinfo::ModulePath::t2a_srcdir, $updir, 'js'));
         }
         for my $f ('info.js', 'modernizr.js', 'info.css') {
           my $from = join('/', ($jssrcdir, $f));
@@ -12528,7 +12966,7 @@ sub _do_js_files($$)
         }
       } else {
       # create empty files for tests to keep results stable.
-        for my $f ('info.js', 'modernizr.js', 'info.css') {
+        foreach my $f ('info.js', 'modernizr.js', 'info.css') {
           my $filename = join('/', ($jsdir, $f));
           if (!open(FH, '>', $filename)) {
             $self->converter_document_error(
@@ -12547,23 +12985,18 @@ sub _do_js_files($$)
   }
 
   my $jslicenses = $self->get_info('jslicenses');
-  if ($jslicenses and scalar(%$jslicenses)) {
-    $self->_do_jslicenses_file($destination_directory);
+  if (defined($jslicenses) and scalar(%$jslicenses)) {
+    _do_jslicenses_file($self, $destination_directory);
   }
 }
 
-sub _prepare_converted_output_info($$$$)
-{
-  my $self = shift;
-  my $output_file = shift;
-  my $output_filename = shift;
-  my $output_units = shift;
+sub _prepare_converted_output_info($$$$) {
+  my ($self, $output_file, $output_filename, $output_units) = @_;
 
   my $stage_handlers = $self->{'stage_handlers'};
-  my $document = $self->{'document'};
 
-  my $structure_status = $self->run_stage_handlers($stage_handlers,
-                                                   $document, 'structure');
+  my $structure_status = _run_stage_handlers($self, $stage_handlers,
+                                             $self->{'document'}, 'structure');
   my $handler_fatal_error_level = $self->get_conf('HANDLER_FATAL_ERROR_LEVEL');
 
   unless ($structure_status < $handler_fatal_error_level
@@ -12582,48 +13015,55 @@ sub _prepare_converted_output_info($$$$)
       and (!defined($default_document_language)
            or !defined($preamble_document_language)
            or $default_document_language ne $preamble_document_language)) {
-    $self->_translate_names();
+    _translate_names($self);
   }
 
   # prepare title.  fulltitle uses more possibility than simpletitle for
   # title, including @-commands found in @titlepage only.  Therefore
   # simpletitle is more in line with what makeinfo in C did.
 
-  $self->_prepare_simpletitle();
+  _prepare_simpletitle($self);
 
   my $global_commands;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $global_commands = $self->{'document'}->global_commands_information();
   }
 
   my $fulltitle_tree;
-  if ($global_commands) {
+  if (defined($global_commands)) {
     foreach my $fulltitle_command ('settitle', 'title',
-                                   'shorttitlepage', 'top') {
-      if ($global_commands->{$fulltitle_command}) {
+                                   'shorttitlepage') {
+      if (exists($global_commands->{$fulltitle_command})) {
         my $command = $global_commands->{$fulltitle_command};
-        next if (!$command->{'args'} or !$command->{'args'}->[0]
-                 or !$command->{'args'}->[0]->{'contents'}
-                 or !scalar(@{$command->{'args'}->[0]->{'contents'}}));
-        $fulltitle_tree = $command->{'args'}->[0];
+        next if (!exists($command->{'contents'}->[0]->{'contents'}));
+        $fulltitle_tree = $command->{'contents'}->[0];
         last;
       }
     }
-    if (!$fulltitle_tree and $global_commands->{'titlefont'}
-        and $global_commands->{'titlefont'}->[0]->{'args'}
-        and $global_commands->{'titlefont'}->[0]->{'args'}->[0]->{'contents'}) {
+    if (!defined($fulltitle_tree) and exists($global_commands->{'top'})) {
+      # arguments_line type element
+      my $arguments_line = $global_commands->{'top'}->{'contents'}->[0];
+      my $line_arg = $arguments_line->{'contents'}->[0];
+      if (exists($line_arg->{'contents'})) {
+        $fulltitle_tree = $line_arg;
+      }
+    }
+    if (!defined($fulltitle_tree) and exists($global_commands->{'titlefont'})
+        and exists($global_commands->{'titlefont'}->[0]->{'contents'})
+        and exists($global_commands->{'titlefont'}->[0]->{'contents'}->[0]
+                                                        ->{'contents'})) {
       $fulltitle_tree = $global_commands->{'titlefont'}->[0];
     }
   }
 
   my $html_title_string;
   my $title_tree;
-  if ($fulltitle_tree) {
+  if (defined($fulltitle_tree)) {
     $title_tree = $fulltitle_tree;
     $html_title_string
-      = $self->convert_tree_new_formatting_context({'type' => '_string',
-                                       'contents' => [$title_tree]},
-                                                   'title_string');
+      = $self->convert_tree_new_formatting_context($title_tree,
+                                                   'title_string',
+                                                   $CTXF_string);
     if ($html_title_string !~ /\S/) {
       $html_title_string = undef;
     }
@@ -12633,14 +13073,13 @@ sub _prepare_converted_output_info($$$$)
     $title_tree = $default_title;
     $self->{'converter_info'}->{'title_tree'} = $title_tree;
     $self->{'converter_info'}->{'title_string'}
-      = $self->convert_tree_new_formatting_context({'type' => '_string',
-                                     'contents' => [$title_tree]},
-                                                   'title_string');
-
+      = $self->convert_tree_new_formatting_context($title_tree,
+                                                   'title_string',
+                                                   $CTXF_string);
     my $input_file_name;
-    if ($self->{'document'}) {
+    if (exists($self->{'document'})) {
       my $document_info = $self->{'document'}->global_information();
-      if ($document_info) {
+      if (defined($document_info)) {
         $input_file_name = $document_info->{'input_file_name'};
       }
     }
@@ -12659,9 +13098,10 @@ sub _prepare_converted_output_info($$$$)
   }
 
   # copying comment
-  if ($global_commands and $global_commands->{'copying'}) {
+  if (defined($global_commands) and exists($global_commands->{'copying'})) {
     my $copying_comment = Texinfo::Convert::Text::convert_to_text(
-     {'contents' => $global_commands->{'copying'}->{'contents'}},
+     Texinfo::TreeElement::new(
+      {'contents' => $global_commands->{'copying'}->{'contents'}}),
      $self->{'convert_text_options'});
     if ($copying_comment ne '') {
       $self->{'converter_info'}->{'copying_comment'}
@@ -12673,13 +13113,15 @@ sub _prepare_converted_output_info($$$$)
   if (defined($self->get_conf('documentdescription'))) {
     $self->{'converter_info'}->{'documentdescription_string'}
       = $self->get_conf('documentdescription');
-  } elsif ($global_commands and $global_commands->{'documentdescription'}) {
-    my $tmp = {'contents'
-               => $global_commands->{'documentdescription'}->{'contents'}};
+  } elsif (defined($global_commands)
+           and exists($global_commands->{'documentdescription'})) {
+    my $tmp = Texinfo::TreeElement::new({'contents'
+               => $global_commands->{'documentdescription'}->{'contents'}});
+
     my $documentdescription_string
-      = $self->convert_tree_new_formatting_context({'type' => '_string',
-                                                    'contents' => [$tmp],},
-                                                   'documentdescription');
+      = $self->convert_tree_new_formatting_context($tmp,
+                                 'documentdescription', $CTXF_string);
+
     chomp($documentdescription_string);
     $self->{'converter_info'}->{'documentdescription_string'}
       = $documentdescription_string;
@@ -12687,14 +13129,14 @@ sub _prepare_converted_output_info($$$$)
 
   # TODO document that this stage handler is called with end of preamble
   # documentlanguage when it is certain that this will not change ever.
-  my $init_status = $self->run_stage_handlers($stage_handlers,
-                                              $document, 'init');
+  my $init_status = _run_stage_handlers($self, $stage_handlers,
+                                        $self->{'document'}, 'init');
   unless ($init_status < $handler_fatal_error_level
           and $init_status > -$handler_fatal_error_level) {
     return 0;
   }
 
-  $self->_prepare_title_titlepage($output_file, $output_filename,
+  _prepare_title_titlepage($self, $output_file, $output_filename,
                                   $output_units);
 
   $self->set_global_document_commands('before', ['documentlanguage']);
@@ -12704,15 +13146,18 @@ sub _prepare_converted_output_info($$$$)
       and (!defined($default_document_language)
            or !defined($preamble_document_language)
            or $default_document_language ne $preamble_document_language)) {
-    $self->_translate_names();
+    _translate_names($self);
   }
+
+  # reset in case the user changed customization variables in handlers
+  $self->{'convert_text_options'}
+     = Texinfo::Convert::Text::copy_options_for_convert_text($self);
 
   return 1;
 }
 
 # units or root conversion
-sub _html_convert_output($$$$$$$$)
-{
+sub _html_convert_output($$$$$$$$) {
   my ($self, $output_file, $destination_directory, $output_filename,
       $document_name, $document, $output_units, $special_units) = @_;
 
@@ -12750,8 +13195,6 @@ sub _html_convert_output($$$$$$$$)
     $text_output .= $file_beginning;
     $text_output .= $body;
     $text_output .= $file_end;
-
-    $self->{'current_filename'} = undef;
   } else {
     # output with pages
     print STDERR "DO Units with filenames\n"
@@ -12767,7 +13210,6 @@ sub _html_convert_output($$$$$$$$)
 
       my $output_unit_filename = $output_unit->{'unit_filename'};
       $self->{'current_filename'} = $output_unit_filename;
-
 
       # convert body before header in case this affects the header
       # and, for special output unit, to avoid outputting anything if empty.
@@ -12812,12 +13254,14 @@ sub _html_convert_output($$$$$$$$)
         # in this files_information is not checked as this cannot happen.
         my ($file_fh, $error_message)
                 = Texinfo::Convert::Utils::output_files_open_out(
-                         $self->output_files_information(), $self,
-                         $encoded_out_filepath);
-        if (!$file_fh) {
+                         $self->output_files_information(),
+                         $encoded_out_filepath, undef,
+                         $self->get_conf('OUTPUT_ENCODING_NAME'));
+        if (!defined($file_fh)) {
           $self->converter_document_error(
                sprintf(__("could not open %s for writing: %s"),
                                     $out_filepath, $error_message));
+          delete $self->{'current_filename'};
           return undef;
         }
         # do end file first in case it requires some CSS
@@ -12830,7 +13274,9 @@ sub _html_convert_output($$$$$$$$)
         # end file
         print $file_fh "". $end_file;
 
-        # NOTE do not close STDOUT here to avoid a perl warning
+        # Do not close STDOUT now such that the file descriptor is not reused
+        # by open, which uses the lowest-numbered file descriptor not open,
+        # for another filehandle.  Closing STDOUT is handled by the caller.
         if ($out_filepath ne '-') {
           Texinfo::Convert::Utils::output_files_register_closed(
              $self->output_files_information(), $encoded_out_filepath);
@@ -12838,88 +13284,100 @@ sub _html_convert_output($$$$$$$$)
             $self->converter_document_error(
                        sprintf(__("error on closing %s: %s"),
                                   $out_filepath, $!));
+            delete $self->{'current_filename'};
             return undef;
           }
         }
       }
     }
-    delete $self->{'current_filename'};
   }
+  delete $self->{'current_filename'};
   return $text_output;
 }
 
 # as a function for XS override
-sub _prepare_node_redirection_page($$$)
-{
-  my $self = shift;
-  my $target_element = shift;
-  my $redirection_filename = shift;
+sub _prepare_node_redirection_page($$$) {
+  my ($self, $target_element, $redirection_filename) = @_;
 
   $self->{'current_filename'} = $redirection_filename;
 
   my $redirection_page
    = &{$self->formatting_function('format_node_redirection_page')}($self,
                                     $target_element, $redirection_filename);
-  $self->{'current_filename'} = undef;
+  delete $self->{'current_filename'};
 
   return $redirection_page;
 }
 
-sub _node_redirections($$$$)
-{
-  my $self = shift;
-  my $output_file = shift;
-  my $destination_directory = shift;
-  my $files_source_info = shift;
+sub _node_redirections($$$$) {
+  my ($self, $output_file, $destination_directory, $files_source_info) = @_;
 
   my $labels_list;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $labels_list = $self->{'document'}->labels_list();
   }
 
   my $redirection_files_done = 0;
   # do node redirection pages
-  $self->{'current_filename'} = undef;
+  delete $self->{'current_filename'};
   if ($self->get_conf('NODE_FILES')
-      and $labels_list and $output_file ne '') {
+      and defined($labels_list) and $output_file ne '') {
+
+    my $add_translit_redirection = 0;
+
+    my $added_translit_extension;
+    if ($self->get_conf('TRANSLITERATE_FILE_NAMES')) {
+      $add_translit_redirection = 1;
+      $added_translit_extension = '';
+      $added_translit_extension = '.'.$self->get_conf('EXTENSION')
+                if (defined($self->get_conf('EXTENSION'))
+                    and $self->get_conf('EXTENSION') ne '');
+    }
 
     my %redirection_filenames;
     foreach my $target_element (@$labels_list) {
-      next if (not $target_element->{'extra'}
+      next if (not exists($target_element->{'extra'})
                or not $target_element->{'extra'}->{'is_target'});
       my $label_element = Texinfo::Common::get_label_element($target_element);
       # filename may not be defined in case of an @anchor or similar in
       # @titlepage, and @titlepage is not used.
       my $filename = $self->command_filename($target_element);
+      next if (!defined($filename));
+
       my $node_filename;
+      my $normalized = $target_element->{'extra'}->{'normalized'};
       # NOTE 'node_filename' is not used for Top, TOP_NODE_FILE_TARGET
       # is.  The other manual must use the same convention to get it
       # right.  We do not do 'node_filename' as a redirection file
       # either.
-      if ($target_element->{'extra'}
-          and $target_element->{'extra'}->{'normalized'}
-          and $target_element->{'extra'}->{'normalized'} eq 'Top'
+      if ($normalized eq 'Top'
           and defined($self->get_conf('TOP_NODE_FILE_TARGET'))) {
         $node_filename = $self->get_conf('TOP_NODE_FILE_TARGET');
       } else {
-        my $target = $self->_get_target($target_element);
-        $node_filename = $target->{'node_filename'};
+        my ($target_filebase, $external_file_extension, $id)
+          = $self->standard_label_id_file($normalized, $label_element,
+                               $self->get_conf('EXTERNAL_CROSSREF_EXTENSION'),
+                                     $defaults{'EXTENSION'});
+        $node_filename = $target_filebase.$external_file_extension;
       }
 
-      if (defined($filename) and $node_filename ne $filename) {
-        my $redirection_filename
-          = $self->register_normalize_case_filename($node_filename);
+      my @redirection_files;
+      my $node_redirection_filename
+        = $self->register_normalize_case_filename($node_filename);
+      if ($node_filename ne $filename) {
         # first condition finds conflict with tree elements
-        if ($self->count_elements_in_filename('total', $redirection_filename)
-            or $redirection_filenames{$redirection_filename}) {
+        if ($self->count_elements_in_filename('total',
+                                              $node_redirection_filename)
+            or exists($redirection_filenames{$node_redirection_filename})) {
           $self->converter_line_warn(
              sprintf(__("\@%s `%s' file %s for redirection exists"),
                $target_element->{'cmdname'},
                Texinfo::Convert::Texinfo::convert_to_texinfo(
-                       {'contents' => $label_element->{'contents'}}),
-               $redirection_filename),
+                  Texinfo::TreeElement::new(
+                       {'contents' => $label_element->{'contents'}})),
+               $node_redirection_filename),
             $target_element->{'source_info'});
-          my $file_source = $files_source_info->{$redirection_filename};
+          my $file_source = $files_source_info->{$node_redirection_filename};
           my $file_info_type = $file_source->{'file_info_type'};
           if ($file_info_type eq 'special_file'
               or $file_info_type eq 'stand_in_file') {
@@ -12937,7 +13395,7 @@ sub _node_redirections($$$$)
             } elsif ($name eq 'user_defined') {
               $self->converter_document_warn(
                             __("conflict with user-defined file"), 1);
-           } elsif ($name eq 'unknown_node') {
+            } elsif ($name eq 'unknown_node') {
               $self->converter_document_warn(
                            __("conflict with unknown node file"), 1);
             } elsif ($name eq 'unknown') {
@@ -12946,12 +13404,15 @@ sub _node_redirections($$$$)
             }
           } elsif ($file_info_type eq 'node') {
             my $conflicting_node = $file_source->{'file_info_element'};
+            my $label_element
+              = Texinfo::Common::get_label_element($conflicting_node);
             $self->converter_line_warn(
          sprintf(__p('conflict of redirection file with file based on node name',
                      "conflict with \@%s `%s' file"),
                  $conflicting_node->{'cmdname'},
-                 Texinfo::Convert::Texinfo::convert_to_texinfo({'contents'
-                   => $conflicting_node->{'args'}->[0]->{'contents'}}),
+                 Texinfo::Convert::Texinfo::convert_to_texinfo(
+                    Texinfo::TreeElement::new(
+                       {'contents' => $label_element->{'contents'}}))
                  ),
               $conflicting_node->{'source_info'}, 1);
           } elsif ($file_info_type eq 'redirection') {
@@ -12962,17 +13423,22 @@ sub _node_redirections($$$$)
                sprintf(__("conflict with \@%s `%s' redirection file"),
                  $conflicting_node->{'cmdname'},
                  Texinfo::Convert::Texinfo::convert_to_texinfo(
-                  {'contents' => $conflicting_label_element->{'contents'}})
+                  Texinfo::TreeElement::new(
+                   {'contents' => $conflicting_label_element->{'contents'}}))
                  ),
               $conflicting_node->{'source_info'}, 1);
           } elsif ($file_info_type eq 'section') {
             my $conflicting_section = $file_source->{'file_info_element'};
+            # arguments_line type element
+            my $arguments_line = $conflicting_section->{'contents'}->[0];
+            my $line_arg = $arguments_line->{'contents'}->[0];
             $self->converter_line_warn(
          sprintf(__p('conflict of redirection file with file based on section name',
                      "conflict with \@%s `%s' file"),
                  $conflicting_section->{'cmdname'},
-                 Texinfo::Convert::Texinfo::convert_to_texinfo({'contents'
-                   => $conflicting_section->{'args'}->[0]->{'contents'}}),
+                 Texinfo::Convert::Texinfo::convert_to_texinfo(
+                   Texinfo::TreeElement::new(
+                             {'contents' => $line_arg->{'contents'}})),
                  ),
               $conflicting_section->{'source_info'}, 1);
           } elsif ($file_info_type eq 'special_unit') {
@@ -12984,17 +13450,65 @@ sub _node_redirections($$$$)
                sprintf(__("conflict with %s special element"),
                        $output_unit_variety), 1);
           }
-          next;
+        } else {
+          push @redirection_files, $node_redirection_filename;
         }
+      }
+
+      if ($add_translit_redirection and $normalized ne 'Top') {
+        # based on Texinfo::Convert::Converter node_information_filename
+        my $no_unidecode;
+        $no_unidecode = 1 if (defined($self->get_conf('USE_UNIDECODE'))
+                              and !$self->get_conf('USE_UNIDECODE'));
+
+        my $in_test;
+        $in_test = 1 if ($self->get_conf('TEST'));
+
+        my $translit_filename
+   = Texinfo::Convert::NodeNameNormalization::normalize_transliterate_texinfo(
+        Texinfo::TreeElement::new(
+          {'contents' => $label_element->{'contents'}}), $in_test,
+            $no_unidecode);
+
+        $translit_filename = $self->_id_to_filename($translit_filename);
+        $translit_filename = $translit_filename.$added_translit_extension;
+
+        if ($translit_filename ne $node_redirection_filename
+            and $translit_filename ne $filename) {
+          my $translit_redirection_filename
+            = $self->register_normalize_case_filename($translit_filename);
+
+          if (!$self->count_elements_in_filename('total',
+                                            $translit_redirection_filename)
+             and not exists(
+                  $redirection_filenames{$translit_redirection_filename})) {
+            push @redirection_files, $translit_redirection_filename;
+          }
+        }
+      }
+
+      if (defined($self->{'file_id_setting'}->{'redirection_file_names'})) {
+        my $reference_redirection_files = [@redirection_files];
+        # NOTE there are no checks on returned redirection files not
+        # replacing other files, it is up to the user to do what they
+        # should.
+        @redirection_files
+       = &{$self->{'file_id_setting'}->{'redirection_file_names'}}($self,
+                             $target_element, $filename,
+                             $node_redirection_filename,
+                             $reference_redirection_files);
+      }
+
+      foreach my $redirection_filename (@redirection_files) {
         $redirection_filenames{$redirection_filename} = $target_element;
         $files_source_info->{$redirection_filename}
-          = {'file_info_type' => 'redirection',
-             'file_info_element' => $target_element,
-             'file_info_path' => undef,
-             'file_info_label_element' => $label_element};
+            = {'file_info_type' => 'redirection',
+               'file_info_element' => $target_element,
+               'file_info_path' => undef,
+               'file_info_label_element' => $label_element};
 
         my $redirection_page
-          = _prepare_node_redirection_page ($self, $target_element,
+          = _prepare_node_redirection_page($self, $target_element,
                                            $redirection_filename);
 
         my $out_filepath;
@@ -13010,9 +13524,10 @@ sub _node_redirections($$$$)
         # in this files_information is not checked as this cannot happen.
         my ($file_fh, $error_message)
                = Texinfo::Convert::Utils::output_files_open_out(
-                             $self->output_files_information(), $self,
-                             $encoded_out_filepath);
-        if (!$file_fh) {
+                             $self->output_files_information(),
+                             $encoded_out_filepath, undef,
+                             $self->get_conf('OUTPUT_ENCODING_NAME'));
+        if (!defined($file_fh)) {
           $self->converter_document_error(sprintf(__(
                                     "could not open %s for writing: %s"),
                                     $out_filepath, $error_message));
@@ -13020,15 +13535,15 @@ sub _node_redirections($$$$)
           print $file_fh $redirection_page;
           Texinfo::Convert::Utils::output_files_register_closed(
                   $self->output_files_information(), $encoded_out_filepath);
-          if (!close ($file_fh)) {
+          if (!close($file_fh)) {
             $self->converter_document_error(sprintf(__(
-                             "error on closing redirection node file %s: %s"),
+                           "error on closing redirection node file %s: %s"),
                                     $out_filepath, $!));
             $self->conversion_finalization();
             return undef;
           }
-          $redirection_files_done++;
         }
+        $redirection_files_done++;
         # NOTE failure to open a file does not stop the processing
       }
     }
@@ -13036,11 +13551,12 @@ sub _node_redirections($$$$)
   return $redirection_files_done;
 }
 
-sub _setup_output($)
-{
+sub _setup_output($) {
   my $self = shift;
 
-  $self->{'current_filename'} = undef;
+  # Should not actually be needed, as it is already deleted after conversion
+  # and each time it is set out of the conversion.
+  delete $self->{'current_filename'};
 
   # no splitting when writing to the null device or to stdout or returning
   # a string
@@ -13086,35 +13602,43 @@ sub _setup_output($)
     }
  }
 
-  my $setup_status = $self->run_stage_handlers($self->{'stage_handlers'},
-                                               $self->{'document'}, 'setup');
+  my $setup_status = _run_stage_handlers($self, $self->{'stage_handlers'},
+                                         $self->{'document'}, 'setup');
 
-  if ($setup_status <  $handler_fatal_error_level
+  if ($setup_status < $handler_fatal_error_level
       and $setup_status > -$handler_fatal_error_level) {
   } else {
     return undef;
   }
 
+  # the settable commands configuration has potentially been modified for
+  # this output file especially in setup handler.  Update the corresponding
+  # initial configuration.
+  my $conf = $self->{'conf'};
+  foreach my $settable_command (
+         keys(%Texinfo::Common::document_settable_at_commands)) {
+    if (exists($conf->{$settable_command})) {
+      $self->{'commands_init_conf'}->{$settable_command}
+        = $conf->{$settable_command};
+    }
+  }
+
   # set BODY_ELEMENT_ATTRIBUTES
   $self->set_global_document_commands('preamble', ['documentlanguage']);
-  my $structure_preamble_document_language = $self->get_conf('documentlanguage');
-  if (defined($structure_preamble_document_language)
-      and $structure_preamble_document_language ne '') {
-    $self->set_conf('BODY_ELEMENT_ATTRIBUTES',
-                    'lang="' . $structure_preamble_document_language . '"');
+  my $body_lang = $self->get_conf('documentlanguage');
+  if (defined($body_lang)) {
+    $self->set_conf('BODY_ELEMENT_ATTRIBUTES', 'lang="'.$body_lang.'"');
+  } else {
+    #$self->set_conf('BODY_ELEMENT_ATTRIBUTES', 'lang=""');
+
+    # Note: HTML 5 documentation specifies that the lang attribute can
+    # take an empty string as its value to specify that the language
+    # is unknown.  However, outputting lang="" is unnecessary.
   }
+
   $self->set_global_document_commands('before', ['documentlanguage']);
 
   _init_conversion_after_setup_handler($self);
-
-  # the configuration has potentially been modified for
-  # this output file especially.  Set a corresponding initial
-  # configuration.
-  # FIXME in C there is a full copy, except for Perl objects.
-  # It cannot be completly equivalent, but here a good equivalent
-  # would be deep copy of data and shallow copy of code references.
-  # The Clone module does that, but it is not a core module.
-  $self->{'output_init_conf'} = { %{$self->{'conf'}} };
 
   my $jslicenses = {};
   if ($self->get_conf('HTML_MATH')
@@ -13134,7 +13658,7 @@ sub _setup_output($)
     $jslicenses->{'infojs'} = {
       'js/info.js' =>
          [ 'GNU General Public License 3.0 or later',
-           'http://www.gnu.org/licenses/gpl-3.0.html',
+           'https://www.gnu.org/licenses/gpl-3.0.html',
            'js/info.js' ],
        'js/modernizr.js' =>
           [ 'Expat',
@@ -13143,8 +13667,6 @@ sub _setup_output($)
   }
 
   $self->{'converter_info'}->{'jslicenses'} = $jslicenses;
-
-  $self->_prepare_css();
 
   # this sets output_file (based on OUTFILE), to be used if not split,
   # but also the corresponding 'output_filename' that is useful in
@@ -13163,19 +13685,15 @@ sub _setup_output($)
 }
 
 # return 0 on failure, 1 on success.
-sub _finish_output($$$$)
-{
-  my $self = shift;
-  my $output_file = shift;
-  my $destination_directory = shift;
-  my $files_source_info = shift;
+sub _finish_output($$$$) {
+  my ($self, $output_file, $destination_directory, $files_source_info) = @_;
 
   _do_js_files($self, $destination_directory);
 
   my $stage_handlers = $self->{'stage_handlers'};
   my $handler_fatal_error_level = $self->get_conf('HANDLER_FATAL_ERROR_LEVEL');
-  my $finish_status = $self->run_stage_handlers($stage_handlers,
-                                                $self->{'document'}, 'finish');
+  my $finish_status = _run_stage_handlers($self, $stage_handlers,
+                                          $self->{'document'}, 'finish');
   unless ($finish_status < $handler_fatal_error_level
           and $finish_status > -$handler_fatal_error_level) {
     return 0;
@@ -13195,10 +13713,8 @@ sub _finish_output($$$$)
 # Main function for outputting a manual in HTML.
 # $SELF is the output converter object of class Texinfo::Convert::HTML (this
 # module), and $DOCUMENT is the parsed document from the parser and structuring
-sub output($$)
-{
-  my $self = shift;
-  my $document = shift;
+sub output($$) {
+  my ($self, $document) = @_;
 
   $self->conversion_initialization('_output', $document);
 
@@ -13212,13 +13728,13 @@ sub output($$)
 
   # Get the list of output units to be processed.
   my ($output_units, $special_units, $associated_special_units)
-    = $self->_prepare_conversion_units($document, $document_name);
+    = _prepare_conversion_units($self, $document, $document_name);
 
   # setup untranslated strings
-  $self->_translate_names();
+  _translate_names($self);
 
   my $files_source_info
-    = $self->_prepare_units_directions_files($output_units, $special_units,
+    = _prepare_units_directions_files($self, $output_units, $special_units,
                 $associated_special_units,
                 $output_file, $destination_directory, $output_filename,
                 $document_name);
@@ -13231,7 +13747,7 @@ sub output($$)
   }
 
   # conversion
-  my $text_output = $self->_html_convert_output($output_file,
+  my $text_output = _html_convert_output($self, $output_file,
                        $destination_directory, $output_filename, $document_name,
                        $document, $output_units, $special_units);
 
@@ -13241,11 +13757,12 @@ sub output($$)
   }
 
   if ($text_output ne '' and $output_file eq '') {
-    # $output_file eq '' should always be true, see comment above.
+    # $output_file eq '' should always be true, as $text_output is only
+    # filled in that case.
     if (!$self->get_conf('TEST')) {
       # This case is unlikely to happen, as there is no output file
       # only if formatting is called as convert, which only happens in tests.
-      $self->_do_js_files($destination_directory);
+      _do_js_files($self, $destination_directory);
     }
     $self->conversion_finalization();
     return $text_output;
@@ -13268,10 +13785,9 @@ sub output($$)
 # besides space.  Not really important as the caller should themselves
 # sanitize the class names already.
 my $characters_replaced_from_class_names = quotemeta(' ');
-sub _protect_class_name($$)
-{
-  my $self = shift;
-  my $class_name = shift;
+sub _protect_class_name($$) {
+  my ($self, $class_name) = @_;
+
   $class_name =~ s/[$characters_replaced_from_class_names]/-/g;
 
   # API info: using the API to allow for customization would be:
@@ -13279,15 +13795,14 @@ sub _protect_class_name($$)
   return _default_format_protect_text($self, $class_name);
 }
 
-sub _open_command_update_context($$)
-{
-  my $self = shift;
-  my $command_name = shift;
+sub _open_command_update_context($$) {
+  my ($self, $command_name) = @_;
+
   my $convert_to_latex;
 
   if (exists($brace_commands{$command_name})
       and $brace_commands{$command_name} eq 'context') {
-    $self->_new_document_context($command_name);
+    _new_document_context($self, $command_name);
   }
   if (exists($format_context_commands{$command_name})) {
     push @{$self->{'document_context'}->[-1]->{'formatting_context'}},
@@ -13298,10 +13813,10 @@ sub _open_command_update_context($$)
                                                       $command_name;
   }
   my $preformatted = 0;
-  if ($pre_class_commands{$command_name}) {
+  if (exists($pre_class_commands{$command_name})) {
     push @{$self->{'document_context'}->[-1]->{'preformatted_classes'}},
       $pre_class_commands{$command_name};
-    if ($preformatted_commands{$command_name}) {
+    if (exists($preformatted_commands{$command_name})) {
       $self->{'document_context'}->[-1]->{'inside_preformatted'}++;
       $preformatted = 1;
     } elsif ($block_commands{$command_name} eq 'menu'
@@ -13309,27 +13824,27 @@ sub _open_command_update_context($$)
       $preformatted = 1;
     }
   }
-  if (exists ($composition_context_commands{$command_name})) {
+  if (exists($composition_context_commands{$command_name})) {
     push @{$self->{'document_context'}->[-1]->{'composition_context'}},
                                                            $command_name;
     push @{$self->{'document_context'}->[-1]->{'preformatted_context'}},
          $preformatted;
   }
-  if ($format_raw_commands{$command_name}) {
+  if (exists($format_raw_commands{$command_name})) {
     $self->{'document_context'}->[-1]->{'raw'}++;
   } elsif ($command_name eq 'verbatim') {
     $self->{'document_context'}->[-1]->{'verbatim'}++;
   }
-  if ($brace_code_commands{$command_name} or
-      $preformatted_code_commands{$command_name}) {
+  if (exists($brace_code_commands{$command_name}) or
+      exists($preformatted_code_commands{$command_name})) {
     push @{$self->{'document_context'}->[-1]->{'monospace'}}, 1;
-  } elsif ($brace_commands{$command_name}
+  } elsif (exists($brace_commands{$command_name})
            and $brace_commands{$command_name} eq 'style_no_code') {
     push @{$self->{'document_context'}->[-1]->{'monospace'}}, 0;
   } elsif ($self->{'upper_case_commands'}->{$command_name}) {
     $self->{'document_context'}->[-1]->{'formatting_context'}->[-1]
                                                          ->{'upper_case'}++;
-  } elsif ($math_commands{$command_name}) {
+  } elsif (exists($math_commands{$command_name})) {
     $self->{'document_context'}->[-1]->{'math'}++;
     $convert_to_latex = 1 if ($self->get_conf('CONVERT_TO_LATEX_IN_MATH'));
   }
@@ -13343,30 +13858,28 @@ sub _open_command_update_context($$)
   return $convert_to_latex;
 }
 
-sub _convert_command_update_context($$)
-{
-  my $self = shift;
-  my $command_name = shift;
+sub _convert_command_update_context($$) {
+  my ($self, $command_name) = @_;
 
-  if (exists ($composition_context_commands{$command_name})) {
+  if (exists($composition_context_commands{$command_name})) {
     pop @{$self->{'document_context'}->[-1]->{'composition_context'}};
     pop @{$self->{'document_context'}->[-1]->{'preformatted_context'}};
   }
-  if ($pre_class_commands{$command_name}) {
+  if (exists($pre_class_commands{$command_name})) {
     pop @{$self->{'document_context'}->[-1]->{'preformatted_classes'}};
-    if ($preformatted_commands{$command_name}) {
+    if (exists($preformatted_commands{$command_name})) {
       $self->{'document_context'}->[-1]->{'inside_preformatted'}--;
     }
   }
-  if ($preformatted_code_commands{$command_name}
-      or ($brace_commands{$command_name}
+  if (exists($preformatted_code_commands{$command_name})
+      or (exists($brace_commands{$command_name})
           and $brace_commands{$command_name} eq 'style_no_code')
-      or $brace_code_commands{$command_name}) {
+      or exists($brace_code_commands{$command_name})) {
     pop @{$self->{'document_context'}->[-1]->{'monospace'}};
   } elsif ($self->{'upper_case_commands'}->{$command_name}) {
     $self->{'document_context'}->[-1]->{'formatting_context'}->[-1]
                                                     ->{'upper_case'}--;
-  } elsif ($math_commands{$command_name}) {
+  } elsif (exists($math_commands{$command_name})) {
     $self->{'document_context'}->[-1]->{'math'}--;
   }
   if ($command_name eq 'verb') {
@@ -13376,7 +13889,7 @@ sub _convert_command_update_context($$)
     $self->{'document_context'}->[-1]->{'formatting_context'}->[-1]
                                                ->{'no_break'}--;
   }
-  if ($format_raw_commands{$command_name}) {
+  if (exists($format_raw_commands{$command_name})) {
     $self->{'document_context'}->[-1]->{'raw'}--;
   } elsif ($command_name eq 'verbatim') {
     $self->{'document_context'}->[-1]->{'verbatim'}--;
@@ -13389,14 +13902,12 @@ sub _convert_command_update_context($$)
   }
   if (exists($brace_commands{$command_name})
       and $brace_commands{$command_name} eq 'context') {
-    $self->_pop_document_context();
+    _pop_document_context($self);
   }
 }
 
-sub _open_type_update_context($$)
-{
-  my $self = shift;
-  my $type_name = shift;
+sub _open_type_update_context($$) {
+  my ($self, $type_name) = @_;
 
   if ($type_name eq 'paragraph') {
     $self->{'document_context'}->[-1]->{'formatting_context'}->[-1]
@@ -13416,21 +13927,13 @@ sub _open_type_update_context($$)
   if ($self->{'code_types'}->{$type_name}) {
     push @{$self->{'document_context'}->[-1]->{'monospace'}}, 1;
   }
-  if ($type_name eq '_string') {
-    $self->{'document_context'}->[-1]->{'string'}++;
-  }
 }
 
-sub _convert_type_update_context($$)
-{
-  my $self = shift;
-  my $type_name = shift;
+sub _convert_type_update_context($$) {
+  my ($self, $type_name) = @_;
 
   if ($self->{'code_types'}->{$type_name}) {
     pop @{$self->{'document_context'}->[-1]->{'monospace'}};
-  }
-  if ($type_name eq '_string') {
-    $self->{'document_context'}->[-1]->{'string'}--;
   }
   if ($self->{'pre_class_types'}->{$type_name}) {
     pop @{$self->{'document_context'}->[-1]->{'preformatted_classes'}};
@@ -13439,9 +13942,9 @@ sub _convert_type_update_context($$)
   }
 }
 
-sub _debug_print_html_contexts($)
-{
+sub _debug_print_html_contexts($) {
   my $self = shift;
+
   my @document_contexts = map {defined($_->{'context'})
                                        ? $_->{'context'}: 'UNDEF'}
                                   @{$self->{'document_context'}};
@@ -13452,24 +13955,22 @@ sub _debug_print_html_contexts($)
 }
 
 # Convert tree element $ELEMENT, and return HTML text for the output files.
+# $EXPLANATION is only used for debug.
 sub _convert($$;$);
-sub _convert($$;$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _convert($$;$) {
+  my ($self, $element, $explanation) = @_;
+
   if (!defined($element)) {
     cluck('BUG: _convert: element UNDEF');
     return '';
   }
-  # only used for debug
-  my $explanation = shift;
 
   # to help debug and trace
   my $command_type = '';
-  if ($element->{'cmdname'}) {
+  if (exists($element->{'cmdname'})) {
     $command_type = "\@$element->{'cmdname'} ";
   }
-  if (defined($element->{'type'})) {
+  if (exists($element->{'type'})) {
     $command_type .= $element->{'type'};
   }
 
@@ -13481,29 +13982,30 @@ sub _convert($$;$)
     $explanation = 'NO EXPLANATION' if (!defined($explanation));
     my $contexts_str = _debug_print_html_contexts($self);
     print STDERR "ELEMENT($explanation) ".$contexts_str.", ->";
-    print STDERR " cmd: $element->{'cmdname'}," if ($element->{'cmdname'});
-    print STDERR " type: $element->{'type'}" if ($element->{'type'});
-    my $text = $element->{'text'};
-    if (defined($text)) {
-      if ($text ne '') {
+    print STDERR " cmd: $element->{'cmdname'},"
+                               if (exists($element->{'cmdname'}));
+    print STDERR " type: $element->{'type'}" if (exists($element->{'type'}));
+    if (exists($element->{'text'})) {
+      if ($element->{'text'} eq '') {
+        print STDERR ' text(EMPTY)';
+      } else {
+        my $text = $element->{'text'};
         $text =~ s/\n/\\n/;
         print STDERR " text: $text";
-      } else {
-        print STDERR ' text(EMPTY)';
       }
     }
     print STDERR "\n";
   }
 
-  if (ref($element) ne 'HASH') {
+  if (ref($element) ne 'HASH' and ref($element) ne 'Texinfo::TreeElement') {
     cluck "_convert: tree element not a HASH\n";
     return '';
   }
 
-  if (($element->{'type'}
-        and exists ($self->{'types_conversion'}->{$element->{'type'}})
+  if ((exists($element->{'type'})
+        and exists($self->{'types_conversion'}->{$element->{'type'}})
         and !defined($self->{'types_conversion'}->{$element->{'type'}}))
-       or ($element->{'cmdname'}
+       or (exists($element->{'cmdname'})
             and exists($self->{'commands_conversion'}->{$element->{'cmdname'}})
             and !defined($self->{'commands_conversion'}->{$element->{'cmdname'}}))) {
     if ($debug) {
@@ -13513,10 +14015,10 @@ sub _convert($$;$)
   }
 
   # Process text
-  if (defined($element->{'text'})) {
+  if (exists($element->{'text'})) {
     my $result;
     # already converted to html, keep it as is
-    if ($element->{'type'} and $element->{'type'} eq '_converted') {
+    if (exists($element->{'type'}) and $element->{'type'} eq '_converted') {
       $result = $element->{'text'};
     } else {
       $result = &{$self->{'types_conversion'}->{'text'}} ($self,
@@ -13531,13 +14033,24 @@ sub _convert($$;$)
   # commands like @deffnx have both a cmdname and a def_line type.  It is
   # better to consider them as a def_line type, as the whole point of the
   # def_line type is to handle the same the def*x and def* line formatting.
-  if ($element->{'cmdname'}
-      and !(($element->{'type'}
+  if (exists($element->{'cmdname'})
+      and !((exists($element->{'type'})
              and $element->{'type'} eq 'definfoenclose_command')
-            or ($element->{'type'}
+            or (exists($element->{'type'})
                 and $element->{'type'} eq 'index_entry_command'))) {
     my $command_name = $element->{'cmdname'};
-    if ($root_commands{$command_name}) {
+
+    my $data_command_name;
+    if ($command_name eq 'item'
+        and exists($element->{'contents'})
+        and exists($element->{'contents'}->[0]->{'type'})
+        and $element->{'contents'}->[0]->{'type'} eq 'line_arg') {
+      $data_command_name = 'item_LINE';
+    } else {
+      $data_command_name = $command_name;
+    }
+
+    if (exists($root_commands{$command_name})) {
       $self->{'current_root_command'} = $element;
     }
     if (exists($self->{'commands_conversion'}->{$command_name})) {
@@ -13549,129 +14062,138 @@ sub _convert($$;$)
                                                  $command_name, $element);
       }
       my $content_formatted = '';
-      if ($element->{'contents'}) {
-        if ($convert_to_latex and !$brace_commands{$command_name}) {
+      if (exists($element->{'contents'})
+          and (exists($root_commands{$command_name})
+               or exists($block_commands{$command_name})
+               or $command_name eq 'tab' or $command_name eq 'headitem'
+               or $data_command_name eq 'item')) {
+        if ($convert_to_latex) {
           # displaymath
           $content_formatted
            = Texinfo::Convert::LaTeX::convert_to_latex_math(undef,
-                                    {'contents' => $element->{'contents'}},
+            Texinfo::TreeElement::new({'contents' => $element->{'contents'}}),
                                          $self->{'options_latex_math'});
         } else {
-          my $content_idx = 0;
-          foreach my $content (@{$element->{'contents'}}) {
+          my $contents_nr = scalar(@{$element->{'contents'}});
+          for (my $idx = 0; $idx < $contents_nr; $idx++) {
             $content_formatted
-                .= _convert($self, $content, "$command_type c[$content_idx]");
-            $content_idx++;
+                .= _convert($self, $element->{'contents'}->[$idx],
+                            "$command_type c[$idx]");
           }
         }
       }
       my $args_formatted;
-      if ($brace_commands{$command_name}
-          or ($line_commands{$command_name}
+          # contents could be not set for brace commands without braces
+      if ((exists($brace_commands{$command_name})
+           and exists($element->{'contents'}))
+          or (exists($line_commands{$command_name})
               and $line_commands{$command_name} eq 'line')
           or (($command_name eq 'item' or $command_name eq 'itemx')
-               and ($element->{'parent'}->{'type'}
-                    and $element->{'parent'}->{'type'} eq 'table_term'))
+              and exists($element->{'contents'})
+              and exists($element->{'contents'}->[0]->{'type'})
+              and $element->{'contents'}->[0]->{'type'} eq 'line_arg')
           or ($command_name eq 'quotation'
               or $command_name eq 'smallquotation')
           or $command_name eq 'float'
           or $command_name eq 'cartouche') {
-        if ($element->{'args'}) {
-          $args_formatted = [];
-          my @args_specification;
-          @args_specification = @{$html_default_commands_args{$command_name}}
-            if (defined($html_default_commands_args{$command_name}));
-          my $spec_nr = scalar(@args_specification);
-          my $arg_idx = -1;
-          foreach my $arg (@{$element->{'args'}}) {
-            $arg_idx++;
-            my $arg_spec;
-            if ($arg_idx < $spec_nr) {
-              $arg_spec = $args_specification[$arg_idx];
-            }
-            if (!$arg->{'contents'} or !scalar(@{$arg->{'contents'}})) {
-              push @$args_formatted, undef;
-              next;
-            }
-            # NOTE here commands with empty array reference in array
-            # reference associated to command in html_default_commands_args
-            # do not have $arg_spec reset to normal, such that their argument
-            # is not converted here
-            $arg_spec = ['normal'] if (!defined($arg_spec));
-            my $arg_formatted = {'arg_tree' => $arg};
-            foreach my $arg_type (@$arg_spec) {
-              my $explanation = "$command_type A[$arg_idx]$arg_type";
-              if ($arg_type eq 'normal') {
-                if ($convert_to_latex) {
-                  $arg_formatted->{'normal'}
-                   = Texinfo::Convert::LaTeX::convert_to_latex_math(undef, $arg,
-                                                  $self->{'options_latex_math'});
-                } else {
-                  $arg_formatted->{'normal'}
-                    = $self->_convert($arg, $explanation);
-                }
-              } elsif ($arg_type eq 'monospace') {
-                _set_code_context($self, 1);
-                $arg_formatted->{$arg_type} = $self->_convert($arg, $explanation);
-                _pop_code_context($self);
-              } elsif ($arg_type eq 'string') {
-                $self->_new_document_context($command_type);
-                _set_string_context($self);
-                $arg_formatted->{$arg_type} = $self->_convert($arg, $explanation);
-                #_unset_string_context($self);
-                $self->_pop_document_context();
-              } elsif ($arg_type eq 'monospacestring') {
-                $self->_new_document_context($command_type);
-                _set_code_context($self, 1);
-                _set_string_context($self);
-                $arg_formatted->{$arg_type} = $self->_convert($arg, $explanation);
-                #_unset_string_context($self);
-                _pop_code_context($self);
-                $self->_pop_document_context();
-              } elsif ($arg_type eq 'monospacetext') {
-                Texinfo::Convert::Text::set_options_code(
-                                              $self->{'convert_text_options'});
-                $arg_formatted->{$arg_type}
-                  = Texinfo::Convert::Text::convert_to_text($arg,
-                                              $self->{'convert_text_options'});
-                Texinfo::Convert::Text::reset_options_code(
-                                              $self->{'convert_text_options'});
-              } elsif ($arg_type eq 'filenametext') {
+        my $arguments_list;
+        if (exists($element->{'contents'}->[0]->{'type'})
+            and $element->{'contents'}->[0]->{'type'} eq 'arguments_line') {
+          $arguments_list = $element->{'contents'}->[0]->{'contents'};
+        } else {
+          $arguments_list = $element->{'contents'};
+        }
 
-                Texinfo::Convert::Text::set_options_code(
-                                              $self->{'convert_text_options'});
-                # Always use encoded characters for file names
-                Texinfo::Convert::Text::set_options_encoding_if_not_ascii($self,
-                                              $self->{'convert_text_options'});
-                $arg_formatted->{$arg_type}
-                  = Texinfo::Convert::Text::convert_to_text($arg,
-                                              $self->{'convert_text_options'});
-                Texinfo::Convert::Text::reset_options_code(
-                                              $self->{'convert_text_options'});
-                Texinfo::Convert::Text::reset_options_encoding(
-                                              $self->{'convert_text_options'});
-              } elsif ($arg_type eq 'url') {
-                Texinfo::Convert::Text::set_options_code(
-                                              $self->{'convert_text_options'});
-                # set the encoding to UTF-8 to always have a string that
-                # is suitable for percent encoding.
-                Texinfo::Convert::Text::set_options_encoding(
-                                  $self->{'convert_text_options'}, 'utf-8');
-                $arg_formatted->{$arg_type}
-                   = Texinfo::Convert::Text::convert_to_text($arg,
-                                              $self->{'convert_text_options'});
-                Texinfo::Convert::Text::reset_options_code(
-                                              $self->{'convert_text_options'});
-                Texinfo::Convert::Text::reset_options_encoding(
-                                              $self->{'convert_text_options'});
-              } elsif ($arg_type eq 'raw') {
-                _set_raw_context($self);
-                $arg_formatted->{$arg_type} = $self->_convert($arg, $explanation);
-                _unset_raw_context($self);
-              }
-            }
-            push @$args_formatted, $arg_formatted;
+        $args_formatted = [];
+        my @args_specification;
+        @args_specification = @{$html_default_commands_args{$command_name}}
+          if (exists($html_default_commands_args{$command_name}));
+        my $spec_nr = scalar(@args_specification);
+        my $arg_idx = -1;
+        foreach my $arg (@{$arguments_list}) {
+          $arg_idx++;
+          my $arg_spec;
+          if ($arg_idx < $spec_nr) {
+            $arg_spec = $args_specification[$arg_idx];
           }
+          if (!exists($arg->{'contents'})) {
+            push @$args_formatted, undef;
+            next;
+          }
+          # NOTE here commands with empty array reference in array
+          # reference associated to command in html_default_commands_args
+          # do not have $arg_spec reset to normal, such that their argument
+          # is not converted here
+          $arg_spec = ['normal'] if (!defined($arg_spec));
+          my $arg_formatted = {'arg_tree' => $arg};
+          foreach my $arg_type (@$arg_spec) {
+            my $explanation = "$command_type A[$arg_idx]$arg_type";
+            if ($arg_type eq 'normal') {
+              if ($convert_to_latex) {
+                $arg_formatted->{'normal'}
+                 = Texinfo::Convert::LaTeX::convert_to_latex_math(undef, $arg,
+                                                $self->{'options_latex_math'});
+              } else {
+                $arg_formatted->{'normal'}
+                  = _convert($self, $arg, $explanation);
+              }
+            } elsif ($arg_type eq 'monospace') {
+              _set_code_context($self, 1);
+              $arg_formatted->{$arg_type} = _convert($self, $arg, $explanation);
+              _pop_code_context($self);
+            } elsif ($arg_type eq 'string') {
+              _new_document_context($self, $command_type, $CTXF_string);
+              $arg_formatted->{$arg_type} = _convert($self, $arg, $explanation);
+              #_unset_string_context($self);
+              _pop_document_context($self);
+            } elsif ($arg_type eq 'monospacestring') {
+              _new_document_context($self, $command_type,
+                                    $CTXF_string | $CTXF_code);
+              $arg_formatted->{$arg_type} = _convert($self, $arg, $explanation);
+              _pop_document_context($self);
+            } elsif ($arg_type eq 'monospacetext') {
+              Texinfo::Convert::Text::set_options_code(
+                                            $self->{'convert_text_options'});
+              $arg_formatted->{$arg_type}
+                = Texinfo::Convert::Text::convert_to_text($arg,
+                                            $self->{'convert_text_options'});
+              Texinfo::Convert::Text::reset_options_code(
+                                            $self->{'convert_text_options'});
+            } elsif ($arg_type eq 'filenametext') {
+
+              Texinfo::Convert::Text::set_options_code(
+                                            $self->{'convert_text_options'});
+              # Always use encoded characters for file names
+              Texinfo::Convert::Text::set_options_encoding_if_not_ascii($self,
+                                            $self->{'convert_text_options'});
+              $arg_formatted->{$arg_type}
+                = Texinfo::Convert::Text::convert_to_text($arg,
+                                            $self->{'convert_text_options'});
+              Texinfo::Convert::Text::reset_options_code(
+                                            $self->{'convert_text_options'});
+              Texinfo::Convert::Text::reset_options_encoding(
+                                            $self->{'convert_text_options'});
+            } elsif ($arg_type eq 'url') {
+              Texinfo::Convert::Text::set_options_code(
+                                            $self->{'convert_text_options'});
+              # set the encoding to UTF-8 to always have a string that
+              # is suitable for percent encoding.
+              Texinfo::Convert::Text::set_options_encoding(
+                                $self->{'convert_text_options'}, 'utf-8');
+              $arg_formatted->{$arg_type}
+                 = Texinfo::Convert::Text::convert_to_text($arg,
+                                            $self->{'convert_text_options'});
+              Texinfo::Convert::Text::reset_options_code(
+                                            $self->{'convert_text_options'});
+              Texinfo::Convert::Text::reset_options_encoding(
+                                            $self->{'convert_text_options'});
+            } elsif ($arg_type eq 'raw') {
+              _set_raw_context($self);
+              $arg_formatted->{$arg_type} = _convert($self, $arg, $explanation);
+              _unset_raw_context($self);
+            }
+          }
+          push @$args_formatted, $arg_formatted;
         }
       }
 
@@ -13684,7 +14206,7 @@ sub _convert($$;$)
         $self->{'current_node'} = $element;
       }
       # args are formatted, now format the command itself
-      if ($args_formatted) {
+      if (defined($args_formatted)) {
         if (!defined($self->{'commands_conversion'}->{$command_name})) {
           print STDERR "No command_conversion for $command_name\n";
         } else {
@@ -13696,18 +14218,18 @@ sub _convert($$;$)
                 $command_name, $element, undef, $content_formatted);
       }
       if ($command_name eq 'documentlanguage') {
-        $self->_translate_names();
+        _translate_names($self);
       }
       return $result;
     } else {
       print STDERR "Command not converted: $command_name\n"
        if ($self->get_conf('VERBOSE') or $self->get_conf('DEBUG'));
-      if ($root_commands{$command_name}) {
+      if (exists($root_commands{$command_name})) {
         delete $self->{'current_root_command'};
       }
       return '';
     }
-  } elsif ($element->{'type'}) {
+  } elsif (exists($element->{'type'})) {
 
     my $result = '';
     my $type_name = $element->{'type'};
@@ -13721,11 +14243,11 @@ sub _convert($$;$)
 
     my $content_formatted = '';
     if ($type_name eq 'definfoenclose_command') {
-      if ($element->{'args'}) {
-        $content_formatted = $self->_convert($element->{'args'}->[0],
+      if (exists($element->{'contents'})) {
+        $content_formatted = _convert($self, $element->{'contents'}->[0],
                                              "DEFINFOENCLOSE_ARG");
       }
-    } elsif ($element->{'contents'}
+    } elsif (exists($element->{'contents'})
              and $type_name ne 'untranslated_def_line_arg') {
       my $content_idx = 0;
       foreach my $content (@{$element->{'contents'}}) {
@@ -13737,28 +14259,23 @@ sub _convert($$;$)
 
     _convert_type_update_context($self, $type_name);
 
-    if (exists($self->{'types_conversion'}->{$type_name})) {
+    if (defined($self->{'types_conversion'}->{$type_name})) {
       $result .= &{$self->{'types_conversion'}->{$type_name}} ($self,
                                                  $type_name,
                                                  $element,
                                                  $content_formatted);
-    } elsif (defined($content_formatted)) {
+    } else {
       $result .= $content_formatted;
     }
     print STDERR "DO type ($type_name) => `$result'\n" if $debug;
     return $result;
     # no type, no cmdname, but contents.
-  } elsif ($element->{'contents'}) {
-    # empty contents should be a bug, but it should not have consequences
-    if ($self->get_conf('TEST')
-        and !scalar(@{$element->{'contents'}})) {
-      cluck("Empty contents in UNNAMED HOLDER");
-    }
+  } elsif (exists($element->{'contents'})) {
     # this happens inside accents, for section/node names, for @images.
     my $content_formatted = '';
     my $content_idx = 0;
     foreach my $content (@{$element->{'contents'}}) {
-      $content_formatted .= $self->_convert($content,
+      $content_formatted .= _convert($self, $content,
                                             "$command_type C[$content_idx]");
       $content_idx++;
     }
@@ -13766,7 +14283,7 @@ sub _convert($$;$)
     return $content_formatted;
   } else {
     print STDERR "UNNAMED empty\n" if $debug;
-    if ($self->{'types_conversion'}->{''}) {
+    if (defined($self->{'types_conversion'}->{''})) {
       return &{$self->{'types_conversion'}->{''}} ($self, $element);
     } else {
       return '';
@@ -13775,34 +14292,34 @@ sub _convert($$;$)
   print STDERR "DEBUG: HERE!($element)\n";
 }
 
-sub _set_variables_texi2html($)
-{
+sub _set_variables_texi2html($) {
   my $options = shift;
+
   my @texi2html_options = (
   ['SECTION_BUTTONS', ['FastBack', 'Back', 'Up', 'Forward', 'FastForward',
-                             ' ', ' ', ' ', ' ',
+                             'Space', 'Space', 'Space', 'Space',
                              'Top', 'Contents', 'Index', 'About' ]],
-  ['TOP_BUTTONS', ['Back', 'Forward', ' ',
+  ['TOP_BUTTONS', ['Back', 'Forward', 'Space',
                              'Contents', 'Index', 'About']],
-  ['TOP_FOOTER_BUTTONS', ['Back', 'Forward', ' ',
+  ['TOP_FOOTER_BUTTONS', ['Back', 'Forward', 'Space',
                              'Contents', 'Index', 'About']],
 
   ['MISC_BUTTONS', [ 'Top', 'Contents', 'Index', 'About' ]],
-  ['CHAPTER_BUTTONS', [ 'FastBack', 'FastForward', ' ',
-                              ' ', ' ', ' ', ' ',
+  ['CHAPTER_BUTTONS', [ 'FastBack', 'FastForward', 'Space',
+                              'Space', 'Space', 'Space', 'Space',
                               'Top', 'Contents', 'Index', 'About', ]],
   ['SECTION_FOOTER_BUTTONS', [ 'FastBack', 'FirstInFileBack', 'FirstInFileUp',
                                                'Forward', 'FastForward' ]],
-  ['CHAPTER_FOOTER_BUTTONS', [ 'FastBack', 'FastForward', ' ',
-                              ' ', ' ', ' ', ' ',
+  ['CHAPTER_FOOTER_BUTTONS', [ 'FastBack', 'FastForward', 'Space',
+                              'Space', 'Space', 'Space', 'Space',
                               'Top', 'Contents', 'Index', 'About', ]],
   ['NODE_FOOTER_BUTTONS', [ 'FastBack', 'Back',
                                             'Up', 'Forward', 'FastForward',
-                             ' ', ' ', ' ', ' ',
+                             'Space', 'Space', 'Space', 'Space',
                              'Top', 'Contents', 'Index', 'About' ]],
   );
   my $regular_texi2html_options
-    = Texinfo::Options::get_converter_regular_options('texi2html');
+    = Texinfo::Options::get_regular_options('texi2html');
   foreach my $option (keys(%$regular_texi2html_options)) {
     $options->{$option} = $regular_texi2html_options->{$option};
   }
@@ -13819,7 +14336,7 @@ sub _set_variables_texi2html($)
 # the customization API involves multiple modules as well as the main program.
 
 __END__
-# Automatically generated from maintain/template.pod
+# Automatically generated from Convert_format_template.pod
 
 =head1 NAME
 
@@ -13830,9 +14347,11 @@ Texinfo::Convert::HTML - Convert Texinfo tree to HTML
   my $converter
     = Texinfo::Convert::HTML->converter({'NUMBER_SECTIONS' => 0});
 
+  # output to files
   $converter->output($document);
-  $converter->convert($document);
-  $converter->convert_tree($tree);
+  # no header nor footer output
+  my $converted = $converter->convert($document);
+
   $converter->output_internal_links(); # HTML only
 
 =head1 NOTES
@@ -13873,10 +14392,9 @@ Convert a Texinfo parsed document I<$document> and return the resulting output.
 
 Convert a Texinfo tree portion I<$tree> and return the resulting
 output.  This function does not try to output a full document but only
-portions.  For a full document use C<convert>.
-
-In general, this function should be called after the converter has been
-associated to a document by a call to C<output> or C<convert>.
+portions.  In general it is better to call this function when conversion
+is already ongoing, as it requires an association to a document and a suitably
+initialized converter formatting state.
 
 =item $result = $converter->output_internal_links()
 X<C<output_internal_links>>
@@ -13889,7 +14407,7 @@ specification.  This is only supported in (and relevant for) HTML.
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 COPYRIGHT AND LICENSE
 

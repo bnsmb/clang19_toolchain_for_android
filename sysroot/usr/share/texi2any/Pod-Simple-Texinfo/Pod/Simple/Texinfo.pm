@@ -1,6 +1,6 @@
 # Texinfo.pm: format Pod as Texinfo.
 #
-# Copyright 2011-2024 Free Software Foundation, Inc.
+# Copyright 2011-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,10 +13,11 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
-# Parts from L<Pod::Simple::HTML>.
+# Parts from Pod::Simple::HTML
+# Parts (for compatibility) from Pod::Simple::XHTML
 #
 #
 # The code is organized such that it is easy to use any Pod::Simple
@@ -26,10 +27,14 @@
 #   PullParser tokens.
 # * The code could also be used directly as a Pod::Simple subclass by renaming
 #   _texinfo_handle_element_start and the two other similar functions as
-#   _handle_element_start ad similar.
+#   _handle_element_start and similar.
 # * The code can also be used as a Pod::Simple::SimpleTree subclass, by
 #   using _convert_pod_simple_tree.  The possibility to convert SimpleTree
 #   is actually used in the code for L<> formatting.
+#
+# The output goes through $self->{'output_fh'} filehandle (could also
+# have been obtained by $self->output_fh()).  It is not documented very
+# clearly in Pod::Simple manuals, but it is what parsers do.
 #
 # bare_output flag described in Pod::Simple::Subclassing is taken into
 # account.
@@ -123,6 +128,34 @@ my $man_url_prefix = 'http://man.he.net/man';
 
 my $pod_links_html_parser = Pod::Simple::XHTML->new();
 
+# taken from recent Pod::Simple::XHTML in case it is missing (on Solaris
+# for example).
+# COPYRIGHT AND DISCLAIMERS for Pod::Simple::XHTML:
+# Copyright (c) 2003-2005 Allison Randal.
+#
+# This library is free software; you can redistribute it and/or modify it
+# under the same terms as Perl itself.
+#
+# This program is distributed in the hope that it will be useful, but
+# without any warranty; without even the implied warranty of
+# merchantability or fitness for a particular purpose.
+
+sub _compatibility_idify {
+    my ($self, $t, $not_unique) = @_;
+    for ($t) {
+        s/[<>&'"]//g;            # Strip HTML special characters
+        s/^\s+//; s/\s+$//;      # Strip white space.
+        s/^([^a-zA-Z]+)$/pod$1/; # Prepend "pod" if no valid chars.
+        s/^[^a-zA-Z]+//;         # First char must be a letter.
+        s/[^-a-zA-Z0-9_:.]+/-/g; # All other chars must be valid.
+        s/[-:.]+$//;             # Strip trailing punctuation.
+    }
+    return $t if $not_unique;
+    my $i = '';
+    $i++ while $self->{_compatibility_idify_ids}{"$t$i"}++;
+    return "$t$i";
+}
+
 sub new
 {
   my $class = shift;
@@ -130,7 +163,7 @@ sub new
   $new->accept_targets(@raw_formats);
   $new->preserve_whitespace(1);
   $new->texinfo_debug(0);
-  # TODO set to 0 when the time has come.
+  # TODO change to 0 when it becomes better not to have setfilename at all.
   #$new->texinfo_generate_setfilename(0);
   $new->texinfo_section_nodes(0);
   $new->texinfo_sectioning_base_level($sectioning_base_level);
@@ -139,6 +172,9 @@ sub new
   $new->texinfo_add_upper_sectioning_command(1);
   $new->texinfo_external_pod_as_url(1);
   $new->texinfo_perldoc_url_prefix($pod_links_html_parser->perldoc_url_prefix);
+
+  # from recent recent Pod::Simple::XHTML, see above
+  $new->{'_compatibility_idify_ids'} = { '_podtop_' => 1 }; # used in <body>
   return $new;
 }
 
@@ -368,9 +404,8 @@ sub _protect_comma($)
 {
   my $texinfo = shift;
   my $parser = Texinfo::Parser::parser();
-  my $tree = $parser->parse_texi_line($texinfo);
+  my $tree = $parser->parse_texi_line($texinfo, undef, 1);
   Texinfo::ManipulateTree::protect_comma_in_tree($tree);
-  $tree = Texinfo::Document::rebuild_tree($tree);
   return Texinfo::Convert::Texinfo::convert_to_texinfo($tree);
 }
 
@@ -378,9 +413,8 @@ sub _protect_colon($)
 {
   my $texinfo = shift;
   my $parser = Texinfo::Parser::parser();
-  my $tree = $parser->parse_texi_line($texinfo);
+  my $tree = $parser->parse_texi_line($texinfo, undef, 1);
   Texinfo::ManipulateTree::protect_colon_in_tree($tree);
-  $tree = Texinfo::Document::rebuild_tree($tree);
   return Texinfo::Convert::Texinfo::convert_to_texinfo($tree);
 }
 
@@ -392,9 +426,12 @@ sub _protect_hashchar($)
     my $parser = Texinfo::Parser::parser();
     my $document = $parser->parse_texi_piece($texinfo);
     my $tree = $document->tree();
+    # Remove the link to C data, such that convert_to_texinfo converts
+    # the modified Perl tree.  Another option could have been to call
+    # protect_hashchar_at_line_beginning_in_document, but it is supposed
+    # to be internal for tests only.
+    $tree = Texinfo::Document::build_tree($tree, 1);
     Texinfo::Transformations::protect_hashchar_at_line_beginning($tree);
-    # rebuild the tree
-    $tree = $document->tree();
     return Texinfo::Convert::Texinfo::convert_to_texinfo($tree);
   } else {
     return $texinfo;
@@ -407,9 +444,10 @@ sub _reference_to_text_in_texi($)
   my $parser = Texinfo::Parser::parser();
   my $document = $parser->parse_texi_piece($texinfo);
   my $tree = $document->tree();
+  # Remove the link to C data, such that convert_to_texinfo converts
+  # the modified Perl tree.
+  $tree = Texinfo::Document::build_tree($tree, 1);
   Texinfo::Transformations::reference_to_arg_in_tree($tree);
-  # rebuild the tree
-  $tree = $document->tree();
   return Texinfo::Convert::Texinfo::convert_to_texinfo($tree);
 }
 
@@ -506,10 +544,11 @@ sub _normalize_texinfo_name($$;$)
     print_texinfo_errors($error_messages, $error_count,
                          '_normalize_texinfo_name');
   }
+  # Remove the link with C data to modify and convert a Perl tree
+  $tree = Texinfo::Document::build_tree($tree, 1);
+
   if ($command eq 'anchor') {
     Texinfo::Transformations::protect_first_parenthesis_in_targets($tree);
-    # rebuild the tree
-    $tree = $document->tree();
   }
   my $fixed_text = Texinfo::Convert::Texinfo::convert_to_texinfo($tree);
   my $result = $fixed_text;
@@ -549,7 +588,7 @@ sub _prepare_anchor($$)
   }
   # Now we know that we have something.
   my $parser = Texinfo::Parser::parser();
-  my $node_tree = $parser->parse_texi_line($node);
+  my $node_tree = $parser->parse_texi_line($node, undef, 1);
   my $normalized_base = convert_to_identifier($node_tree);
   my $normalized = $normalized_base;
   my $number_appended = 0;
@@ -560,11 +599,10 @@ sub _prepare_anchor($$)
   my $node_name;
   if ($number_appended) {
     $texinfo_node_name = "$node $number_appended";
-    $node_tree = $parser->parse_texi_line($texinfo_node_name);
+    $node_tree = $parser->parse_texi_line($texinfo_node_name, undef, 1);
   }
   Texinfo::ManipulateTree::protect_comma_in_tree($node_tree);
   Texinfo::ManipulateTree::protect_colon_in_tree($node_tree);
-  $node_tree = Texinfo::Document::rebuild_tree($node_tree);
   $self->{'texinfo_nodes'}->{$normalized} = $node_tree;
   my $final_node_name = Texinfo::Convert::Texinfo::convert_to_texinfo($node_tree);
   return $final_node_name;
@@ -986,7 +1024,12 @@ sub _texinfo_handle_element_end($$$)
               my $href = $self->texinfo_perldoc_url_prefix
                   . $manual_text;
               if (defined($explanation)) {
-                my $target = $pod_links_html_parser->idify($section_text, 1);
+                my $target;
+                if ($pod_links_html_parser->can('idify')) {
+                  $target = $pod_links_html_parser->idify($section_text, 1);
+                } else {
+                  $target = $self->_compatibility_idify($section_text, 1);
+                }
                 $href .= '#'.$target if ($target ne '');
               }
               _output($fh, $self->{'texinfo_accumulated'},
@@ -1264,7 +1307,7 @@ L<Pod::Simple>. L<Pod::Simple::PullParser>. The Texinfo manual.
 
 =head1 COPYRIGHT AND LICENSE
 
-Copyright (C) 2011-2024 Free Software Foundation, Inc.
+Copyright (C) 2011-2026 Free Software Foundation, Inc.
 
 This library is free software; you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by

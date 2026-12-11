@@ -2,7 +2,7 @@
 
 # epub3.pm: setup an EPUB publication
 #
-#    Copyright 2021-2024 Free Software Foundation, Inc.
+#    Copyright 2021-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -15,7 +15,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Originally written by Patrice Dumas.
 #
@@ -498,6 +498,7 @@ sub epub_setup($)
   }
 
   my $split = $self->get_conf('SPLIT');
+
   # determine main epub directory and directory for xhtml files,
   # reset OUTFILE and SUBDIR to match with the epub directory
   # for XHTML output
@@ -507,6 +508,7 @@ sub epub_setup($)
     # if not undef, OUTFILE will be used as directory name in
     # determine_files_and_directory() which does not make sense
     if ($split) {
+      $self->{'saved_OUTFILE'} = $epub_outfile;
       $self->force_conf('OUTFILE', undef);
     }
   }
@@ -518,9 +520,10 @@ sub epub_setup($)
   # the $epub_destination_directory is removed automatically,
   # so we try to set it to a directory that the user would not create
   # nor populate with files.
-  if (defined($self->get_conf('SUBDIR'))) {
-    $epub_destination_directory = join('/', ($self->get_conf('SUBDIR'),
-                                          $document_name . '_epub_package'));
+  my $subdir = $self->get_conf('SUBDIR');
+  if ($subdir) {
+    $epub_destination_directory = join('/', ($subdir,
+                                  $document_name . '_epub_package'));
   } elsif ($split) {
     $epub_destination_directory = $destination_directory;
   } else {
@@ -531,8 +534,8 @@ sub epub_setup($)
                           $epub_document_dir_name, $epub_xhtml_dir));
   # set for XHTML conversion
   if ($split) {
+    $self->{'saved_SUBDIR'} = $subdir;
     $self->force_conf('SUBDIR', $epub_document_destination_directory);
-    $self->force_conf('OUTFILE', undef);
   } else {
     my $xhtml_output_file = $document_name;
     $xhtml_output_file .= '.'.$self->get_conf('EXTENSION')
@@ -591,6 +594,17 @@ sub epub_finish($$)
   my @epub_output_filenames = (@epub_output_units_filenames,
                                @epub_special_elements_filenames);
 
+  # Reset to the values before using force_conf.
+  if (exists($self->{'saved_OUTFILE'})) {
+    $self->force_conf('OUTFILE', $self->{'saved_OUTFILE'});
+    delete $self->{'saved_OUTFILE'};
+  }
+
+  if (exists($self->{'saved_SUBDIR'})) {
+    $self->force_conf('SUBDIR', $self->{'saved_SUBDIR'});
+    delete $self->{'saved_SUBDIR'};
+  }
+
   if (scalar(@epub_output_filenames) == 0) {
     if (defined($self->{'current_filename'})) {
       push @epub_output_filenames, $self->{'current_filename'};
@@ -616,7 +630,7 @@ sub epub_finish($$)
     = $self->encoded_output_file_name($container_file_path_name);
   my ($container_fh, $error_message_container)
             = Texinfo::Convert::Utils::output_files_open_out(
-                          $self->output_files_information(), $self,
+                          $self->output_files_information(),
                           $encoded_container_file_path_name, undef, 'utf-8');
   if (!defined($container_fh)) {
     $self->converter_document_error(
@@ -657,7 +671,7 @@ EOT
     = $self->encoded_output_file_name($mimetype_file_path_name);
   my ($mimetype_fh, $error_message_mimetype)
                = Texinfo::Convert::Utils::output_files_open_out(
-                        $self->output_files_information(), $self,
+                        $self->output_files_information(),
                         $encoded_mimetype_file_path_name, undef, 'utf-8');
   if (!defined($mimetype_fh)) {
     $self->converter_document_error(
@@ -681,19 +695,16 @@ EOT
   my $nav_file_path_name;
   my $title = _epub_convert_tree_to_text($self, $self->get_info('title_tree'));
 
-  my $sections_list;
-  if ($self->{'document'}) {
-    $sections_list = $self->{'document'}->sections_list();
-  }
+  my $sections_list = $document->sections_list();
 
-  if ($sections_list) {
+  if ($sections_list and scalar(@$sections_list) > 0) {
     $nav_file_path_name
      = join('/', ($epub_document_destination_directory, $nav_filename));
     my ($encoded_nav_file_path_name, $nav_path_encoding)
       = $self->encoded_output_file_name($nav_file_path_name);
     my ($nav_fh, $error_message_nav)
            = Texinfo::Convert::Utils::output_files_open_out(
-                       $self->output_files_information(), $self,
+                       $self->output_files_information(),
                        $encoded_nav_file_path_name, undef, 'utf-8');
     if (!defined($nav_fh)) {
       $self->converter_document_error(
@@ -717,18 +728,20 @@ EOT
 EOT
 
     # similar code as in chm.pm
-    my $section_root = $sections_list->[0]
-                                         ->{'extra'}->{'sectioning_root'};
-    my $upper_level = $section_root->{'extra'}->{'section_childs'}->[0]
-                                            ->{'extra'}->{'section_level'};
-    foreach my $top_section (@{$section_root->{'extra'}->{'section_childs'}}) {
+    my $sectioning_root = $document->sectioning_root();
+    my $upper_level = $sectioning_root->{'section_children'}->[0]
+                               ->{'element'}->{'extra'}->{'section_level'};
+    foreach my $top_section_relations (
+                       @{$sectioning_root->{'section_children'}}) {
+      my $top_section = $top_section_relations->{'element'};
       $upper_level = $top_section->{'extra'}->{'section_level'}
-      if ($top_section->{'extra'}->{'section_level'} < $upper_level);
+        if ($top_section->{'extra'}->{'section_level'} < $upper_level);
     }
     $upper_level = 1 if ($upper_level <= 0);
     my $root_level = $upper_level - 1;
     my $level = $root_level;
-    foreach my $section (@{$sections_list}) {
+    foreach my $section_relations (@{$sections_list}) {
+      my $section = $section_relations->{'element'};
       next if ($section->{'cmdname'} eq 'part');
       my $section_level = $section->{'extra'}->{'section_level'};
       $section_level = 1 if ($section_level == 0);
@@ -758,10 +771,11 @@ EOT
       } else {
         print $nav_fh "</li>\n";
       }
-      my $text = _epub_convert_tree_to_text($self, $section->{'args'}->[0]);
-      $text
-        = Texinfo::Convert::Utils::add_heading_number($self, $section, $text,
-                                          $self->get_conf('NUMBER_SECTIONS'));
+      my $line_arg = $section->{'contents'}->[0]->{'contents'}->[0];
+      my $text = _epub_convert_tree_to_text($self, $line_arg);
+      $text = Texinfo::Convert::Utils::add_heading_number($section,
+                           $text, $self->get_conf('NUMBER_SECTIONS'),
+                           $self->{'current_lang_translations'});
       # the empty string as second argument makes sure that the
       # source file is different from the target file.
       my $origin_href = $self->command_href($section, '');
@@ -825,7 +839,7 @@ EOT
     = $self->encoded_output_file_name($opf_file_path_name);
   my ($opf_fh, $error_message_opf)
             = Texinfo::Convert::Utils::output_files_open_out(
-                   $self->output_files_information(), $self,
+                   $self->output_files_information(),
                    $encoded_opf_file_path_name, undef, 'utf-8');
   if (!defined($opf_fh)) {
     $self->converter_document_error(
@@ -844,24 +858,37 @@ EOT
     print $opf_fh "      <meta property=\"dcterms:modified\">"
                     .$dcterms_modified_str."</meta>\n";
   }
-  my @relevant_commands = ('author', 'documentlanguage');
-  my $collected_commands = Texinfo::Common::collect_commands_list_in_tree(
-                                        $document_root, \@relevant_commands);
+
+  my $global_commands_information = $document->global_commands_information();
+
   my @authors = ();
   my @languages = ();
-  if (scalar(@{$collected_commands})) {
-    foreach my $element (@{$collected_commands}) {
-      my $command = $element->{'cmdname'};
-      if ($command eq 'author') {
-        if ($element->{'extra'}->{'titlepage'}
-             and $element->{'args'}->[0]->{'contents'}) {
-          my $author_str = _epub_convert_tree_to_text($self,
-                                      $element->{'args'}->[0]);
-          if ($author_str =~ /\S/) {
-            push @authors, $author_str;
+
+  if (defined($global_commands_information)) {
+    foreach my $information_block ('documentinfo', 'titlepage') {
+      if (exists($global_commands_information->{$information_block})) {
+
+        my @authors_commands = ();
+
+        Texinfo::Convert::Utils::find_element_authors(
+               $global_commands_information->{$information_block},
+                                                  \@authors_commands);
+
+        foreach my $element (@authors_commands) {
+          if ($element->{'contents'}->[0]->{'contents'}) {
+            my $author_str = _epub_convert_tree_to_text($self,
+                                      $element->{'contents'}->[0]);
+            if ($author_str =~ /\S/) {
+              push @authors, $author_str;
+            }
           }
         }
-      } else {
+        last;
+      }
+    }
+    if ($global_commands_information->{'documentlanguage'}) {
+      foreach my $element (
+                 @{$global_commands_information->{'documentlanguage'}}) {
         if (defined($element->{'extra'}->{'text_arg'})) {
           # TODO the EPUB specification describes specific language
           # tags.  Not sure there is not a need for some mapping here.
@@ -870,6 +897,7 @@ EOT
       }
     }
   }
+
   # the standard mandates at least one language specifier
   if (scalar(@languages) == 0) {
     @languages = ('en');

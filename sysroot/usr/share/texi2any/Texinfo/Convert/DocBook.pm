@@ -1,6 +1,6 @@
 # DocBook.pm: output tree as DocBook.
 #
-# Copyright 2011-2024 Free Software Foundation, Inc.
+# Copyright 2011-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,7 +13,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
 
@@ -25,7 +25,13 @@ use strict;
 # To check if there is no erroneous autovivification
 #no autovivification qw(fetch delete exists store strict);
 
+#use Data::Dumper;
+use Carp qw(cluck);
+
 use Texinfo::Commands;
+
+use Texinfo::TreeElement;
+
 use Texinfo::Common;
 
 # for debugging
@@ -38,13 +44,10 @@ use Texinfo::Convert::Unicode;
 use Texinfo::Convert::Utils;
 use Texinfo::Convert::Text;
 use Texinfo::Convert::Converter;
-use Texinfo::Convert::Plaintext;
-#use Data::Dumper;
-use Carp qw(cluck);
 
 our @ISA = qw(Texinfo::Convert::Converter);
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
 my %brace_commands = %Texinfo::Commands::brace_commands;
 
@@ -54,9 +57,7 @@ my %defaults = (
   # Customization option variables
   'FORMAT_MENU'          => 'nomenu',
   'EXTENSION'            => 'xml', # dbk?
-  'OUTPUT_ENCODING_NAME' => 'utf-8',
   'SPLIT'                => '',
-  'documentlanguage'     => undef,
   'OPEN_QUOTE_SYMBOL'    => '&#'.hex('2018').';',
   'CLOSE_QUOTE_SYMBOL'   => '&#'.hex('2019').';',
   'USE_NUMERIC_ENTITY'   => 1,
@@ -174,10 +175,10 @@ my %docbook_line_elements_with_arg_map = (
   'center' => 'simpara role="center"',
 );
 
-my %docbook_nobrace_commands = %Texinfo::Commands::nobrace_commands;
+my %docbook_ignored_nobrace_commands = %Texinfo::Commands::nobrace_commands;
 foreach my $command ('item', 'headitem', 'tab',
    keys(%docbook_no_arg_commands_formatting)) {
-  delete $docbook_nobrace_commands{$command};
+  delete $docbook_ignored_nobrace_commands{$command};
 }
 
 my %docbook_line_commands = %Texinfo::Commands::line_commands;
@@ -206,6 +207,12 @@ my %defcommand_name_type = (
  'defvr'     => 'varname',
 );
 
+foreach my $def_alias (keys(%Texinfo::Common::def_aliases))
+{
+  my $main_command = $Texinfo::Common::def_aliases{$def_alias};
+  $defcommand_name_type{$def_alias} = $defcommand_name_type{$main_command};
+}
+
 my %def_argument_types_docbook = (
   'def_type' => ['returnvalue'],
   'def_class' => ['ooclass', 'classname'],
@@ -218,21 +225,29 @@ my %def_argument_types_docbook = (
 
 my %ignored_block_commands;
 foreach my $block_command ('copying', 'titlepage', 'documentdescription',
-    'nodedescriptionblock') {
+    'nodedescriptionblock', 'publication', 'documentinfo') {
   $ignored_block_commands{$block_command} = 1;
+}
+
+my %ignored_text_types;
+foreach my $text_type (
+            'ignorable_spaces_after_command',
+            'ignorable_spaces_before_command',
+            'spaces_after_close_brace',
+            'spaces_before_paragraph',
+            'spaces_at_end',
+  ) {
+  $ignored_text_types{$text_type} = 1;
 }
 
 my %ignored_types;
 foreach my $type (
-            'ignorable_spaces_after_command',
-            'spaces_after_close_brace',
-            'spaces_before_paragraph',
             'menu_entry_leading_text',
             'menu_entry_separator',
             'postamble_after_end',
             'preamble_before_beginning',
             'preamble_before_setfilename',
-            'spaces_at_end',
+            'arguments_line',
   ) {
   $ignored_types{$type} = 1;
 }
@@ -278,14 +293,12 @@ my %docbook_preformatted_formats = (
 
 my %sectioning_commands_done;
 
-sub converter_defaults($$)
-{
+sub converter_defaults($;$) {
   return \%defaults;
 }
 
 
-sub converter_initialize($)
-{
+sub converter_initialize($) {
   my $self = shift;
 
   $self->{'context_block_commands'} = {%default_context_block_commands};
@@ -303,12 +316,10 @@ sub converter_initialize($)
   }
 }
 
-sub conversion_initialization($;$)
-{
-  my $self = shift;
-  my $document = shift;
+sub conversion_initialization($;$) {
+  my ($self, $document) = @_;
 
-  if ($document) {
+  if (defined($document)) {
     $self->set_document($document);
   }
 
@@ -319,17 +330,14 @@ sub conversion_initialization($;$)
   %sectioning_commands_done = ();
 }
 
-sub conversion_finalization($)
-{
+sub conversion_finalization($) {
   my $self = shift;
 
   pop @{$self->{'document_context'}};
 }
 
-sub convert($$)
-{
-  my $self = shift;
-  my $document = shift;
+sub convert($$) {
+  my ($self, $document) = @_;
 
   $self->conversion_initialization($document);
 
@@ -344,31 +352,25 @@ sub convert($$)
   return $result;
 }
 
-sub convert_tree($$)
-{
-  my $self = shift;
-  my $root = shift;
+sub convert_tree($$) {
+  my ($self, $root) = @_;
 
   if (scalar(@{$self->{'lang_stack'}}) == 0) {
+    cluck("BUG: DocBook convert_tree: lang stack not setup");
     push @{$self->{'lang_stack'}}, '';
   }
   return _convert($self, $root);
 }
 
-# not the same as a default for @documentlanguage.  $DEFAULT_LANG
-# is used in the lang attribute, but if there is no @documentlanguag,
-# the lang_stack will start with an empty string, not with $DEFAULT_LANG.
-my $DEFAULT_LANG = 'en';
-sub conversion_output_begin($;$$)
-{
-  my $self = shift;
-  my $output_file = shift;
-  my $output_filename = shift;
+sub conversion_output_begin($;$$) {
+  my ($self, $output_file, $output_filename) = @_;
 
-  my $encoding = '';
-  if ($self->get_conf('OUTPUT_ENCODING_NAME')
-      and $self->get_conf('OUTPUT_ENCODING_NAME') ne 'utf-8') {
-    $encoding = " encoding=\"".$self->get_conf('OUTPUT_ENCODING_NAME')."\" ";
+  my $encoding;
+  my $encoding_name = $self->get_conf('OUTPUT_ENCODING_NAME');
+  if (defined($encoding_name) and $encoding_name ne 'utf-8') {
+    $encoding = " encoding=\"$encoding_name\" ";
+  } else {
+    $encoding = '';
   }
 
   my $id;
@@ -379,12 +381,18 @@ sub conversion_output_begin($;$$)
     $id = '';
   }
 
-  my $lang = $DEFAULT_LANG;
+  my $lang_attribute;
   $self->set_global_document_commands('preamble', ['documentlanguage']);
-  if (defined($self->get_conf('documentlanguage'))) {
-    $lang = $self->get_conf('documentlanguage');
-    push @{$self->{'lang_stack'}}, $self->get_conf('documentlanguage');
+  my $documentlanguage = $self->get_conf('documentlanguage');
+  if (defined($documentlanguage)) {
+    $lang_attribute = " lang=\"$documentlanguage\"";
+    Texinfo::Convert::Utils::switch_lang_translations($self,
+                                   $documentlanguage,
+                                   $self->get_conf('COMMAND_LINE_ENCODING'));
+    push @{$self->{'lang_stack'}}, $documentlanguage;
   } else {
+    $lang_attribute = '';
+    # start with an empty string if there is no documentlanguage
     push @{$self->{'lang_stack'}}, '';
   }
   my $result =  "<?xml version=\"1.0\"${encoding}?>".'
@@ -392,31 +400,39 @@ sub conversion_output_begin($;$$)
   <!ENTITY tex "TeX">
   <!ENTITY latex "LaTeX">
 ]>
-'. "<book${id} lang=\"$lang\">\n";
+'. "<book${id}${lang_attribute}>\n";
 
   my $legalnotice;
   my $global_commands;
-  if ($self->{'document'}) {
+  if (exists($self->{'document'})) {
     $global_commands = $self->{'document'}->global_commands_information();
   }
-  if ($global_commands and $global_commands->{'copying'}) {
+  if (defined($global_commands) and exists($global_commands->{'copying'})) {
     my $copying_element = $global_commands->{'copying'};
     my $copying_result
-     = $self->convert_tree({'contents' => $copying_element->{'contents'}});
+     = $self->convert_tree(Texinfo::TreeElement::new(
+           {'contents' => $copying_element->{'contents'}}));
     if ($copying_result ne '') {
       $legalnotice = "<legalnotice>$copying_result</legalnotice>";
     }
   }
 
   my $fulltitle_command;
-  if ($global_commands) {
-    foreach my $title_cmdname ('title', 'shorttitlepage', 'titlefont') {
-      if ($global_commands->{$title_cmdname}) {
-        my $command = $global_commands->{$title_cmdname};
-        next if (!$command->{'args'}
-                 or !$command->{'args'}->[0]->{'contents'});
-        $fulltitle_command = $command;
+  if (defined($global_commands)) {
+    foreach my $title_cmdname ('title', 'shorttitlepage') {
+      if (exists($global_commands->{$title_cmdname})
+          and exists($global_commands->{$title_cmdname}->{'contents'}->[0]
+                                                            ->{'contents'})) {
+        $fulltitle_command = $global_commands->{$title_cmdname};
         last;
+      }
+    }
+    if (!defined($fulltitle_command)
+        and exists($global_commands->{'titlefont'})) {
+      my $command = $global_commands->{'titlefont'}->[0];
+      if (defined($command) and exists($command->{'contents'})
+          and exists($command->{'contents'}->[0]->{'contents'})) {
+        $fulltitle_command = $command;
       }
     }
   }
@@ -425,37 +441,41 @@ sub conversion_output_begin($;$$)
   # independently, only author and subtitle are gathered here.
   my $subtitle_info = '';
   my $authors_info = '';
-  if ($global_commands and $global_commands->{'titlepage'}) {
-    my $collected_commands = Texinfo::Common::collect_commands_list_in_tree(
-            $global_commands->{'titlepage'}, ['author', 'subtitle']);
+  if (defined($global_commands)) {
+    foreach my $information_block ('documentinfo', 'titlepage') {
+      if (exists($global_commands->{$information_block})) {
+        my $collected_commands
+          = Texinfo::Common::collect_commands_list_in_tree(
+            $global_commands->{$information_block}, ['author', 'subtitle']);
 
-    my @authors_elements;
-    my $subtitle_text = '';
-    if (scalar(@{$collected_commands})) {
-      foreach my $element (@{$collected_commands}) {
-        my $cmdname = $element->{'cmdname'};
-        if ($cmdname eq 'author') {
-          push @authors_elements, $element;
-        } elsif ($cmdname eq 'subtitle') {
-          # concatenate the text of @subtitle as DocBook only allows one.
-          my ($arg, $end_line)
-            = _convert_argument_and_end_line($self, $element);
-          $subtitle_text .= $arg . $end_line
+        my @authors_elements;
+        my $subtitle_text = '';
+        if (scalar(@{$collected_commands})) {
+          foreach my $element (@{$collected_commands}) {
+            my $cmdname = $element->{'cmdname'};
+            if ($cmdname eq 'author') {
+              push @authors_elements, $element;
+            } elsif ($cmdname eq 'subtitle') {
+              # concatenate the text of @subtitle as DocBook only allows one.
+              my ($arg, $end_line)
+                = _convert_argument_and_end_line($self, $element);
+              $subtitle_text .= $arg . $end_line
+            }
+          }
         }
-      }
-    }
-    if ($subtitle_text ne '') {
-      chomp ($subtitle_text);
-      $subtitle_info = "<subtitle>$subtitle_text</subtitle>\n";
-    }
+        if ($subtitle_text ne '') {
+          chomp ($subtitle_text);
+          $subtitle_info = "<subtitle>$subtitle_text</subtitle>\n";
+        }
 
-    if (scalar(@authors_elements)) {
+        if (scalar(@authors_elements)) {
       # using authorgroup and collab is the best, because it doesn't require
       # knowing people name decomposition.  Also it should work for group names.
       # FIXME dblatex ignores collab/collabname.
-      $authors_info .= "<authorgroup>\n";
-      foreach my $element (@authors_elements) {
-        my ($arg, $end_line) = _convert_argument_and_end_line($self, $element);
+          $authors_info .= "<authorgroup>\n";
+          foreach my $element (@authors_elements) {
+            my ($arg, $end_line)
+              = _convert_argument_and_end_line($self, $element);
         # FIXME DocBook 5 no more collabname, merged with other elements in
         # orgname, which is much more specific than collabname, it is for an
         # organisation and therefore not suitable here.
@@ -465,41 +485,47 @@ sub conversion_output_begin($;$$)
         # have the information in Texinfo needed for <person>, which requires
         # a split of the name in honorific, firstname, surname...
         # https://tdg.docbook.org/tdg/5.0/personname
-        my $result = "<collab><collabname>$arg</collabname></collab>$end_line";
-        chomp ($result);
-        $result .= "\n";
-        $authors_info .= $result;
+            my $result
+             = "<collab><collabname>$arg</collabname></collab>$end_line";
+            chomp ($result);
+            $result .= "\n";
+            $authors_info .= $result;
+          }
+          $authors_info .= "</authorgroup>\n";
+        }
+        last;
       }
-      $authors_info .= "</authorgroup>\n";
     }
   }
 
   my $settitle_command;
-  if ($global_commands and $global_commands->{'settitle'}) {
-    my $command = $global_commands->{'settitle'};
-    $settitle_command = $command
-      unless (!$command->{'args'}
-              or !$command->{'args'}->[0]->{'contents'});
+  if (defined($global_commands) and exists($global_commands->{'settitle'})
+      and exists($global_commands->{'settitle'}->{'contents'}->[0]
+                                                         ->{'contents'})) {
+    $settitle_command = $global_commands->{'settitle'};
   }
 
   my $titleabbrev_command;
-  if ($fulltitle_command) {
+  if (defined($fulltitle_command)) {
     $titleabbrev_command = $settitle_command;
-  } elsif ($settitle_command) {
+  } elsif (defined($settitle_command)) {
     $fulltitle_command = $settitle_command;
-  } elsif (defined($legalnotice) and $global_commands
-           and $global_commands->{'top'}) {
+  } elsif (defined($legalnotice) and defined($global_commands)
+           and exists($global_commands->{'top'})) {
     # if there is a legalnotice, we really want to have a title
     # preceding it, so we also use @top
     my $command = $global_commands->{'top'};
-    $fulltitle_command = $command
-      unless (!$command->{'args'}
-              or !$command->{'args'}->[0]->{'contents'});
+    # arguments_line type element
+    my $arguments_line = $command->{'contents'}->[0];
+    my $line_arg = $arguments_line->{'contents'}->[0];
+    if (exists($line_arg->{'contents'})) {
+      $fulltitle_command = $arguments_line;
+    }
   }
 
   my $title_info = '';
 
-  if ($fulltitle_command) {
+  if (defined($fulltitle_command)) {
     foreach my $element_command ([$fulltitle_command, 'title'],
                                  [$titleabbrev_command, 'titleabbrev']) {
       my ($element, $docbook_element) = @$element_command;
@@ -516,6 +542,9 @@ sub conversion_output_begin($;$$)
     }
   }
   $self->set_global_document_commands('before', ['documentlanguage']);
+  Texinfo::Convert::Utils::switch_lang_translations($self,
+                                       $self->get_conf('documentlanguage'),
+                                  $self->get_conf('COMMAND_LINE_ENCODING'));
 
   my $document_info = '';
   $document_info .= $title_info . $authors_info;
@@ -533,16 +562,14 @@ sub conversion_output_begin($;$$)
   return $result;
 }
 
-sub conversion_output_end($)
-{
+sub conversion_output_end($) {
   my $self = shift;
+
   return "</book>\n";
 }
 
-sub output($$)
-{
-  my $self = shift;
-  my $document = shift;
+sub output($$) {
+  my ($self, $document) = @_;
 
   return $self->output_tree($document);
 }
@@ -575,28 +602,30 @@ foreach my $special_unnumbered ('acknowledgements', 'colophon',
 }
 
 # element is not texinfo tree element here, but xml element
-sub _docbook_section_element($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _docbook_section_element($$) {
+  my ($self, $element) = @_;
 
-  if ($element->{'extra'}
+  if (exists($element->{'extra'})
       and defined($element->{'extra'}->{'section_level'})) {
     my $heading_level = $element->{'extra'}->{'section_level'};
-    if (exists $docbook_sections{$heading_level}) {
+    if (exists($docbook_sections{$heading_level})) {
       return $docbook_sections{$heading_level};
     }
   }
   my $level_adjusted_cmdname
      = Texinfo::Structuring::section_level_adjusted_command_name($element);
   if ($level_adjusted_cmdname eq 'unnumbered'
-      and $element->{'extra'}
-      and $element->{'extra'}->{'associated_node'}
-      and $element->{'extra'}->{'associated_node'}->{'extra'}
-      and $element->{'extra'}->{'associated_node'}->{'extra'}->{'normalized'}
-      and $docbook_special_unnumbered{lc(
-           $element->{'extra'}->{'associated_node'}->{'extra'}->{'normalized'})}) {
-    return lc($element->{'extra'}->{'associated_node'}->{'extra'}->{'normalized'});
+      and exists($self->{'document'})) {
+    my $sections_list = $self->{'document'}->sections_list();
+    my $section_relations
+      = $sections_list->[$element->{'extra'}->{'section_number'} -1];
+    if (exists($section_relations->{'associated_node'})) {
+      my $associated_node = $section_relations->{'associated_node'}->{'element'};
+      if ($docbook_special_unnumbered{
+              lc($associated_node->{'extra'}->{'normalized'})}) {
+        return lc($associated_node->{'extra'}->{'normalized'});
+      }
+    }
   }
 
   if (defined($docbook_sections{$level_adjusted_cmdname})) {
@@ -610,14 +639,14 @@ sub _docbook_section_element($$)
   }
 }
 
-sub _index_entry($$)
-{
-  my $self = shift;
-  my $element = shift;
-  if ($element->{'extra'} and $element->{'extra'}->{'index_entry'}) {
+sub _index_entry($$) {
+  my ($self, $element) = @_;
+
+  if (exists($element->{'extra'})
+      and exists($element->{'extra'}->{'index_entry'})) {
 
     my $indices_information;
-    if ($self->{'document'}) {
+    if (exists($self->{'document'})) {
       $indices_information = $self->{'document'}->indices_information();
     }
 
@@ -634,27 +663,36 @@ sub _index_entry($$)
     $result .= _convert($self, Texinfo::Common::index_content_element($element));
     $result .= "</primary>";
 
+    my $entry_element = $index_entry->{'entry_element'};
+
     # Add any index subentries.
-    my $tmp = $index_entry->{'entry_element'};
-    my $level = "secondary";
-    while ($tmp->{'extra'}->{'subentry'}) {
+    my @subentries;
+    Texinfo::Common::collect_subentries($entry_element,
+                                        \@subentries);
+    my $level = 'secondary';
+    my @levels = ('tertiary');
+    foreach my $subentry (@subentries) {
       $result .= "<$level>";
-      $tmp = $tmp->{'extra'}->{'subentry'};
-      $result .= _convert($self, $tmp->{'args'}->[0]);
+      $result .= _convert($self, $subentry->{'contents'}->[0]);
       $result .= "</$level>";
-      $level = "tertiary";
+      if (scalar(@levels)) {
+        $level = shift @levels;
+      }
     }
-    if ($index_entry->{'entry_element'}->{'extra'}->{'seeentry'}) {
+    my $seeentry
+      = Texinfo::Common::index_entry_referred_entry($entry_element,
+                                                    'seeentry');
+    if ($seeentry) {
       $result .= "<see>";
-      # args is set as the extra information is added when closing braces
-      $result .= _convert($self, $index_entry->{'entry_element'}
-                                   ->{'extra'}->{'seeentry'}->{'args'}->[0]);
+      $result .= _convert($self, $seeentry);
       $result .= "</see>";
     }
-    if ($index_entry->{'entry_element'}->{'extra'}->{'seealso'}) {
+    my $seealso
+      = Texinfo::Common::index_entry_referred_entry($entry_element,
+                                                    'seealso');
+    if ($seealso) {
       $result .= "<seealso>";
-      $result .= _convert($self, $index_entry->{'entry_element'}
-                               ->{'extra'}->{'seealso'}->{'args'}->[0]);
+      $result .= _convert($self, $seealso);
       $result .= "</seealso>";
     }
 
@@ -666,9 +704,9 @@ sub _index_entry($$)
   return '';
 }
 
-sub _parse_attribute($)
-{
+sub _parse_attribute($) {
   my $element = shift;
+
   return ('', '') if (!defined($element));
   my $attributes = '';
   if ($element =~ /^(\w+)(\s+.*)/) {
@@ -678,31 +716,64 @@ sub _parse_attribute($)
   return ($element, $attributes);
 }
 
-sub _protect_text($$)
-{
-  my $self = shift;
-  my $text = shift;
+sub _protect_text($$) {
+  my ($self, $text) = @_;
+
   my $result = $self->xml_protect_text($text);
   # form feed not allowed in XML
   $result =~ s/\f/ /g;
   return $result;
 }
 
-sub _convert_argument_and_end_line($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _format_comment($$) {
+  my ($self, $element) = @_;
 
-  my $converted = $self->convert_tree($element->{'args'}->[-1]);
-  my $end_line = $self->format_comment_or_return_end_line($element);
+  # TODO simplify, use only the text, not the spaces 
+  my $command_text = '';
+  if (exists($element->{'info'})
+      and exists($element->{'info'}->{'spaces_before_argument'})) {
+    $command_text .= $element->{'info'}->{'spaces_before_argument'}->{'text'};
+  }
+  if (exists($element->{'contents'})) {
+    my $line_arg = $element->{'contents'}->[0];
+    if (exists($line_arg->{'contents'})) {
+      $command_text .= $line_arg->{'contents'}->[0]->{'text'};
+    }
+    if (exists($line_arg->{'info'})
+        and exists($line_arg->{'info'}->{'spaces_after_argument'})) {
+      $command_text
+        .= $line_arg->{'info'}->{'spaces_after_argument'}->{'text'};
+    }
+  }
+  return $self->xml_comment($command_text);
+}
+
+sub _format_comment_or_end_line($$) {
+  my ($self, $element) = @_;
+
+  my ($comment, $end_line)
+   = $self->comment_or_end_line($element);
+
+  if (defined($comment)) {
+    return _format_comment($self, $comment);
+  } else {
+    return $end_line;
+  }
+}
+
+sub _convert_argument_and_end_line($$) {
+  my ($self, $element) = @_;
+
+  my $converted = $self->convert_tree($element->{'contents'}->[0]);
+  my $end_line = _format_comment_or_end_line($self, $element);
+
   return ($converted, $end_line);
 }
 
-sub _output_anchor($)
-{
+sub _output_anchor($) {
   my $element = shift;
 
-  if ($element->{'extra'} and $element->{'extra'}->{'is_target'}) {
+  if (exists($element->{'extra'}) and $element->{'extra'}->{'is_target'}) {
     # FIXME DocBook 5 id -> xml:id
     return "<anchor id=\"$element->{'extra'}->{'normalized'}\"/>";
   } else {
@@ -710,9 +781,9 @@ sub _output_anchor($)
   }
 }
 
-sub _new_document_context($)
-{
+sub _new_document_context($) {
   my $self = shift;
+
   push (@{$self->{'document_context'}}, {
                             'monospace' => [0],
                             'upper_case' => [0],
@@ -720,37 +791,30 @@ sub _new_document_context($)
                           });
 }
 
-sub _convert_def_line($$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _convert_def_line($$) {
+  my ($self, $element) = @_;
 
   my $result = "<synopsis>";;
   $result .= _index_entry($self, $element);
   _new_document_context($self);
   $self->{'document_context'}->[-1]->{'monospace'}->[0] = 1;
   $self->{'document_context'}->[-1]->{'inline'}++;
-  if ($element->{'args'}
-      and $element->{'args'}->[0]->{'contents'}) {
-    my $main_command;
-    if ($Texinfo::Common::def_aliases{$element->{'extra'}->{'def_command'}}) {
-      $main_command
-        = $Texinfo::Common::def_aliases{$element->{'extra'}->{'def_command'}};
-    } else {
-      $main_command = $element->{'extra'}->{'def_command'};
-    }
-    foreach my $arg (@{$element->{'args'}->[0]->{'contents'}}) {
+  if (exists($element->{'contents'})
+      and exists($element->{'contents'}->[0]->{'contents'})) {
+    my $def_command = $element->{'extra'}->{'def_command'};
+    my $contents = $element->{'contents'}->[0]->{'contents'};
+    foreach my $arg (@$contents) {
       my $type = $arg->{'type'};
-
       my $content = _convert($self, $arg);
+
       if ($type eq 'spaces' or $type eq 'delimiter') {
         $result .= $content;
       } elsif ($type eq 'def_category') {
         $result .= "<phrase role=\"category\"><emphasis role=\"bold\">"
                      ."$content</emphasis>:</phrase>";
       } elsif ($type eq 'def_name') {
-        $result .= "<$defcommand_name_type{$main_command}>$content"
-                       ."</$defcommand_name_type{$main_command}>";
+        $result .= "<$defcommand_name_type{$def_command}>$content"
+                       ."</$defcommand_name_type{$def_command}>";
       } else {
         if (!defined($def_argument_types_docbook{$type})) {
           warn "BUG: no def_argument_types_docbook for $type";
@@ -776,112 +840,119 @@ my $debug_global_element_nr = 0;
 
 sub _convert($$;$);
 
-sub _convert($$;$)
-{
-  my $self = shift;
-  my $element = shift;
+sub _convert($$;$) {
+  my ($self, $element) = @_;
+
+  my $e_type = $element->{'type'};
 
   my $debug_element_nr;
-  #if (1) {
-  if (0) { # verbose even for debugging
+  #if (1) { #}
+  if (0) { #}
     $debug_element_nr = $debug_global_element_nr++;
     print STDERR "element $debug_element_nr";
-    print STDERR " cmd: $element->{'cmdname'}," if ($element->{'cmdname'});
-    print STDERR " type: $element->{'type'}" if ($element->{'type'});
-    my $text = $element->{'text'};
-    if (defined($text)) {
+    print STDERR " cmd: $element->{'cmdname'},"
+      if (exists($element->{'cmdname'}));
+    print STDERR " type: $e_type" if (defined($e_type));
+    if (exists($element->{'text'})) {
+      my $text = $element->{'text'};
       $text =~ s/\n/\\n/;
       print STDERR " text: $text";
     }
     print STDERR "\n";
   }
 
-  return '' if ($element->{'type'} and $ignored_types{$element->{'type'}});
-  my $result = '';
-  if (defined($element->{'text'})) {
-    if (defined($element->{'type'}) and $element->{'type'} eq '_converted') {
-      return $element->{'text'};
+  if (exists($element->{'text'})) {
+    return ''
+      if (defined($e_type) and $ignored_text_types{$e_type});
+
+    my $text = $element->{'text'};
+    if (defined($e_type) and $e_type eq '_converted') {
+      return $text;
     } elsif ($self->{'document_context'}->[-1]->{'raw'}) {
-      return $element->{'text'};
+      return $text;
     }
-    $result = $element->{'text'};
+
+    my $result_text = $text;
     if ($self->{'document_context'}->[-1]->{'upper_case'}->[-1]) {
-      $result = uc($result);
+      $result_text = uc($result_text);
     }
     if ($self->{'document_context'}->[-1]->{'no_break'}->[-1]) {
-      $result =~ s/\n/ /g;
-      $result =~ s/ +/$nbsp/g;
+      $result_text =~ s/\n/ /g;
+      $result_text =~ s/ +/$nbsp/g;
     }
-    $result = _protect_text($self, $result);
-    if (! defined($element->{'type'}) or $element->{'type'} ne 'raw') {
-      if (!$self->{'document_context'}->[-1]->{'monospace'}->[-1]) {
-        $result = $self->xml_format_text_with_numeric_entities($result);
-      }
+    $result_text = _protect_text($self, $result_text);
+    if (!(defined($e_type) and $e_type eq 'raw')
+        and !$self->{'document_context'}->[-1]->{'monospace'}->[-1]) {
+      $result_text
+        = $self->xml_format_text_with_numeric_entities($result_text);
     }
-    #warn "had text `$element->{'text'}', returning $result\n";
-    return $result;
+    #warn "had text `$text', returning $result_text\n";
+    return $result_text;
   }
 
+  return '' if (defined($e_type) and $ignored_types{$e_type});
   #warn " onto main conditional\n";
+  my $result = '';
   my $cmdname;
   my @close_format_elements;
-  if (defined($element->{'cmdname'})) {
+  if (exists($element->{'cmdname'})) {
     $cmdname = $element->{'cmdname'};
     #warn "  got cmdname $cmdname\n";
     if (defined($docbook_no_arg_commands_formatting{$cmdname})) {
       #warn "  has no_arg_commands_formatting \n";
       my $command_name;
-      if ($cmdname eq 'click' and $element->{'extra'}
-          and defined($element->{'extra'}->{'clickstyle'})) {
-        $command_name = $element->{'extra'}->{'clickstyle'};
-      } elsif ($self->{'document_context'}->[-1]->{'upper_case'}->[-1]
-               and $Texinfo::Commands::letter_no_arg_commands{$cmdname}
-               and $Texinfo::Commands::letter_no_arg_commands{uc($cmdname)}) {
+      if ($self->{'document_context'}->[-1]->{'upper_case'}->[-1]
+          and exists($Texinfo::Commands::letter_no_arg_commands{$cmdname})
+          and exists($Texinfo::Commands::letter_no_arg_commands{uc($cmdname)})) {
         $command_name = uc($cmdname)
       } else {
         $command_name = $cmdname;
       }
-      my $translated_tree
-       = Texinfo::Convert::Utils::translated_command_tree($self, $command_name);
-      if ($translated_tree) {
+      my $translated_tree = $self->translated_command_tree($command_name);
+      if (defined($translated_tree)) {
         return _convert($self, $translated_tree);
       } else {
         return $docbook_no_arg_commands_formatting{$command_name};
       }
     } elsif ($cmdname eq 'today') {
-      return _convert($self, Texinfo::Convert::Utils::expand_today($self));
-    } elsif ($Texinfo::Commands::accent_commands{$cmdname}) {
+      return _convert($self, $self->expand_today());
+    } elsif (exists($Texinfo::Commands::accent_commands{$cmdname})) {
       return $self->xml_accents($element,
                $self->{'document_context'}->[-1]->{'upper_case'}->[-1]);
     } elsif ($cmdname eq 'item' or $cmdname eq 'itemx'
              or $cmdname eq 'headitem' or $cmdname eq 'tab') {
       my $parent_cmdname = $element->{'parent'}->{'cmdname'};
-      if ($cmdname eq 'item' and $parent_cmdname
+      if ($cmdname eq 'item' and defined($parent_cmdname)
           and ($parent_cmdname eq 'itemize'
                or $parent_cmdname eq 'enumerate')) {
         $result .= "<listitem>";
-        if ($parent_cmdname eq 'itemize'
-            and !($element->{'parent'}->{'extra'}
-                  and $element->{'parent'}->{'extra'}->{'command_as_argument'}
-                  and $element->{'parent'}->{'extra'}->{'command_as_argument'}
-                                                      ->{'cmdname'} eq 'bullet')
-            and $element->{'parent'}->{'args'}) {
-          $self->{'pending_prepend'}
-            = _convert($self, $element->{'parent'}->{'args'}->[0]);
-          $self->{'pending_prepend'} .= " ";
+        if ($parent_cmdname eq 'itemize') {
+          my $command_as_argument_name;
+
+          my $prepended_element
+            = Texinfo::Common::item_itemize_prepended($element);
+
+          if (defined($prepended_element)) {
+            $command_as_argument_name = $prepended_element->{'cmdname'};
+          }
+
+          if (!(defined($command_as_argument_name)
+                and $command_as_argument_name eq 'bullet')) {
+            $self->{'pending_prepend'}
+              = _convert($self, $prepended_element);
+            $self->{'pending_prepend'} .= " ";
+          }
         }
         push @close_format_elements, 'listitem';
-      } elsif (($cmdname eq 'item'
-                or $cmdname eq 'itemx')
-               and $element->{'parent'}->{'type'}
-               and $element->{'parent'}->{'type'} eq 'table_term') {
-
+      } elsif (($cmdname eq 'item' or $cmdname eq 'itemx')
+               and exists($element->{'contents'})
+               and exists($element->{'contents'}->[0]->{'type'})
+               and $element->{'contents'}->[0]->{'type'} eq 'line_arg') {
         $result .= "<term>" if ($cmdname eq 'itemx');
         $result .= _index_entry($self, $element);
-        if ($element->{'args'}
-            and $element->{'args'}->[0]->{'contents'}) {
-          my $table_item_tree = $self->table_item_content_tree($element);
-          $table_item_tree = $element->{'args'}->[0]
+        if (exists($element->{'contents'}->[0]->{'contents'})) {
+          my $table_item_tree = $self->table_item_content_tree_noxs($element);
+          $table_item_tree = $element->{'contents'}->[0]
             if (!defined($table_item_tree));
 
           $result .= _convert($self, $table_item_tree);
@@ -889,11 +960,11 @@ sub _convert($$;$)
         chomp ($result);
         $result .= "\n";
         $result .= "</term>";
+        return $result;
       } else {
-        unless (($cmdname eq 'item'
-                 or $cmdname eq 'headitem'
+        unless (($cmdname eq 'item' or $cmdname eq 'headitem'
                  or $cmdname eq 'tab')
-                and $element->{'parent'}->{'type'}
+                and exists($element->{'parent'}->{'type'})
                 and $element->{'parent'}->{'type'} eq 'row') {
           warn "BUG: multitable cell command not in a row "
             .Texinfo::Common::debug_print_element($element, 1);
@@ -901,13 +972,12 @@ sub _convert($$;$)
         $result .= "<entry>";
         push @close_format_elements, 'entry';
       }
-    } elsif ($element->{'type'}
-             and $element->{'type'} eq 'index_entry_command') {
+    } elsif (defined($e_type)
+             and $e_type eq 'index_entry_command') {
       my $end_line;
-      if ($element->{'extra'} and $element->{'extra'}->{'index_entry'}
-          # this condition is probably always true as extra index_entry is set
-          and $element->{'args'}) {
-        $end_line = $self->format_comment_or_return_end_line($element);
+      if (exists($element->{'extra'})
+          and exists($element->{'extra'}->{'index_entry'})) {
+        $end_line = _format_comment_or_end_line($self, $element);
         if ($self->{'document_context'}->[-1]->{'in_preformatted'}) {
           chomp($end_line);
         }
@@ -915,72 +985,104 @@ sub _convert($$;$)
         $end_line = '';
       }
       return _index_entry($self, $element).${end_line};
-    } elsif (exists($docbook_nobrace_commands{$cmdname})) {
+    } elsif (exists($docbook_ignored_nobrace_commands{$cmdname})) {
       return '';
     } elsif (exists($docbook_line_commands{$cmdname})) {
       #warn "  is dbk line command\n";
       if ($docbook_global_commands{$cmdname}) {
         Texinfo::Common::set_informative_command_value($self, $element);
+        if ($cmdname eq 'documentlanguage') {
+          Texinfo::Convert::Utils::switch_lang_translations($self,
+                                       $self->get_conf('documentlanguage'),
+                                    $self->get_conf('COMMAND_LINE_ENCODING'));
+        }
         return '';
       }
-      if ($Texinfo::Commands::root_commands{$cmdname}) {
+      if (exists($Texinfo::Commands::root_commands{$cmdname})) {
+        my $section_relations;
+        if ($cmdname ne 'node' and exists($self->{'document'})) {
+          my $sections_list = $self->{'document'}->sections_list();
+          $section_relations
+            = $sections_list->[$element->{'extra'}->{'section_number'} -1];
+        }
         if ($self->get_conf('NO_TOP_NODE_OUTPUT')) {
           my $node_element;
           if ($cmdname eq 'node') {
             $node_element = $element;
-          } elsif ($cmdname eq 'part' and $element->{'extra'}
-                   and $element->{'extra'}->{'part_following_node'}) {
-            $node_element = $element->{'extra'}->{'part_following_node'};
+          } elsif (defined($section_relations)
+                   and exists($section_relations->{'part_following_node'})) {
+            # the section is necessarily a part
+            $node_element
+              = $section_relations->{'part_following_node'}->{'element'};
           }
-          if ($node_element or $cmdname eq 'part') {
-            # $node_element->{'extra'}->{'normalized'} not defined happens for
+          if (defined($node_element) or $cmdname eq 'part') {
+            # $node_element->{'extra'}->{'normalized'} not set happens for
             # empty nodes
-            if ($node_element and $node_element->{'extra'}
-                and $node_element->{'extra'}->{'normalized'}
+            if (defined($node_element) and exists($node_element->{'extra'})
+                and exists($node_element->{'extra'}->{'normalized'})
                 and $node_element->{'extra'}->{'normalized'} eq 'Top') {
               $self->{'in_skipped_node_top'} = 1;
-            } elsif (defined($self->{'in_skipped_node_top'})
+            } elsif (exists($self->{'in_skipped_node_top'})
                      and $self->{'in_skipped_node_top'} == 1) {
               $self->{'in_skipped_node_top'} = -1;
             }
           }
         }
-        if ($cmdname eq 'node'
-            and (not $element->{'extra'}
-                 or not $element->{'extra'}->{'associated_section'})) {
-          my $anchor = _output_anchor($element);
-          $result .= $anchor . "\n" if ($anchor ne '');
-        } else {
+        my $anchor;
+        my $node_relations;
+        if ($cmdname eq 'node' and exists($self->{'document'})
+            and exists($element->{'extra'})
+            and $element->{'extra'}->{'node_number'}) {
+          my $nodes_list = $self->{'document'}->nodes_list();
+          $node_relations
+            = $nodes_list->[$element->{'extra'}->{'node_number'} -1];
+          if (not exists($node_relations->{'associated_section'})) {
+            $anchor = _output_anchor($element);
+            $result .= $anchor . "\n" if ($anchor ne '');
+          }
+        }
+        if (!defined($anchor)) {
           # start the section at the associated node or part, or at the
           # sectioning command if there is no associated node nor part
-          my $section_element;
+          my $opening_section_relations;
           my $part;
           if ($cmdname eq 'node') {
-            $section_element = $element->{'extra'}->{'associated_section'};
+            if (defined($node_relations)) {
+              $opening_section_relations
+                = $node_relations->{'associated_section'};
+            }
           } elsif ($cmdname eq 'part') {
             $part = $element;
-            if ($element->{'extra'}->{'part_associated_section'}) {
-              $section_element = $element->{'extra'}->{'part_associated_section'};
+            if (defined($section_relations)
+                and exists($section_relations->{'part_associated_section'})) {
+              $opening_section_relations
+                = $section_relations->{'part_associated_section'};
             }
           } else {
-            $section_element = $element;
+            $opening_section_relations = $section_relations;
           }
-          if ($section_element and $section_element->{'extra'}
-              and $section_element->{'extra'}->{'associated_part'}) {
-            $part = $section_element->{'extra'}->{'associated_part'};
+          # FIXME add !$part in condition?
+          my $section_element;
+          if (defined($opening_section_relations)) {
+            if (exists($opening_section_relations->{'associated_part'})) {
+              $part
+                = $opening_section_relations->{'associated_part'}->{'element'};
+            }
+            $section_element = $opening_section_relations->{'element'};
           }
           my @opened_elements;
           # we need to check if the section was already done in case there is
           # both a node and a part, we do not know in which order they appear.
-          if (not ($section_element
-                   and $sectioning_commands_done{$section_element})) {
-            push @opened_elements, $part if $part;
-            if ($section_element) {
+          if (not (defined($section_element)
+                   and exists($sectioning_commands_done{$section_element}))) {
+            push @opened_elements, $part if defined($part);
+            if (defined($section_element)) {
               push @opened_elements, $section_element;
             }
           }
           foreach my $opened_element (@opened_elements) {
-            if ($section_element and $opened_element eq $section_element) {
+            if (defined($section_element)
+                and $opened_element eq $section_element) {
               $sectioning_commands_done{$section_element} = 1;
             }
             my $section_attribute = '';
@@ -989,60 +1091,67 @@ sub _convert($$;$)
             # able to figure it out.  For @unnumbered or if ! NUMBER_SECTIONS
             # having a label (empty) is important.
             my $label = '';
-            if ($opened_element->{'extra'}
-                and defined($opened_element->{'extra'}->{'section_number'})
+            if (exists($opened_element->{'extra'})
+                and defined($opened_element->{'extra'}
+                                        ->{'section_heading_number'})
                 and ($self->get_conf('NUMBER_SECTIONS')
                      or !defined($self->get_conf('NUMBER_SECTIONS')))) {
               # Looking at docbook2html output, Appendix is appended in the
               # section title, so only the letter is used.
-              $label = $opened_element->{'extra'}->{'section_number'};
+              $label = $opened_element->{'extra'}->{'section_heading_number'};
             }
             my $docbook_sectioning_element
                = _docbook_section_element($self, $opened_element);
             if (! $docbook_special_unnumbered{$docbook_sectioning_element}) {
               $section_attribute .= " label=\"$label\"";
             }
-            if ($opened_element->{'extra'}
-                and $opened_element->{'extra'}->{'associated_node'}
-                and $opened_element->{'extra'}->{'associated_node'}->{'extra'}
-                and defined($opened_element->{'extra'}->{'associated_node'}
-                                                ->{'extra'}->{'normalized'})) {
-              # FIXME DocBook 5 id -> xml:id
-              $section_attribute
-    .= " id=\"$opened_element->{'extra'}->{'associated_node'}->{'extra'}->{'normalized'}\"";
+            my $section_relations;
+            if (exists($self->{'document'})) {
+              my $sections_list = $self->{'document'}->sections_list();
+              $section_relations
+            = $sections_list->[$opened_element->{'extra'}->{'section_number'} -1];
+              if (exists($section_relations->{'associated_node'})) {
+                # FIXME DocBook 5 id -> xml:id
+                $section_attribute
+    .= " id=\"$section_relations->{'associated_node'}->{'element'}->{'extra'}->{'normalized'}\"";
+              }
             }
             my $language = '';
-            if (defined($self->get_conf('documentlanguage'))) {
-              $language = $self->get_conf('documentlanguage');
+            my $documentlanguage = $self->get_conf('documentlanguage');
+            if (defined($documentlanguage)) {
+              $language = $documentlanguage;
               if ($self->{'lang_stack'}->[-1] ne $language) {
                 $section_attribute .= ' lang="'.$language.'"';
               }
             }
             push @{$self->{'lang_stack'}}, $language;
             $result .= "<$docbook_sectioning_element${section_attribute}>\n";
-            if ($opened_element->{'args'}) {
-              my ($arg, $end_line)
-                = _convert_argument_and_end_line($self, $opened_element);
-              $result .= "<title>$arg</title>$end_line";
-              chomp ($result);
-              $result .= "\n";
-            }
+            # argument_line type
+            my $argument_line = $opened_element->{'contents'}->[0];
+            my ($arg, $end_line)
+              = _convert_argument_and_end_line($self, $argument_line);
+            $result .= "<title>$arg</title>$end_line";
+            chomp ($result);
+            $result .= "\n";
+
             # if associated with a sectioning element, the part is opened
             # before the sectioning element, such that the part content
             # appears after the sectioning command opening, no need for
             # partintro.
             if ($docbook_sectioning_element eq 'part'
-                and not ($opened_element->{'extra'}
-                         and $opened_element->{'extra'}->{'part_associated_section'})
+                and not (defined($section_relations)
+                         and exists(
+                           $section_relations->{'part_associated_section'}))
                 and !Texinfo::Common::is_content_empty($opened_element)) {
               $result .= "<partintro>\n";
             }
           }
         }
       } elsif ($cmdname eq 'c' or $cmdname eq 'comment') {
-        return $self->xml_comment($element->{'args'}->[0]->{'text'})
-      } elsif ($Texinfo::Commands::sectioning_heading_commands{$cmdname}) {
-        if ($element->{'args'}) {
+        return _format_comment($self, $element);
+      } elsif (exists(
+                 $Texinfo::Commands::sectioning_heading_commands{$cmdname})) {
+        if (!exists($Texinfo::Commands::root_commands{$cmdname})) {
           my ($arg, $end_line)
             = _convert_argument_and_end_line($self, $element);
           $result .=
@@ -1053,11 +1162,12 @@ sub _convert($$;$)
           return $result;
         }
         return '';
-      } elsif ($Texinfo::Commands::def_commands{$cmdname}) {
+      } elsif (exists($Texinfo::Commands::def_commands{$cmdname})) {
         my $def_line_result = _convert_def_line($self, $element);
         next if (!defined($def_line_result));
         $result .= $def_line_result;
-      } elsif (exists ($docbook_line_elements_with_arg_map{$cmdname})) {
+        return $result;
+      } elsif (exists($docbook_line_elements_with_arg_map{$cmdname})) {
         my ($docbook_element, $attribute_text)
           = _parse_attribute($docbook_line_elements_with_arg_map{$cmdname});
         my ($arg, $end_line)
@@ -1072,27 +1182,28 @@ sub _convert($$;$)
         $result .= "\n";
         return $result;
       } elsif ($cmdname eq 'insertcopying') {
-        if ($self->{'document'}) {
+        if (exists($self->{'document'})) {
           my $global_commands
             = $self->{'document'}->global_commands_information();
-          if ($global_commands and $global_commands->{'copying'}) {
-            return _convert($self, {'contents'
-              => $global_commands->{'copying'}->{'contents'}});
+          if (defined($global_commands)
+              and exists($global_commands->{'copying'})) {
+            return _convert($self, Texinfo::TreeElement::new(
+             {'contents' => $global_commands->{'copying'}->{'contents'}}));
           }
         }
 
         return '';
       } elsif ($cmdname eq 'verbatiminclude') {
-        my $verbatim_include_verbatim
-          = Texinfo::Convert::Utils::expand_verbatiminclude($self, $element);
-        if (defined($verbatim_include_verbatim)) {
-          $result .= _convert($self, $verbatim_include_verbatim);
+        my $expansion = $self->expand_verbatiminclude($element);
+        if (defined($expansion)) {
+          $result .= _convert($self, $expansion);
+          return $result;
         } else {
           return '';
         }
       } elsif ($cmdname eq 'printindex') {
-        if (defined($element->{'extra'})
-            and defined($element->{'extra'}->{'misc_args'})) {
+        if (exists($element->{'extra'})
+            and exists($element->{'extra'}->{'misc_args'})) {
           # FIXME DocBook 5
           #return "<index type=\"$element->{'extra'}->{'misc_args'}->[0]\"></index>\n";
           return "<index role=\"$element->{'extra'}->{'misc_args'}->[0]\">"
@@ -1104,18 +1215,19 @@ sub _convert($$;$)
         # ignore all the other line commands
         return '';
       }
-    } elsif ($element->{'type'}
-             and $element->{'type'} eq 'definfoenclose_command') {
-      if ($element->{'args'}) {
-        my $arg_text = _convert($self, $element->{'args'}->[0]);
+    } elsif (defined($e_type)
+             and $e_type eq 'definfoenclose_command') {
+      if (exists($element->{'contents'})) {
+        my $arg_text = _convert($self, $element->{'contents'}->[0]);
         $result .= $arg_text;
       }
+      return $result;
 
-    } elsif ($element->{'args'}
-             and exists($Texinfo::Commands::brace_commands{$cmdname})) {
-      #Texinfo::Common::debug_list(" brace command with args", $element->{'args'});
+    } elsif (exists($element->{'contents'})
+             and exists($brace_commands{$cmdname})) {
+      #Texinfo::Common::debug_list(" brace command with args", $element->{'contents'});
       if ($style_commands_formatting{$cmdname}) {
-        if ($Texinfo::Commands::brace_commands{$cmdname} eq 'context') {
+        if ($brace_commands{$cmdname} eq 'context') {
           _new_document_context($self);
         }
         my $formatting = $style_commands_formatting{$cmdname};
@@ -1124,8 +1236,7 @@ sub _convert($$;$)
         if (defined($default_args_code_style{$cmdname})
             and $default_args_code_style{$cmdname}->[0]) {
            $in_monospace_not_normal = 1;
-        } elsif ($brace_commands{$cmdname}
-                 and $brace_commands{$cmdname} eq 'style_no_code') {
+        } elsif ($brace_commands{$cmdname} eq 'style_no_code') {
           $in_monospace_not_normal = 0;
         }
         if ($formatting->{'upper_case'}) {
@@ -1140,7 +1251,7 @@ sub _convert($$;$)
 
         my ($style, $attribute_text)
            = _parse_attribute($formatting->{'attribute'});
-        my $result = _convert($self, $element->{'args'}->[0]);
+        my $result = _convert($self, $element->{'contents'}->[0]);
         if ($style ne '' and (!$self->{'document_context'}->[-1]->{'inline'}
                                or $inline_elements{$style})) {
           $result = "<$style${attribute_text}>$result</$style>";
@@ -1160,18 +1271,18 @@ sub _convert($$;$)
         }
         pop @{$self->{'document_context'}->[-1]->{'monospace'}}
           if (defined($in_monospace_not_normal));
-        if ($Texinfo::Commands::brace_commands{$cmdname} eq 'context') {
+        if ($brace_commands{$cmdname} eq 'context') {
           pop @{$self->{'document_context'}};
         }
         if ($cmdname eq 'w') {
           $result .= $w_command_mark;
         }
         return $result;
-      } elsif ($cmdname eq 'anchor') {
+      } elsif ($cmdname eq 'anchor' or $cmdname eq 'namedanchor') {
         return _output_anchor($element);
-      } elsif ($Texinfo::Commands::ref_commands{$cmdname}) {
-        if ($element->{'args'}) {
-          my $args_nr = scalar(@{$element->{'args'}});
+      } elsif (exists($Texinfo::Commands::ref_commands{$cmdname})) {
+        if (exists($element->{'contents'})) {
+          my $args_nr = scalar(@{$element->{'contents'}});
           my $command_name;
           my $book_element;
           my ($section_name, $node_name);
@@ -1184,32 +1295,33 @@ sub _convert($$;$)
             $command_name = 'ref';
           } else {
             if ($args_nr >= 5
-                and $element->{'args'}->[4]->{'contents'}) {
-              $book_element = $element->{'args'}->[4];
+                and exists($element->{'contents'}->[4]->{'contents'})) {
+              $book_element = $element->{'contents'}->[4];
             }
             if ($args_nr >= 3
-                and $element->{'args'}->[2]->{'contents'}) {
-              my $section_arg = $element->{'args'}->[2];
+                and exists($element->{'contents'}->[2]->{'contents'})) {
+              my $section_arg = $element->{'contents'}->[2];
               $section_name = _convert($self, $section_arg);
             }
             $command_name = $cmdname;
           }
           my $manual_file_element;
           if ($args_nr >= $manual_file_index+1
-              and $element->{'args'}->[$manual_file_index]->{'contents'}) {
-            $manual_file_element = $element->{'args'}->[$manual_file_index];
+              and exists($element->{'contents'}->[$manual_file_index]
+                                                             ->{'contents'})) {
+            $manual_file_element = $element->{'contents'}->[$manual_file_index];
           }
           if (! defined($section_name) and $args_nr >= 2
-              and $element->{'args'}->[1]->{'contents'}) {
-            my $section_arg = $element->{'args'}->[1];
+              and exists($element->{'contents'}->[1]->{'contents'})) {
+            my $section_arg = $element->{'contents'}->[1];
             $section_name = _convert($self, $section_arg);
-          } elsif ($element->{'args'}->[0]->{'contents'}) {
-            my $node_arg = $element->{'args'}->[0];
+          } elsif (exists($element->{'contents'}->[0]->{'contents'})) {
+            my $node_arg = $element->{'contents'}->[0];
             push @{$self->{'document_context'}->[-1]->{'upper_case'}}, 0;
             $node_name = _convert($self, $node_arg);
             pop @{$self->{'document_context'}->[-1]->{'upper_case'}};
 
-            if (($book_element or $manual_file_element)
+            if ((defined($book_element) or defined($manual_file_element))
                 and $node_name eq 'Top') {
               $node_name = undef;
             }
@@ -1218,11 +1330,12 @@ sub _convert($$;$)
           my $result;
           push @{$self->{'document_context'}->[-1]->{'upper_case'}}, 0;
           # external book ref
-          if ($book_element) {
-            if ($section_name) {
+          if (defined($book_element)) {
+            if (defined($section_name)) {
               my $substituted_strings = {
-                  'section_name' => {'type' => '_converted',
-                                     'text' => $section_name},
+                  'section_name' =>
+                    Texinfo::TreeElement::new({'type' => '_converted',
+                                               'text' => $section_name}),
                   'book' => $book_element
                 };
               if ($command_name eq 'ref') {
@@ -1234,14 +1347,16 @@ sub _convert($$;$)
                  $self->cdt('See section ``{section_name}\'\' in @cite{{book}}',
                              $substituted_strings));
               } elsif ($command_name eq 'pxref') {
-                $result = _convert($self,
-                 $self->cdt('see section ``{section_name}\'\' in @cite{{book}}',
-                             $substituted_strings));
+                my $tree
+                  = $self->cdt('see section ``{section_name}\'\' in @cite{{book}}',
+                             $substituted_strings);
+                $result = _convert($self, $tree);
               }
-            } elsif ($node_name) {
+            } elsif (defined($node_name)) {
               my $substituted_strings = {
-                 'node_name' => {'type' => '_converted',
-                                 'text' => $node_name},
+                 'node_name' =>
+                    Texinfo::TreeElement::new({'type' => '_converted',
+                                               'text' => $node_name}),
                  'book' => $book_element
                 };
               if ($command_name eq 'ref') {
@@ -1260,23 +1375,21 @@ sub _convert($$;$)
             } else {
               if ($command_name eq 'ref') {
                 $result = _convert($self,
-                  $self->cdt('@cite{{book}}',
-                    {'book' => $book_element }));
+                  $self->cdt('@cite{{book}}', {'book' => $book_element }));
               } elsif ($command_name eq 'xref') {
                 $result = _convert($self,
-                  $self->cdt('See @cite{{book}}',
-                    {'book' => $book_element }));
+                  $self->cdt('See @cite{{book}}', {'book' => $book_element }));
               } elsif ($command_name eq 'pxref') {
-                $result = _convert($self,
-                  $self->cdt('see @cite{{book}}',
-                    {'book' => $book_element }));
+                $result = _convert($self, $self->cdt('see @cite{{book}}',
+                                                  {'book' => $book_element }));
               }
             }
-          } elsif ($manual_file_element) {
-            if ($section_name) {
+          } elsif (defined($manual_file_element)) {
+            if (defined($section_name)) {
               my $substituted_strings = {
-                'section_name' => {'type' => '_converted',
-                                   'text' => $section_name},
+                'section_name' =>
+                   Texinfo::TreeElement::new({'type' => '_converted',
+                                              'text' => $section_name}),
                 'manual' => $manual_file_element
                };
               if ($command_name eq 'ref') {
@@ -1292,10 +1405,11 @@ sub _convert($$;$)
                $self->cdt('see section ``{section_name}\'\' in @file{{manual}}',
                              $substituted_strings));
               }
-            } elsif ($node_name) {
+            } elsif (defined($node_name)) {
               my $substituted_strings = {
-                  'node_name' => {'type' => '_converted',
-                                  'text' => $node_name},
+                  'node_name' =>
+                    Texinfo::TreeElement::new({'type' => '_converted',
+                                               'text' => $node_name}),
                   'manual' => $manual_file_element
                 };
               if ($command_name eq 'ref') {
@@ -1330,31 +1444,30 @@ sub _convert($$;$)
             $result = '';
           } else {
             my $linkend = '';
-            my $node_arg = $element->{'args'}->[0];
-            if ($node_arg and $node_arg->{'extra'}
+            my $node_arg = $element->{'contents'}->[0];
+            if (exists($node_arg->{'extra'})
                 and defined($node_arg->{'extra'}->{'normalized'})
-                and !$node_arg->{'extra'}->{'manual_content'}) {
+                and !exists($node_arg->{'extra'}->{'manual_content'})) {
               $linkend = " linkend=\"$node_arg->{'extra'}->{'normalized'}\"";
             }
             my $link_text = $section_name;
             $link_text = $node_name if (! defined($link_text));
             my $argument = "<link${linkend}>".$link_text."</link>";
-            if ($cmdname eq 'ref'
-                or $cmdname eq 'link') {
+            if ($cmdname eq 'ref' or $cmdname eq 'link') {
               $result = _convert($self,
                       $self->cdt('{title_ref}', {'title_ref' =>
-                           {'type' => '_converted',
-                            'text' => $argument}}));
+                       Texinfo::TreeElement::new({'type' => '_converted',
+                                                  'text' => $argument})}));
             } elsif ($cmdname eq 'xref') {
               $result = _convert($self,
                       $self->cdt('See {title_ref}', {'title_ref' =>
-                           {'type' => '_converted',
-                            'text' => $argument}}));
+                        Texinfo::TreeElement::new({'type' => '_converted',
+                                                   'text' => $argument})}));
             } elsif ($cmdname eq 'pxref') {
               $result = _convert($self,
                       $self->cdt('see {title_ref}', {'title_ref' =>
-                           {'type' => '_converted',
-                            'text' => $argument}}));
+                       Texinfo::TreeElement::new({'type' => '_converted',
+                                                  'text' => $argument})}));
             }
           }
           pop @{$self->{'document_context'}->[-1]->{'upper_case'}};
@@ -1363,14 +1476,14 @@ sub _convert($$;$)
           return '';
         }
       } elsif ($cmdname eq 'image') {
-        if ($element->{'args'}
-            and $element->{'args'}->[0]->{'contents'}) {
+        if (exists($element->{'contents'})
+            and exists($element->{'contents'}->[0]->{'contents'})) {
           Texinfo::Convert::Text::set_options_code(
                                  $self->{'convert_text_options'});
           Texinfo::Convert::Text::set_options_encoding_if_not_ascii($self,
                                   $self->{'convert_text_options'});
           my $basefile = Texinfo::Convert::Text::convert_to_text(
-                                        $element->{'args'}->[0],
+                                        $element->{'contents'}->[0],
                                     $self->{'convert_text_options'});
           Texinfo::Convert::Text::reset_options_code(
                                  $self->{'convert_text_options'});
@@ -1422,17 +1535,18 @@ sub _convert($$;$)
             $result .= "</mediaobject></informalfigure>";
           }
         }
+        return $result;
       } elsif ($cmdname eq 'email') {
-        if ($element->{'args'}) {
+        if (exists($element->{'contents'})) {
           my $name;
           my $email;
           my $email_text;
-          if (scalar(@{$element->{'args'}}) >= 2
-              and $element->{'args'}->[1]->{'contents'}) {
-            $name = $element->{'args'}->[1];
+          if (scalar(@{$element->{'contents'}}) >= 2
+              and exists($element->{'contents'}->[1]->{'contents'})) {
+            $name = $element->{'contents'}->[1];
           }
-          if ($element->{'args'}->[0]->{'contents'}) {
-            $email = $element->{'args'}->[0];
+          if (exists($element->{'contents'}->[0]->{'contents'})) {
+            $email = $element->{'contents'}->[0];
             Texinfo::Convert::Text::set_options_code(
                                  $self->{'convert_text_options'});
             Texinfo::Convert::Text::set_options_encoding_if_not_ascii($self,
@@ -1445,16 +1559,16 @@ sub _convert($$;$)
             Texinfo::Convert::Text::reset_options_encoding(
                                  $self->{'convert_text_options'});
           }
-          if ($name and $email) {
+          if (defined($name) and defined($email)) {
             # FIXME DocBook 5 ulink -> link
             # There is no possibility to do something similar in DocBook 5.
             # The best is probably either to forget about the name, or
             # follow <email> by the name in parentheses
-            return "<ulink url=\"mailto:$email_text\">"
-              ._convert($self, $name).'</ulink>';
-          } elsif ($email) {
+            my $link_name = _convert($self, $name);
+            return "<ulink url=\"mailto:$email_text\">$link_name</ulink>";
+          } elsif (defined($email)) {
             return "<email>$email_text</email>";
-          } elsif ($name) {
+          } elsif (defined($name)) {
             return _convert($self, $name);
           }
         } else {
@@ -1462,16 +1576,16 @@ sub _convert($$;$)
         }
 
       } elsif ($cmdname eq 'uref' or $cmdname eq 'url') {
-        if ($element->{'args'}) {
-          my $args_nr = scalar(@{$element->{'args'}});
+        if (exists($element->{'contents'})) {
+          my $args_nr = scalar(@{$element->{'contents'}});
           my ($url_text, $url_arg);
-          if ($element->{'args'}->[0]->{'contents'}) {
-            $url_arg = $element->{'args'}->[0];
+          if (exists($element->{'contents'}->[0]->{'contents'})) {
+            $url_arg = $element->{'contents'}->[0];
             Texinfo::Convert::Text::set_options_code(
                                  $self->{'convert_text_options'});
             Texinfo::Convert::Text::set_options_encoding_if_not_ascii($self,
                                   $self->{'convert_text_options'});
-            $url_text = _protect_text($self, 
+            $url_text = _protect_text($self,
               Texinfo::Convert::Text::convert_to_text($url_arg,
                                        $self->{'convert_text_options'}));
             Texinfo::Convert::Text::reset_options_code(
@@ -1483,13 +1597,13 @@ sub _convert($$;$)
           }
           my $replacement;
           if ($args_nr >= 2
-              and $element->{'args'}->[1]->{'contents'}) {
-            $replacement = _convert($self, $element->{'args'}->[1]);
+              and exists($element->{'contents'}->[1]->{'contents'})) {
+            $replacement = _convert($self, $element->{'contents'}->[1]);
           }
           if (!defined($replacement) or $replacement eq '') {
             if ($args_nr >= 3
-                and $element->{'args'}->[2]->{'contents'}) {
-              $replacement = _convert($self, $element->{'args'}->[2]);
+                and exists($element->{'contents'}->[2]->{'contents'})) {
+              $replacement = _convert($self, $element->{'contents'}->[2]);
             }
           }
           if (!defined($replacement) or $replacement eq '') {
@@ -1503,10 +1617,10 @@ sub _convert($$;$)
         }
 
       } elsif ($cmdname eq 'abbr' or $cmdname eq 'acronym') {
-        if ($element->{'args'}) {
+        if (exists($element->{'contents'})) {
           my $argument;
-          if ($element->{'args'}->[0]->{'contents'}) {
-            my $arg_text = _convert($self, $element->{'args'}->[0]);
+          if (exists($element->{'contents'}->[0]->{'contents'})) {
+            my $arg_text = _convert($self, $element->{'contents'}->[0]);
             if ($arg_text ne '') {
               my $format_element;
               if ($cmdname eq 'abbr') {
@@ -1517,17 +1631,18 @@ sub _convert($$;$)
               $argument = "<$format_element>$arg_text</$format_element>";
             }
           }
-          if (scalar(@{$element->{'args'}}) >= 2
-              and $element->{'args'}->[1]->{'contents'}) {
+          if (scalar(@{$element->{'contents'}}) >= 2
+              and exists($element->{'contents'}->[1]->{'contents'})) {
             if (defined($argument)) {
               my $tree = $self->cdt('{abbr_or_acronym} ({explanation})',
-                             {'abbr_or_acronym' => {'type' => '_converted',
-                                                    'text' => $argument},
+                             {'abbr_or_acronym' =>
+                        Texinfo::TreeElement::new({'type' => '_converted',
+                                                   'text' => $argument}),
                               'explanation' =>
-                                  $element->{'args'}->[1]});
+                                  $element->{'contents'}->[1]});
               return _convert($self, $tree);
             } else {
-              return _convert($self, $element->{'args'}->[1]);
+              return _convert($self, $element->{'contents'}->[1]);
             }
           } elsif (defined($argument)) {
             return $argument;
@@ -1536,10 +1651,12 @@ sub _convert($$;$)
         return '';
 
       } elsif ($cmdname eq 'U') {
-        if ($element->{'args'}
-            and $element->{'args'}->[0]->{'contents'}
-            and $element->{'args'}->[0]->{'contents'}->[0]->{'text'}) {
-          my $arg_text = $element->{'args'}->[0]->{'contents'}->[0]->{'text'};
+        if (exists($element->{'contents'})
+            and exists($element->{'contents'}->[0]->{'contents'})
+            and exists($element->{'contents'}->[0]->{'contents'}->[0]
+                                                            ->{'text'})) {
+          my $arg_text
+            = $element->{'contents'}->[0]->{'contents'}->[0]->{'text'};
 
           if (defined($arg_text)) {
             my $result = "&#x$arg_text;";
@@ -1547,11 +1664,12 @@ sub _convert($$;$)
           }
         }
         return '';
-      } elsif ($Texinfo::Commands::brace_commands{$cmdname} eq 'inline') {
+      } elsif ($brace_commands{$cmdname} eq 'inline') {
         my $expand = 0;
-        if ($Texinfo::Commands::inline_format_commands{$cmdname}) {
+        if (exists($Texinfo::Commands::inline_format_commands{$cmdname})) {
           if ($cmdname eq 'inlinefmtifelse'
-              or ($element->{'extra'} and $element->{'extra'}->{'format'}
+              or (exists($element->{'extra'})
+                  and exists($element->{'extra'}->{'format'})
                   and $self->{'expanded_formats'}->{$element->{'extra'}->{'format'}})) {
             $expand = 1;
           }
@@ -1567,9 +1685,9 @@ sub _convert($$;$)
                  and ! $self->{'expanded_formats'}->{$element->{'extra'}->{'format'}}) {
           $arg_index = 2;
         }
-        if (scalar(@{$element->{'args'}}) > $arg_index
-            and $element->{'args'}->[$arg_index]->{'contents'}) {
-          $result .= _convert($self, $element->{'args'}->[$arg_index]);
+        if (scalar(@{$element->{'contents'}}) > $arg_index
+            and exists($element->{'contents'}->[$arg_index]->{'contents'})) {
+          $result .= _convert($self, $element->{'contents'}->[$arg_index]);
         }
         if ($cmdname eq 'inlineraw') {
           pop @{$self->{'document_context'}};
@@ -1602,11 +1720,15 @@ sub _convert($$;$)
       } elsif ($cmdname eq 'enumerate') {
         push @format_elements, 'orderedlist';
         my $numeration;
-        if ($element->{'extra'}
-            and $element->{'extra'}->{'enumerate_specification'}) {
-          if ($element->{'extra'}->{'enumerate_specification'} =~ /^[A-Z]/) {
+        my $arguments_line = $element->{'contents'}->[0];
+        my $block_line_arg = $arguments_line->{'contents'}->[0];
+        if (exists($block_line_arg->{'contents'})
+           and exists($block_line_arg->{'contents'}->[0]->{'text'})) {
+          my $enumerate_specification
+             = $block_line_arg->{'contents'}->[0]->{'text'};
+          if ($enumerate_specification =~ /^[A-Z]/) {
             $numeration = 'upperalpha';
-          } elsif ($element->{'extra'}->{'enumerate_specification'} =~ /^[a-z]/) {
+          } elsif ($enumerate_specification =~ /^[a-z]/) {
             $numeration = 'loweralpha';
           } else {
             $numeration = 'arabic';
@@ -1624,26 +1746,35 @@ sub _convert($$;$)
         push @format_elements, "informaltable";
         push @attributes, '';
         my $columns_count;
-        if ($element->{'extra'} and defined($element->{'extra'}->{'max_columns'})) {
+        if (exists($element->{'extra'})
+            and defined($element->{'extra'}->{'max_columns'})) {
           $columns_count = $element->{'extra'}->{'max_columns'};
         } else {
           $columns_count = 0;
         }
         push @format_elements, 'tgroup';
         push @attributes, " cols=\"$columns_count\"";
-        if ($element->{'extra'}) {
-          my @fractions;
-          my $multiply;
-          if ($element->{'extra'}->{'columnfractions'}) {
-            @fractions = @{$element->{'extra'}->{'columnfractions'}->{'extra'}->{'misc_args'}};
+        my @fractions;
+        my $multiply;
+        my $columnfractions
+          = Texinfo::Common::multitable_columnfractions($element);
+        if ($columnfractions) {
+          if (exists($columnfractions->{'extra'})
+              and exists($columnfractions->{'extra'}->{'misc_args'})) {
+            @fractions = @{$columnfractions->{'extra'}->{'misc_args'}};
             $multiply = 100;
-          } elsif ($element->{'args'}
-                   and $element->{'args'}->[0]->{'contents'}) {
+          }
+        } else {
+          # @multitable line arguments_line type element
+          my $arguments_line = $element->{'contents'}->[0];
+          my $block_line_arg = $arguments_line->{'contents'}->[0];
+          if (exists($block_line_arg->{'contents'})) {
             $multiply = 1;
-            foreach my $content (@{$element->{'args'}->[0]->{'contents'}}) {
-              if ($content->{'type'} and $content->{'type'} eq 'bracketed_arg') {
+            foreach my $content (@{$block_line_arg->{'contents'}}) {
+              if (exists($content->{'type'})
+                  and $content->{'type'} eq 'bracketed_arg') {
                 my $prototype_text = '';
-                if ($content->{'contents'}) {
+                if (exists($content->{'contents'})) {
                   Texinfo::Convert::Text::set_options_encoding_if_not_ascii(
                                   $self, $self->{'convert_text_options'});
                   $prototype_text
@@ -1658,10 +1789,10 @@ sub _convert($$;$)
               }
             }
           }
-          foreach my $fraction (@fractions) {
-            $appended .= '<colspec colwidth="'.($fraction*$multiply)
-                         .'*"></colspec>';
-          }
+        }
+        foreach my $fraction (@fractions) {
+          $appended .= '<colspec colwidth="'.($fraction*$multiply)
+                       .'*"></colspec>';
         }
       } elsif ($cmdname eq 'float') {
         my $anchor = _output_anchor($element);
@@ -1672,40 +1803,41 @@ sub _convert($$;$)
         push @format_elements, 'informalequation';
         push @format_elements, 'mathphrase';
       } elsif ($cmdname eq 'quotation' or $cmdname eq 'smallquotation') {
-        my $format_element;
-        if ($element->{'extra'}) {
-          if ($element->{'extra'}->{'authors'}) {
-            foreach my $author (@{$element->{'extra'}->{'authors'}}) {
-              if ($author->{'args'} and $author->{'args'}->[0]->{'contents'}) {
-                $appended .= '<attribution>'.
-                       _convert($self, $author->{'args'}->[0])
-                           ."</attribution>\n";
-              }
-            }
+        my $quotation_authors = [];
+        Texinfo::Convert::Utils::find_element_authors($element,
+                                                    $quotation_authors);
+        foreach my $author (@$quotation_authors) {
+          if (exists($author->{'contents'}->[0]->{'contents'})) {
+            $appended .= '<attribution>'.
+                   _convert($self, $author->{'contents'}->[0])
+                       ."</attribution>\n";
           }
         }
-        if ($element->{'args'}
-            and $element->{'args'}->[0]->{'contents'}) {
+        my $format_element;
+        # arguments_line type element
+        my $arguments_line = $element->{'contents'}->[0];
+        my $block_line_arg = $arguments_line->{'contents'}->[0];
+        if (exists($block_line_arg->{'contents'})) {
           my $quotation_arg_text
-            = Texinfo::Convert::Text::convert_to_text(
-                          $element->{'args'}->[0],
-                            $self->{'convert_text_options'});
+            = Texinfo::Convert::Text::convert_to_text($block_line_arg,
+                                       $self->{'convert_text_options'});
           if ($docbook_special_quotations{lc($quotation_arg_text)}) {
             $format_element = lc($quotation_arg_text);
           } else {
             $self->{'pending_prepend'}
               = _convert($self, $self->cdt('@b{{quotation_arg}:} ',
-                            {'quotation_arg' =>
-                                  $element->{'args'}->[0]}));
+                            {'quotation_arg' => $block_line_arg}));
           }
         }
         $format_element = 'blockquote' if (!defined($format_element));
         push @format_elements, $format_element;
       } elsif ($cmdname eq 'cartouche') {
         push @format_elements, 'sidebar';
-        if ($element->{'args'}
-            and $element->{'args'}->[0]->{'contents'}) {
-          my $title = _convert($self, $element->{'args'}->[0]);
+        # arguments_line type element
+        my $arguments_line = $element->{'contents'}->[0];
+        my $block_line_arg = $arguments_line->{'contents'}->[0];
+        if (exists($block_line_arg->{'contents'})) {
+          my $title = _convert($self, $block_line_arg);
           if ($title ne '') {
             $appended .= '<title>'.$title.'</title>'."\n";
           }
@@ -1731,40 +1863,41 @@ sub _convert($$;$)
   #warn " end of cmdname\n";
 
 
-  if ($element->{'type'}) {
+  if (defined($e_type)) {
 
-    if ($container_ignored_if_empty{$element->{'type'}}
-        and !$element->{'contents'}) {
+    if ($container_ignored_if_empty{$e_type}
+        and !exists($element->{'contents'})) {
       return $result;
     }
 
-    #warn " have type $element->{'type'}\n";
-    if (exists($docbook_preformatted_formats{$element->{'type'}})) {
+    #warn " have type $e_type\n";
+    if (exists($docbook_preformatted_formats{$e_type})) {
       push @{$self->{'document_context'}->[-1]->{'preformatted_stack'}},
-         $docbook_preformatted_formats{$element->{'type'}};
+         $docbook_preformatted_formats{$e_type};
     }
-    if (defined($type_elements{$element->{'type'}})) {
-      $result .= "<$type_elements{$element->{'type'}}>";
-    } elsif ($element->{'type'} eq 'preformatted') {
+    if (defined($type_elements{$e_type})) {
+      $result .= "<$type_elements{$e_type}>";
+    } elsif ($e_type eq 'preformatted') {
       $result .= "<$self->{'document_context'}->[-1]->{'preformatted_stack'}->[-1]>";
       $self->{'document_context'}->[-1]->{'in_preformatted'} = 1;
-    } elsif ($element->{'type'} eq 'def_line') {
+    } elsif ($e_type eq 'def_line') {
       my $def_line_result = _convert_def_line($self, $element);
       next if (!defined($def_line_result));
       $result .= $def_line_result;
-    } elsif ($element->{'type'} eq 'table_term') {
+      return $result;
+    } elsif ($e_type eq 'table_term') {
       # should be closed by the @item.  Allows to have the index entries in
       # term, which is better than out.
       $result .= "<term>";
     }
   }
 
-  if ($element->{'contents'}) {
+  if (exists($element->{'contents'})) {
     #warn " have contents $element->{'contents'}\n";
     my $in_code;
     if ($cmdname
-        and ($Texinfo::Commands::preformatted_code_commands{$cmdname}
-             or $Texinfo::Commands::math_commands{$cmdname})) {
+        and (exists($Texinfo::Commands::preformatted_code_commands{$cmdname})
+             or exists($Texinfo::Commands::math_commands{$cmdname}))) {
       $in_code = 1;
     }
     push @{$self->{'document_context'}->[-1]->{'monospace'}}, 1
@@ -1775,9 +1908,9 @@ sub _convert($$;$)
     if (defined($self->{'pending_prepend'})
         # not restricted enough, includes line_args, for instance
         #and Texinfo::Common::element_is_inline($element, 1)) {
-        and $element->{'type'}
-        and ($element->{'type'} eq 'paragraph'
-             or $element->{'type'} eq 'preformatted')) {
+        and defined($e_type)
+        and ($e_type eq 'paragraph'
+             or $e_type eq 'preformatted')) {
       $result .= $self->{'pending_prepend'};
       delete $self->{'pending_prepend'};
     }
@@ -1792,10 +1925,10 @@ sub _convert($$;$)
       if ($in_code);
   }
 
-  if ($element->{'type'}) {
-    if (defined($type_elements{$element->{'type'}})) {
-      $result .= "</$type_elements{$element->{'type'}}>";
-    } elsif ($element->{'type'} eq 'preformatted') {
+  if (defined($e_type)) {
+    if (defined($type_elements{$e_type})) {
+      $result .= "</$type_elements{$e_type}>";
+    } elsif ($e_type eq 'preformatted') {
       $result .= "</$self->{'document_context'}->[-1]->{'preformatted_stack'}->[-1]>";
       delete $self->{'document_context'}->[-1]->{'in_preformatted'};
     }
@@ -1805,7 +1938,7 @@ sub _convert($$;$)
     $result .= "</$format_element>";
   }
 
-  if ($cmdname
+  if (defined($cmdname)
       and exists($Texinfo::Commands::block_commands{$cmdname})) {
     # a pending_prepend still there may happen if a quotation is empty.
     delete $self->{'pending_prepend'};
@@ -1819,54 +1952,62 @@ sub _convert($$;$)
       pop @{$self->{'document_context'}};
     }
 
-  } elsif ($element->{'type'}
-           and exists($docbook_preformatted_formats{$element->{'type'}})) {
+  } elsif (defined($e_type)
+           and exists($docbook_preformatted_formats{$e_type})) {
     my $format = pop @{$self->{'document_context'}->[-1]->{'preformatted_stack'}};
-    die "BUG $format ne $docbook_preformatted_formats{$element->{'type'}}"
-      if ($format ne $docbook_preformatted_formats{$element->{'type'}});
+    die "BUG $format ne $docbook_preformatted_formats{$e_type}"
+      if ($format ne $docbook_preformatted_formats{$e_type});
   # close sectioning command
-  } elsif ($cmdname and $cmdname ne 'node'
-           and $Texinfo::Commands::root_commands{$cmdname}) {
+  } elsif (defined($cmdname) and $cmdname ne 'node'
+           and exists($Texinfo::Commands::root_commands{$cmdname})) {
+    my $section_relations;
+    my $sections_list;
+    if (exists($self->{'document'})) {
+      $sections_list = $self->{'document'}->sections_list();
+      $section_relations
+        = $sections_list->[$element->{'extra'}->{'section_number'} -1];
+    }
     my $docbook_sectioning_element = _docbook_section_element($self, $element);
     if ($docbook_sectioning_element eq 'part'
-        and not ($element->{'extra'}
-                 and $element->{'extra'}->{'part_associated_section'})
+        and not (defined($section_relations)
+                 and exists($section_relations->{'part_associated_section'}))
         and !Texinfo::Common::is_content_empty($element)) {
       $result .= "</partintro>\n";
     }
     my $level_adjusted_cmdname
         = Texinfo::Structuring::section_level_adjusted_command_name($element);
-    if (!($element->{'extra'}
-          and $element->{'extra'}->{'section_childs'}
-          and scalar(@{$element->{'extra'}->{'section_childs'}}))
+    if (!(defined($section_relations)
+          and exists($section_relations->{'section_children'})
+          and scalar(@{$section_relations->{'section_children'}}))
         or $level_adjusted_cmdname eq 'top') {
       $result .= "</$docbook_sectioning_element>\n";
       pop @{$self->{'lang_stack'}};
       my $current = $element;
-      while ($current->{'extra'}
-             and $current->{'extra'}->{'section_directions'}
-             and $current->{'extra'}->{'section_directions'}->{'up'}
-             # the most up element is a virtual sectioning root element, this
-             # condition avoids getting into it
-             and $current->{'extra'}->{'section_directions'}->{'up'}->{'cmdname'}
-             and !$current->{'extra'}->{'section_directions'}->{'next'}
+      my $current_relations
+        = $sections_list->[$current->{'extra'}->{'section_number'} -1];
+      while (exists($current_relations->{'section_directions'})
+             and exists($current_relations->{'section_directions'}->{'up'})
+             and !exists($current_relations->{'section_directions'}->{'next'})
              and Texinfo::Structuring::section_level_adjusted_command_name(
-               $current->{'extra'}->{'section_directions'}->{'up'}) ne 'top') {
-        $current = $current->{'extra'}->{'section_directions'}->{'up'};
+   $current_relations->{'section_directions'}->{'up'}->{'element'}) ne 'top') {
+        $current_relations = $current_relations->{'section_directions'}->{'up'};
+        $current = $current_relations->{'element'};
         $result .= '</'._docbook_section_element($self, $current) .">\n";
         pop @{$self->{'lang_stack'}};
       }
     }
-  } elsif ($element->{'type'} and $element->{'type'} eq 'before_node_section') {
+  } elsif (defined($e_type) and $e_type eq 'before_node_section'
+           and !$self->get_conf('_DOCBOOK_PIECE')) {
     # ignore text before the first @node or sectioning command
     # as DocBook does not allow content not within some semantic
-    # markup
+    # markup, unless _DOCBOOK_PIECE is set to mean that a the output is not
+    # a full book.
     return '';
   }
 
-  if ($cmdname
-      and $Texinfo::Commands::root_commands{$cmdname}
-      and defined($self->{'in_skipped_node_top'})
+  if (defined($cmdname)
+      and exists($Texinfo::Commands::root_commands{$cmdname})
+      and exists($self->{'in_skipped_node_top'})
       and $self->{'in_skipped_node_top'} == 1) {
     return '';
   }
@@ -1880,7 +2021,7 @@ sub _convert($$;$)
 1;
 
 __END__
-# Automatically generated from maintain/template.pod
+# Automatically generated from Convert_format_template.pod
 
 =head1 NAME
 
@@ -1891,9 +2032,11 @@ Texinfo::Convert::DocBook - Convert Texinfo tree to DocBook
   my $converter
     = Texinfo::Convert::DocBook->converter({'NUMBER_SECTIONS' => 0});
 
+  # output to files
   $converter->output($document);
-  $converter->convert($document);
-  $converter->convert_tree($tree);
+  # no header nor footer output
+  my $converted = $converter->convert($document);
+
 
 =head1 NOTES
 
@@ -1933,16 +2076,15 @@ Convert a Texinfo parsed document I<$document> and return the resulting output.
 
 Convert a Texinfo tree portion I<$tree> and return the resulting
 output.  This function does not try to output a full document but only
-portions.  For a full document use C<convert>.
-
-In general, this function should be called after the converter has been
-associated to a document by a call to C<output> or C<convert>.
+portions.  In general it is better to call this function when conversion
+is already ongoing, as it requires an association to a document and a suitably
+initialized converter formatting state.
 
 =back
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 COPYRIGHT AND LICENSE
 

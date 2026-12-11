@@ -1,4 +1,4 @@
-# Copyright 2014-2024 Free Software Foundation, Inc.
+# Copyright 2014-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -11,7 +11,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 package Texinfo::Convert::Paragraph;
 
@@ -19,16 +19,10 @@ use 5.006;
 use strict;
 use warnings;
 
-our $VERSION = '7.2';
+require Exporter;
+our @ISA = qw(Exporter);
 
-use Texinfo::XSLoader;
-
-
-# Import symbols into the module that is using this one.  We don't
-# use the Exporter module because its symbols are lost when we override
-# this module with Texinfo::XSLoader::init.
-sub import {
-  my @EXPORT = qw(
+our @EXPORT_OK = qw(
     add_text
     add_next
     set_space_protection
@@ -40,26 +34,17 @@ sub import {
     get_pending
   );
 
-  my ($callpkg, $filename, $line) = caller(0);
-  for my $sym (@EXPORT) {
-    no strict 'refs';
-    *{"${callpkg}::$sym"} = \&{"Texinfo::Convert::Paragraph::${sym}"};
-  }
-}
+our $VERSION = '7.3';
+
+use Texinfo::XSLoader;
 
 BEGIN {
-  # Save reference to subroutine before we do anything.
-  my $import_fn = \&import;
-
   my $package = Texinfo::XSLoader::init (
     "Texinfo::Convert::Paragraph",
     "Texinfo::Convert::ParagraphNonXS",
     "XSParagraph",
     undef,
   );
-
-  no strict 'refs';
-  *{"${package}::import"} = $import_fn;
 }
 
 

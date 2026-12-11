@@ -1,6 +1,6 @@
 # ParserNonXS.pm: parse texinfo code into a tree.
 #
-# Copyright 2010-2024 Free Software Foundation, Inc.
+# Copyright 2010-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,10 +13,14 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
 # Parts (also from Patrice Dumas) come from texi2html.pl or texi2html.init.
+
+# ALTIMP Parser.pm
+# ALTIMP XSTexinfo/parser_document/Parsetexi.xs
+# ALTIMP C/parsetexi/*.[ch]
 
 # Since there are different parser implementation, XS and NonXS, it is
 # better to have the Texinfo::Parser packages define only the parser
@@ -62,6 +66,7 @@ use if $] >= 5.014, re => '/a';
 # debug
 use Carp qw(cluck confess);
 #use Data::Dumper;
+eval { require Devel::Cycle; Devel::Cycle->import(); };
 
 # to detect if an encoding may be used to open the files
 # to encode/decode in-memory strings used as files
@@ -74,14 +79,19 @@ use File::Basename;
 # here, but Clone is not in Perl core modules, so we use Storable::dclone.
 use Storable qw(dclone); # standard in 5.007003
 
+use Texinfo::XSLoader;
+
 # commands definitions
 use Texinfo::Commands;
 use Texinfo::Common;
 
+# associate tree element to its class
+use Texinfo::TreeElement;
+
 # Error reporting and counting
 use Texinfo::Report;
 
-# fpr tree copy
+# for tree copy and tree_remove_parents
 use Texinfo::ManipulateTree;
 
 # To register the parsed manual and associated information
@@ -112,7 +122,7 @@ sub import {
   goto &Exporter::import;
 }
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
 
 # Document information set in the parser.  The initialization is done by
@@ -124,8 +134,11 @@ our $VERSION = '7.2';
                               # @-commands and a value for non multiple
                               # global @-commands.
   #'listoffloats_list' => {}, # key is the normalized float type, value is
-                              # an array reference holding all the floats
-                              # of that type.
+                              # an array reference containing a two items
+                              # array reference for each of the float of that
+                              # type.  The first item is the float tree
+                              # element, the second item is the section
+                              # relations information the float appears in.
   #'identifiers_target' => {}, # keys are normalized label names, as described
                               # in the `HTML Xref' node.  Value should be
                               # a node/anchor or float in the tree.
@@ -158,13 +171,12 @@ my %parser_document_state_initialization = (
                               # reference with 2 values, beginning and ending.
 
   # parsing information still relevant at the end of the parsing
-  'clickstyle' => 'arrow',        #
   'kbdinputstyle' => 'distinct',  #
   'source_mark_counters' => {},   #
-  'current_node'    => undef,     # last seen node.
-  'current_section' => undef,     # last seen section.
-  'current_part'    => undef,     # last seen part.
-  'internal_space_holder' => undef,
+  #'current_node'    => undef,     # last seen node relations.
+  #'current_section' => undef,     # last seen section relations.
+  #'current_part'    => undef,     # last seen part relations.
+  #'internal_space_holder' => undef, # probably not so relevant at the end.
    # the element associated with the last internal spaces element added.
    # We know that there can only be one at a time as a non space
    # character should always lead to abort_empty_line or another
@@ -175,9 +187,12 @@ my %parser_document_state_initialization = (
    # if the internal space element is put in the internal_space_holder.
    # It would be cleaner to unset internal_space_holder in all the
    # cases where the internal space element is removed too, such that
-   # when internal_space_holder is set the previous value is undef and not
+   # when internal_space_holder is set the previous value is unset and not
    # the previous internal_space_holder, which is now irrelevant as
-   # its associated space has disappeared.
+   # its associated space has disappeared.  This would also help when
+   # references are counted as the internal_space_holder holds a reference
+   # untill the next internal_space_holder or the end of document, which
+   # source may not be easy to determine.
 
   'sections_level_modifier' => 0, # modified by raise/lowersections
 
@@ -257,8 +272,8 @@ my %parser_state_initialization = (%parser_document_state_initialization,
 #                         based on defaults and parser argument.
 
 # other keys for the parser state initialized at parser creation
-# registrar          # Texinfo::Report object used for error
-#                    # reporting.
+# error_messages          # errors messages list used for error
+#                         # reporting.
 
 # A source information is an hash reference with the keys:
 # line_nr        the line number.
@@ -285,7 +300,6 @@ my %parser_state_initialization = (%parser_document_state_initialization,
 #
 # for a file:
 #  fh                  filehandle for the file.
-#  input_file_path     file path.
 
 # The commands in initialization_overrides are not set in the document if
 # set at the parser initialization.
@@ -362,13 +376,6 @@ foreach my $def_command(keys %def_map) {
 }
 
 
-# equivalence between a @set flag and an @@-command
-my %set_flag_command_equivalent = (
-  'txicodequoteundirected' => 'codequoteundirected',
-  'txicodequotebacktick'   => 'codequotebacktick',
-#  'txideftypefnnl'         => 'deftypefnnewline',
-);
-
 # could be moved to Texinfo::Common if needed more generally
 # same order as in XS parser
 my @set_flag_index_char_ignore = (
@@ -394,9 +401,15 @@ foreach my $type ('empty_line', 'ignorable_spaces_after_command',
   $leading_space_types{$type} = 1;
 }
 
+# To keep in sync with XS main/element_types.txt trailing_space flag
+my %trailing_space_types;
+foreach my $type ('ignorable_spaces_before_command') {
+  $trailing_space_types{$type} = 1;
+}
+
 my %command_ignore_space_after;
-foreach my $command ('anchor', 'hyphenation', 'caption', 'shortcaption',
-                     'sortas', 'seeentry', 'seealso') {
+foreach my $command ('anchor', 'hyphenation', 'caption', 'namedanchor',
+                     'shortcaption', 'sortas', 'seeentry', 'seealso') {
   $command_ignore_space_after{$command} = 1;
 }
 
@@ -530,8 +543,8 @@ foreach my $brace_command (keys (%brace_commands)) {
 
 my %in_basic_inline_commands = %in_full_text_commands;
 foreach my $not_in_basic_inline_commands
-                               ('xref', 'ref', 'pxref', 'inforef',
-                                'titlefont', 'anchor', 'footnote', 'verb') {
+              ('xref', 'ref', 'pxref', 'inforef',
+               'titlefont', 'anchor', 'namedanchor', 'footnote', 'verb') {
   delete $in_basic_inline_commands{$not_in_basic_inline_commands};
 }
 
@@ -587,8 +600,7 @@ foreach my $begin_paragraph_context ('base') {
 # initialization entry point.  Set up a parser.
 # The last argument, optional, is a hash provided by the user to change
 # the default values for what is present in %parser_document_parsing_options.
-sub parser(;$)
-{
+sub parser(;$) {
   my $conf = shift;
 
   # In Texinfo::Common because all the
@@ -631,8 +643,6 @@ sub parser(;$)
     $parser->{'expanded_formats_hash'}->{$expanded_format} = 1;
   }
 
-  $parser->{'registrar'} = Texinfo::Report::new();
-
   # variables set to the parser initialization values only.  What is
   # found in the document has no effect.  Also used to initialize some
   # parsing state.
@@ -641,10 +651,8 @@ sub parser(;$)
   return $parser;
 }
 
-sub _initialize_parsing($$)
-{
-  my $parser = shift;
-  my $context = shift;
+sub _initialize_parsing($$) {
+  my ($parser, $context) = @_;
 
   my $index_names;
   if (!$parser->{'conf'}->{'NO_INDEX'}) {
@@ -721,10 +729,8 @@ sub _initialize_parsing($$)
   return $document;
 }
 
-sub _new_text_input($$)
-{
-  my $text = shift;
-  my $input_source_info = shift;
+sub _new_text_input($$) {
+  my ($text, $input_source_info) = @_;
 
   my $texthandle = do { local *FH };
   # In-memory scalar strings are considered a stream of bytes, so need
@@ -748,8 +754,7 @@ sub _new_text_input($$)
 # (from a value expansion, for instance), the macro name will be taken
 # from the input stack.
 # $VALUE_FLAG is the name of the value flag expanded as text.
-sub _input_push_text($$$;$$)
-{
+sub _input_push_text($$$;$$) {
   my ($self, $text, $line_nr, $macro_name, $value_name) = @_;
 
   my $input_source_info = {'line_nr' => $line_nr};
@@ -781,8 +786,7 @@ sub _input_push_text($$$;$$)
 }
 
 # push text sharing the same input_source_info as current top input
-sub _input_pushback_text($$;$)
-{
+sub _input_pushback_text($$;$) {
   my ($self, $text, $line_nr) = @_;
 
   if (defined($text) and $text ne '') {
@@ -796,83 +800,93 @@ sub _input_pushback_text($$;$)
 
 # entry point for text fragments.
 # Used in some tests.
-sub parse_texi_piece($$;$)
-{
+sub parse_texi_piece($$;$) {
   my ($self, $text, $line_nr) = @_;
 
   return undef if (!defined($text) or !defined($self));
 
   $line_nr = 1 if (not defined($line_nr));
 
-  my $document = $self->_initialize_parsing('ct_base');
+  my $document = _initialize_parsing($self, 'ct_base');
 
   _input_push_text($self, $text, $line_nr);
 
-  my ($document_root, $before_node_section)
+  my $before_node_section
      = _setup_document_root_and_before_node_section();
-  $self->_parse_texi($document_root, $before_node_section);
+  _parse_texi($self, $before_node_section);
 
   get_parser_info($self);
 
   return $document;
 }
 
-sub parse_texi_line($$;$)
-{
+sub parse_texi_line($$;$) {
   my ($self, $text, $line_nr) = @_;
 
   return undef if (!defined($text) or !defined($self));
 
   $line_nr = 1 if (not defined($line_nr));
 
-  my $document = $self->_initialize_parsing('ct_line');
+  my $document = _initialize_parsing($self, 'ct_line');
 
   _input_push_text($self, $text, $line_nr);
 
-  my $root = {'type' => 'root_line'};
-  $self->_parse_texi($root, $root);
+  my $root = Texinfo::TreeElement::new({'type' => 'root_line'});
+  _parse_texi($self, $root);
   get_parser_info($self);
 
-  # add the errors to the Parser registrar as there is no document
+  # add the errors to the Parser error_messages as there is no document
   # returned to get the errors from.
-  push @{$self->{'registrar'}->{'errors_warnings'}},
-      @{$document->{'parser_registrar'}->{'errors_warnings'}};
-  $self->{'registrar'}->{'error_nrs'}
-     += $document->{'parser_registrar'}->{'error_nrs'};
+  if (!exists($self->{'error_messages'})) {
+    $self->{'error_messages'} = [];
+  }
+  push @{$self->{'error_messages'}},
+         splice(@{$document->{'parser_error_messages'}});
 
   return $document->tree();
 }
 
-sub parse_texi_text($$;$)
-{
+sub parse_texi_text($$;$) {
   my ($self, $text, $line_nr) = @_;
 
   return undef if (!defined($text) or !defined($self));
 
   $line_nr = 1 if (not defined($line_nr));
 
-  my $document = $self->_initialize_parsing('ct_base');
+  my $document = _initialize_parsing($self, 'ct_base');
 
   _input_push_text($self, $text, $line_nr);
 
-  $self->_parse_texi_document();
+  _parse_texi_document($self);
 
   get_parser_info($self);
   return $document;
+}
+
+# Cannot always do that right after parsing, because get_parser_info, which
+# can be called later on, uses document.  So it is up to the user.
+# No need to call to reset the parser, this is rather to have Perl release
+# memory when the parser is destroyed.
+# Remove cycles only
+sub release($)
+{
+  my $self = shift;
+
+  delete $self->{'document'};
+  # point to elements
+  $self->{'macros'} = {};
+  #find_cycle($self);
 }
 
 
 # $INPUT_FILE_PATH the name of the opened file should be a binary string.
 # Returns binary strings too.
-sub _input_push_file
-{
+sub _input_push_file($$;$) {
   my ($self, $input_file_path, $file_name_encoding) = @_;
-
-  my ($file_name, $directories, $suffix) = fileparse($input_file_path);
 
   my $filehandle = do { local *FH };
   if (!open($filehandle, $input_file_path)) {
-    return 0, $file_name, $directories, $!;
+    return 0, $!;
   }
 
   # to be able to change the encoding in the midst of reading a file,
@@ -893,11 +907,10 @@ sub _input_push_file
   my $file_input = {
        'input_source_info' => {
           # binary
-          'file_name' => $file_name,
+          'file_name' => $input_file_path,
           'line_nr' => 0,
        },
        'fh' => $filehandle,
-       'input_file_path' => $input_file_path,
     };
   $file_input->{'file_input_encoding'} = $self->{'input_file_encoding'}
     if (defined($self->{'input_file_encoding'}));
@@ -906,11 +919,10 @@ sub _input_push_file
        if (defined($file_name_encoding));
   unshift @{$self->{'input'}}, $file_input;
 
-  return 1, $file_name, $directories, undef;
+  return 1, undef;
 }
 
-sub get_parser_info($)
-{
+sub get_parser_info($) {
   my $self = shift;
 
   my $document = $self->{'document'};
@@ -918,12 +930,12 @@ sub get_parser_info($)
   my $global_commands = $document->{'commands_info'};
 
   # information based on commands commonly needed.
-  if ($global_commands->{'novalidate'}) {
+  if (exists($global_commands->{'novalidate'})) {
     $document->{'global_info'}->{'novalidate'} = 1;
   }
 
-  if ($global_commands->{'setfilename'}
-      and $global_commands->{'setfilename'}->{'extra'}
+  if (exists($global_commands->{'setfilename'})
+      and exists($global_commands->{'setfilename'}->{'extra'})
       and defined($global_commands->{'setfilename'}->{'extra'}->{'text_arg'})) {
     $document->{'global_info'}->{'setfilename'}
       = $global_commands->{'setfilename'}->{'extra'}->{'text_arg'};
@@ -934,23 +946,25 @@ sub get_parser_info($)
                                                    'documentlanguage',
                                                    'preamble');
   if ($document_language) {
-    $document->{'global_info'}->{'documentlanguage'}
+    my $informative_cmdname;
+    $informative_cmdname, $document->{'global_info'}->{'documentlanguage'}
       = Texinfo::Common::informative_command_value($document_language);
   }
 }
 
 # parse a texi file
 # $INPUT_FILE_PATH is the name of the parsed file and should be a binary string.
-sub parse_texi_file($$)
-{
+sub parse_texi_file($$) {
   my ($self, $input_file_path) = @_;
 
   return undef if (!defined($self));
 
-  my $document = $self->_initialize_parsing('ct_base');
+  my $document = _initialize_parsing($self, 'ct_base');
 
-  my ($status, $file_name, $directories, $error_message)
+  my ($status, $error_message)
     = _input_push_file($self, $input_file_path);
+
+  my ($file_name, $directories, $suffix) = fileparse($input_file_path);
 
   $document->{'global_info'}->{'input_file_name'} = $file_name;
   $document->{'global_info'}->{'input_directory'} = $directories;
@@ -961,23 +975,94 @@ sub parse_texi_file($$)
     if (defined($encoding)) {
       $decoded_input_file_path = decode($encoding, $input_file_path);
     }
-    $document->{'parser_registrar'}->document_error(
-                 sprintf(__("could not open %s: %s"),
+    push @{$document->{'parser_error_messages'}},
+      Texinfo::Report::document_error(
+                                    sprintf(__("could not open %s: %s"),
                                   $decoded_input_file_path, $error_message));
     return $document;
   }
 
-  $self->_parse_texi_document();
+  _parse_texi_document($self);
   get_parser_info($self);
 
   return $document;
 }
 
-sub _parse_texi_document($)
-{
+sub _rearrange_tree_beginning($$) {
+  my ($document, $before_node_section) = @_;
+
+  # Put everything before @setfilename in a special type.  This allows to
+  # ignore everything before @setfilename.
+  my $setfilename = $document->global_commands_information()->{'setfilename'};
+  if (defined($setfilename) and exists($before_node_section->{'contents'})) {
+    # setfilename index, also size of the new element (if found)
+    my $i = 0;
+    for (; $i < scalar(@{$before_node_section->{'contents'}}); $i++) {
+      my $content = $before_node_section->{'contents'}->[$i];
+      if (exists($content->{'cmdname'})
+          and $content->{'cmdname'} eq 'setfilename') {
+        last;
+      }
+    }
+    # setfilename itself remains in the same element.
+    if ($i > 0 and $i < scalar(@{$before_node_section->{'contents'}})) {
+      my @moved = splice(@{$before_node_section->{'contents'}},
+                               0, $i);
+      my $before_setfilename
+        = Texinfo::TreeElement::new({'type' => 'preamble_before_setfilename',
+                                    'parent' => $before_node_section,
+                                    'contents' => \@moved});
+      foreach my $content (@moved) {
+        $content->{'parent'} = $before_setfilename
+          if (exists($content->{'parent'}));
+      }
+
+      unshift (@{$before_node_section->{'contents'}}, $before_setfilename);
+    }
+  }
+
+  # add a preamble for informational commands.  Add it even if empty.
+  my $informational_preamble
+    = Texinfo::TreeElement::new({'type' => 'preamble_before_content',
+                                 'parent' => $before_node_section,});
+  # index of the first element of the preamble
+  my $first_idx = 0;
+  if (exists($before_node_section->{'contents'})) {
+    # index following the last element index of the preamble
+    my $i = 0;
+    for (; $i < scalar(@{$before_node_section->{'contents'}}); $i++) {
+      my $content = $before_node_section->{'contents'}->[$i];
+      if (exists($content->{'type'})
+          and ($content->{'type'} eq 'preamble_before_beginning'
+               or $content->{'type'} eq 'preamble_before_setfilename')) {
+        $first_idx = $i +1;
+      } elsif ((exists($content->{'type'})
+                and $content->{'type'} eq 'paragraph')
+               or (exists($content->{'cmdname'}) and
+                   not $Texinfo::Commands::preamble_commands{
+                                              $content->{'cmdname'}})) {
+        last;
+      }
+    }
+    if ($first_idx < scalar(@{$before_node_section->{'contents'}})
+        and $i > $first_idx) {
+      my @moved = splice(@{$before_node_section->{'contents'}},
+                               $first_idx, $i - $first_idx);
+      $informational_preamble->{'contents'} = \@moved;
+      foreach my $content (@moved) {
+        $content->{'parent'} = $informational_preamble
+          if (exists($content->{'parent'}));
+      }
+    }
+  }
+  splice(@{$before_node_section->{'contents'}}, $first_idx, 0,
+         $informational_preamble);
+}
+
+sub _parse_texi_document($) {
   my $self = shift;
 
-  my ($document_root, $before_node_section)
+  my $before_node_section
      = _setup_document_root_and_before_node_section();
 
   my $source_info;
@@ -991,14 +1076,14 @@ sub _parse_texi_document($)
     # non ascii spaces do not start content
     if ($line =~ /^ *\\input/ or $line =~ /^\s*$/) {
       if (not defined($preamble_before_beginning)) {
-        $preamble_before_beginning = {'type' => 'preamble_before_beginning',
-                        'contents' => [], 'parent' => $before_node_section };
+        $preamble_before_beginning
+          = Texinfo::TreeElement::new({'type' => 'preamble_before_beginning',
+                        'contents' => [], 'parent' => $before_node_section });
         push @{$before_node_section->{'contents'}}, $preamble_before_beginning;
       }
       push @{$preamble_before_beginning->{'contents'}},
-                               { 'text' => $line,
-                                 'type' => 'text_before_beginning',
-                                 'parent' => $preamble_before_beginning };
+        Texinfo::TreeElement::new({ 'text' => $line,
+                                     'type' => 'text_before_beginning',});
     } else {
       # This line is not part of the preamble_before_beginning.
       # Shove back into input stream.
@@ -1007,25 +1092,24 @@ sub _parse_texi_document($)
     }
   }
 
-  my $document = $self->_parse_texi($document_root, $before_node_section);
+  my $document = _parse_texi($self, $before_node_section);
 
-  Texinfo::Common::rearrange_tree_beginning($document, $before_node_section);
+  _rearrange_tree_beginning($document, $before_node_section);
 
   return $document;
 }
 
-sub errors($)
-{
+sub errors($) {
   my $self = shift;
-  my $registrar = $self->{'registrar'};
-  if (!$registrar) {
-    return undef;
+
+  my $errors_output;
+  if (exists($self->{'error_messages'})) {
+    $errors_output = [splice(@{$self->{'error_messages'}})];
+  } else {
+    $errors_output = [];
   }
-  my ($error_warnings_list, $error_count) = $registrar->errors();
 
-  $registrar->clear();
-
-  return $error_warnings_list, $error_count;
+  return $errors_output;
 }
 
 # Following are the internal parsing subroutines.  The most important are
@@ -1038,8 +1122,7 @@ sub errors($)
 #                             pending text or line.
 
 # context stack functions
-sub _push_context($$$)
-{
+sub _push_context($$$) {
   my ($self, $context, $command) = @_;
 
   push @{$self->{'context_stack'}}, $context;
@@ -1048,8 +1131,7 @@ sub _push_context($$$)
 
 # if needed it could be possible to guard against removing first 'ct_base'
 # context.
-sub _pop_context($$$$;$)
-{
+sub _pop_context($$$$;$) {
   my ($self, $expected_contexts, $source_info, $current, $message) = @_;
 
   my $popped_context = pop @{$self->{'context_stack'}};
@@ -1057,30 +1139,30 @@ sub _pop_context($$$$;$)
     my $error_message = "context $popped_context instead of "
          .join(" or ", @$expected_contexts);
     $error_message .= "; $message" if (defined($message));
-    $self->_bug_message($error_message, $source_info, $current);
+    _bug_message($self, $error_message, $source_info, $current);
     cluck;
     die;
   }
   my $popped_command = pop @{$self->{'context_command_stack'}};
 }
 
-sub _get_context_stack($)
-{
+sub _get_context_stack($) {
   my $self = shift;
+
   my @context_stack = @{$self->{'context_stack'}};
   return @context_stack;
 }
 
-sub _top_context($)
-{
+sub _top_context($) {
   my $self = shift;
+
   return $self->{'context_stack'}->[-1];
 }
 
 # find first non undef command
-sub _current_context_command($)
-{
+sub _current_context_command($) {
   my $self = shift;
+
   for (my $i = scalar(@{$self->{'context_command_stack'}}) -1; $i > 0; $i--) {
     if (defined($self->{'context_command_stack'}->[$i])) {
       return $self->{'context_command_stack'}->[$i];
@@ -1090,33 +1172,37 @@ sub _current_context_command($)
 }
 
 # register warnings and errors
-sub _line_warn
-{
-  my $self = shift;
-  my $text = shift;
-  my $error_location_info = shift;
-  my $continuation = shift;
-  my $debug = shift;
-  my $registrar = $self->{'document'}->{'parser_registrar'};
-  $registrar->line_warn($text, $error_location_info, $continuation,
-                        $self->{'conf'}->{'DEBUG'});
-}
+sub _line_warn($$$;$) {
+  my ($self, $text, $error_location_info, $continuation) = @_;
 
-sub _line_error
-{
-  my $self = shift;
-  my $text = shift;
-  my $error_location_info = shift;
-  my $continuation = shift;
+  if (!defined($error_location_info)) {
+    cluck("BUG: _line_warn: error_location_info undef");
+    return;
+  }
 
-  my $registrar = $self->{'document'}->{'parser_registrar'};
-  $registrar->line_error($text, $error_location_info, $continuation,
+  my $error_messages = $self->{'document'}->{'parser_error_messages'};
+  push @{$error_messages},
+    Texinfo::Report::line_warn($text,
+                         $error_location_info, $continuation,
                          $self->{'conf'}->{'DEBUG'});
 }
 
+sub _line_error($$$;$) {
+  my ($self, $text, $error_location_info, $continuation) = @_;
+
+  if (!defined($error_location_info)) {
+    cluck("BUG: line_error: error_location_info undef");
+    return;
+  }
+
+  my $error_messages = $self->{'document'}->{'parser_error_messages'};
+  push @{$error_messages},
+   Texinfo::Report::line_error($text, $error_location_info,
+                               $continuation, $self->{'conf'}->{'DEBUG'});
+}
+
 # Format a bug message
-sub _bug_message($$;$$)
-{
+sub _bug_message($$;$$) {
   my ($self, $message, $source_info, $current) = @_;
 
   my $line_message = '';
@@ -1134,10 +1220,10 @@ sub _bug_message($$;$$)
     }
     $line_message .= "\n";
   }
-  my @context_stack = $self->_get_context_stack;
+  my @context_stack = _get_context_stack($self);
   my $message_context_stack = "context_stack: (@context_stack)\n";
   my $current_element_message = '';
-  if ($current) {
+  if (defined($current)) {
     $current_element_message = "current: "
                     .Texinfo::Common::debug_print_element($current);
   }
@@ -1146,58 +1232,45 @@ sub _bug_message($$;$$)
        $line_message.$message_context_stack.$current_element_message;
 }
 
-# for debugging
-sub _print_command_args_texi($)
-{
-  my $current = shift;
-  return '' if (!$current->{'cmdname'});
-  my $args = '';
-  my $with_brace;
-  if ($current->{'args'} and @{$current->{'args'}}) {
-    $with_brace
-        = ($current->{'args'}->[0]->{'type'} eq 'brace_container'
-           or $current->{'args'}->[0]->{'type'} eq 'brace_arg'
-           or $current->{'args'}->[0]->{'type'} eq 'brace_command_context');
-    $args .= '{' if ($with_brace);
-    foreach my $arg (@{$current->{'args'}}) {
-      $args .= Texinfo::Convert::Texinfo::convert_to_texinfo($arg).', ';
-    }
-    $args =~ s/, $//;
-  }
-  chomp($args);
-  if ($with_brace) {
-    $args .= '}';
-  }
-  return '@'.$current->{'cmdname'} .$args."\n";
-}
-
-sub _register_global_command {
-  my ($self, $current, $source_info) = @_;
+sub _register_global_command($$$;$) {
+  my ($self, $current, $source_info, $cmdname) = @_;
 
   my $document = $self->{'document'};
 
-  my $command = $current->{'cmdname'};
-
-  if ($command eq 'summarycontents') {
-    $command = 'shortcontents';
+  my $command_name;
+  if (defined($cmdname)) {
+    $command_name = $cmdname;
+  } else {
+    $command_name = $current->{'cmdname'};
   }
-  if ($global_multiple_commands{$command}) {
-    push @{$document->{'commands_info'}->{$command}}, $current;
-    $current->{'source_info'} = $source_info if (!$current->{'source_info'});
-    $current->{'extra'} = {} if (!$current->{'extra'});
+
+  if ($command_name eq 'summarycontents') {
+    $command_name = 'shortcontents';
+  }
+  if ($global_multiple_commands{$command_name}) {
+    push @{$document->{'commands_info'}->{$command_name}}, $current;
+    $current->{'source_info'} = $source_info
+       if (!exists($current->{'source_info'}));
+    $current->{'extra'} = {} if (!exists($current->{'extra'}));
     $current->{'extra'}->{'global_command_number'}
-      = scalar(@{$document->{'commands_info'}->{$command}});
+      = scalar(@{$document->{'commands_info'}->{$command_name}});
     return 1;
-  } elsif ($global_unique_commands{$command}) {
+  } elsif ($global_unique_commands{$command_name}) {
+    $current->{'source_info'} = $source_info
+      if (!exists($current->{'source_info'}));
     # setfilename ignored in an included file
-    $current->{'source_info'} = $source_info if (!$current->{'source_info'});
-    if ($command eq 'setfilename'
+    if ($command_name eq 'setfilename'
         and _in_include($self)) {
-    } elsif (exists ($document->{'commands_info'}->{$current->{'cmdname'}})) {
-      $self->_line_warn(sprintf(__('multiple @%s'),
-                               $current->{'cmdname'}), $source_info);
+    } elsif (exists($document->{'commands_info'}->{$command_name})) {
+      if ($command_name ne $current->{'cmdname'}) {
+        _line_warn($self, sprintf(__('multiple %s (@%s)'),
+                       $command_name, $current->{'cmdname'}), $source_info);
+      } else {
+        _line_warn($self, sprintf(__('multiple @%s'),
+                                $command_name), $source_info);
+      }
     } else {
-      $document->{'commands_info'}->{$current->{'cmdname'}} = $current;
+      $document->{'commands_info'}->{$command_name} = $current;
     }
     return 1;
   }
@@ -1205,13 +1278,12 @@ sub _register_global_command {
 }
 
 # $ELEMENT should be the parent container.
-sub _register_source_mark
-{
+sub _register_source_mark($$$) {
   my ($self, $element, $source_mark) = @_;
 
-  if (!defined($source_mark->{'counter'})) {
+  if (!exists($source_mark->{'counter'})) {
     my $counter_name = $source_mark->{'sourcemark_type'};
-    if (!$self->{'source_mark_counters'}->{$counter_name}) {
+    if (!exists($self->{'source_mark_counters'}->{$counter_name})) {
       $self->{'source_mark_counters'}->{$counter_name} = 0;
     }
     $self->{'source_mark_counters'}->{$counter_name} += 1;
@@ -1221,20 +1293,18 @@ sub _register_source_mark
   _place_source_mark($self, $element, $source_mark);
 }
 
-sub _debug_show_source_mark
-{
+sub _debug_show_source_mark($) {
   my $source_mark = shift;
   return "$source_mark->{'sourcemark_type'} c: "
-   .(defined($source_mark->{'counter'}) ? $source_mark->{'counter'}: 'UNDEF')
-    ." p: ".(defined($source_mark->{'position'})
+   .(exists($source_mark->{'counter'}) ? $source_mark->{'counter'}: 'UNDEF')
+    ." p: ".(exists($source_mark->{'position'})
              ? $source_mark->{'position'}: 0)." "
-     .(defined($source_mark->{'status'}) ? $source_mark->{'status'}: 'UNDEF');
+     .(exists($source_mark->{'status'}) ? $source_mark->{'status'}: 'UNDEF');
 }
 
 # $ELEMENT should be the parent container.
 # The source mark is put in the last content.
-sub _place_source_mark
-{
+sub _place_source_mark($$$) {
   my ($self, $element, $source_mark) = @_;
 
   # for debug
@@ -1242,19 +1312,40 @@ sub _place_source_mark
   $source_mark->{'position'} = 0;
   # the element that holds the source mark
   my $mark_element;
-  if ($element->{'contents'} and scalar(@{$element->{'contents'}}) > 0) {
+  if (exists($element->{'contents'})
+      and scalar(@{$element->{'contents'}}) > 0) {
     my $current = $element->{'contents'}->[-1];
-    $mark_element = $current;
+    if (exists($current->{'type'})
+        and $current->{'type'} eq 'arguments_line') {
+      $mark_element = $current->{'contents'}->[-1];
+    } else {
+      $mark_element = $current;
+    }
     # if there is no text, the source mark is supposed to be
     # at the end of/after the element
-    if (defined($current->{'text'}) and $current->{'text'} ne '') {
-      $source_mark->{'position'} = length($current->{'text'});
+    if (exists($mark_element->{'text'}) and $mark_element->{'text'} ne '') {
+      $source_mark->{'position'} = length($mark_element->{'text'});
     }
+  } elsif (exists($element->{'cmdname'})
+           and defined($self->{'brace_commands'}->{$element->{'cmdname'}})) {
+    # can only be before the opening brace
+    $element->{'info'} = {} if (!exists($element->{'info'}));
+    if (!exists($element->{'info'}->{'spaces_after_cmd_before_arg'})) {
+      $element->{'info'}->{'spaces_after_cmd_before_arg'}
+        = Texinfo::TreeElement::new({'text' => '',
+                                     'type' => 'spaces_after_cmd_before_arg'});
+      $add_element_string = 'add';
+    } else {
+      $source_mark->{'position'}
+       = length($element->{'info'}->{'spaces_after_cmd_before_arg'}->{'text'});
+    }
+    $mark_element = $element->{'info'}->{'spaces_after_cmd_before_arg'};
   } else {
     # add an empty element only used for source marks
     # 'text' is here to have merge_text work as expected
-    $mark_element = {'parent' => $element, 'text' => ''};
-    $element->{'contents'} = [] unless (defined($element->{'contents'}));
+    $mark_element
+      = Texinfo::TreeElement::new({'text' => ''});
+    $element->{'contents'} = [] unless (exists($element->{'contents'}));
     push @{$element->{'contents'}}, $mark_element;
     $add_element_string = 'add';
   }
@@ -1267,21 +1358,19 @@ sub _place_source_mark
       .' '.Texinfo::Common::debug_print_element($element)."\n"
         if ($self->{'conf'}->{'DEBUG'});
 
-  if (!$mark_element->{'source_marks'}) {
+  if (!exists($mark_element->{'source_marks'})) {
     $mark_element->{'source_marks'} = [];
   }
   push @{$mark_element->{'source_marks'}}, $source_mark;
 }
 
-sub _transfer_source_marks($$)
-{
-  my $from_e = shift;
-  my $element = shift;
+sub _transfer_source_marks($$) {
+  my ($from_e, $element) = @_;
 
   if (!defined($from_e)) {confess()};
 
-  if ($from_e->{'source_marks'}) {
-    if (!$element->{'source_marks'}) {
+  if (exists($from_e->{'source_marks'})) {
+    if (!exists($element->{'source_marks'})) {
       $element->{'source_marks'} = [];
     }
     push @{$element->{'source_marks'}}, @{$from_e->{'source_marks'}};
@@ -1289,184 +1378,173 @@ sub _transfer_source_marks($$)
   }
 }
 
-sub _debug_protect_eol($)
-{
+sub _debug_protect_eol($) {
   my $line = shift;
+
   $line =~ s/\n/\\n/g;
   return $line;
 }
 
 # parse a @macro line
-sub _parse_macro_command_line($$$$$;$)
-{
+sub _parse_macro_command_line($$$$$;$) {
   my ($self, $command, $line, $parent, $source_info) = @_;
 
-  my $macro = { 'cmdname' => $command, 'parent' => $parent,
-               'info' => {'arg_line' => $line}, 'source_info' => $source_info };
+  my $macro
+    = Texinfo::TreeElement::new({ 'cmdname' => $command, 'parent' => $parent,
+                                  'source_info' => $source_info });
+  my $arguments
+    = Texinfo::TreeElement::new({'type' => 'arguments_line',
+                                 'parent' => $macro});
+  $macro->{'contents'} = [$arguments];
+  my $macro_line
+    = Texinfo::TreeElement::new({'type' => 'macro_line', 'text' => $line});
+  $arguments->{'contents'} = [$macro_line];
+
   # REMACRO
   my $macro_name;
   if ($line =~ s/^\s+([[:alnum:]][[:alnum:]_-]*)//) {
     $macro_name = $1;
   } else {
-    $self->_line_error(sprintf(
+    _line_error($self, sprintf(
                __("\@%s requires a name"), $command), $source_info);
     $macro->{'extra'} = {'invalid_syntax' => 1};
     return $macro;
   }
 
   if ($line ne '' and $line !~ /^([{@]|\s)/) {
-    $self->_line_error(sprintf(
+    _line_error($self, sprintf(
                     __("bad name for \@%s"), $command), $source_info);
     $macro->{'extra'} = {'invalid_syntax' => 1};
-  } else {
-    print STDERR "MACRO \@$command $macro_name\n"
+    return $macro;
+  }
+
+  print STDERR "MACRO \@$command $macro_name\n"
                            if ($self->{'conf'}->{'DEBUG'});
 
-    $macro->{'args'} = [
-      { 'type' => 'macro_name', 'text' => $macro_name,
-          'parent' => $macro } ];
+  $macro->{'extra'} = {'macro_name' => $macro_name, 'misc_args' => []};
 
-    my $args_def = $line;
-    $args_def =~ s/^\s*//;
+  my $args_def = $line;
+  $args_def =~ s/^\s*//;
 
-    my @args;
-    if ($args_def =~ s/^{\s*(.*?)\s*}\s*//) {
-      @args = split(/\s*,\s*/, $1);
-    }
+  my @args;
+  if ($args_def =~ s/^{\s*(.*?)\s*}\s*//) {
+    @args = split(/\s*,\s*/, $1);
+  }
 
-    foreach my $formal_arg (@args) {
-      push @{$macro->{'args'}},
-        { 'type' => 'macro_arg', 'text' => $formal_arg,
-          'parent' => $macro};
-      if ($formal_arg !~ /^[\w\-]+$/) {
-        $self->_line_error(sprintf(__("bad or empty \@%s formal argument: %s"),
-                                   $command, $formal_arg), $source_info);
-        $macro->{'extra'} = {'invalid_syntax' => 1};
-      }
-    }
-    # accept an @-command after the arguments in case there is a @c or
-    # @comment
-    if ($args_def =~ /^\s*[^\@]/) {
-      my $no_eol_args = $args_def;
-      chomp ($no_eol_args);
-      $self->_line_error(sprintf(__("bad syntax for \@%s argument: %s"),
-                                 $command, $no_eol_args),
-                         $source_info);
-      $macro->{'extra'} = {'invalid_syntax' => 1};
+  foreach my $formal_arg (@args) {
+    push @{$macro->{'extra'}->{'misc_args'}}, $formal_arg;
+    if ($formal_arg !~ /^[\w\-]+$/) {
+      _line_error($self, sprintf(__("bad or empty \@%s formal argument: %s"),
+                                 $command, $formal_arg), $source_info);
+      $macro->{'extra'}->{'invalid_syntax'} = 1;
     }
   }
+  # accept an @-command after the arguments in case there is a @c or
+  # @comment
+  if ($args_def =~ /^\s*[^\@]/) {
+    my $no_eol_args = $args_def;
+    chomp ($no_eol_args);
+    _line_error($self, sprintf(__("bad syntax for \@%s argument: %s"),
+                               $command, $no_eol_args),
+                       $source_info);
+    $macro->{'extra'}->{'invalid_syntax'} = 1;
+  }
+
   return $macro;
 }
 
 # return true if in a context where paragraphs are to be started.
-sub _in_begin_paragraph($$)
-{
+sub _in_begin_paragraph($$) {
   # we want to avoid
   # brace_container, brace_arg, root_line (ct_line),
   # paragraphs (ct_paragraph), line_arg (ct_line, ct_def), balanced_braces
   # (only in ct_math, ct_rawpreformatted, ct_inlineraw), block_line_arg
   # (ct_line, ct_def), preformatted (ct_preformatted).
   my ($self, $current) = @_;
-  return ($begin_paragraph_contexts{$self->_top_context()}
-          and not ($current->{'type'}
+  return ($begin_paragraph_contexts{_top_context($self)}
+          and not (exists($current->{'type'})
                    and $type_without_paragraph{$current->{'type'}}));
 }
 
 # start a paragraph.
-sub _begin_paragraph($$)
-{
+sub _begin_paragraph($$) {
   my ($self, $current) = @_;
 
   # find whether an @indent precedes the paragraph
   my $indent;
-  if ($current->{'contents'}) {
+  if (exists($current->{'contents'})) {
     my $index = scalar(@{$current->{'contents'}}) -1;
     while ($index >= 0
-          and !($current->{'contents'}->[$index]->{'type'}
+          and !(exists($current->{'contents'}->[$index]->{'type'})
             and ($current->{'contents'}->[$index]->{'type'} eq 'empty_line'
                  or $current->{'contents'}->[$index]->{'type'} eq 'paragraph'))
-          and !($current->{'contents'}->[$index]->{'cmdname'}
+          and !(exists($current->{'contents'}->[$index]->{'cmdname'})
                 and $close_paragraph_commands
                          {$current->{'contents'}->[$index]->{'cmdname'}})) {
-      if ($current->{'contents'}->[$index]->{'cmdname'}
-        and ($current->{'contents'}->[$index]->{'cmdname'} eq 'indent'
-            or $current->{'contents'}->[$index]->{'cmdname'} eq 'noindent')) {
-        $indent = $current->{'contents'}->[$index]->{'cmdname'};
+      my $cmdname = $current->{'contents'}->[$index]->{'cmdname'};
+      if (defined($cmdname)
+          and ($cmdname eq 'indent' or $cmdname eq 'noindent')) {
+        $indent = $cmdname;
         last;
       }
       $index--;
     }
   }
   push @{$current->{'contents'}},
-          { 'type' => 'paragraph', 'parent' => $current };
+    Texinfo::TreeElement::new(
+          { 'type' => 'paragraph', 'parent' => $current });
   $current = $current->{'contents'}->[-1];
   if ($indent) {
     $current->{'extra'} = {$indent => 1};
   }
-  $self->_push_context('ct_paragraph', undef);
+  _push_context($self, 'ct_paragraph', undef);
   print STDERR "PARAGRAPH\n" if ($self->{'conf'}->{'DEBUG'});
   return $current;
 }
 
-sub _begin_preformatted($$)
-{
+sub _begin_preformatted($$) {
   my ($self, $current) = @_;
 
-  if ($self->_top_context() eq 'ct_preformatted') {
+  if (_top_context($self) eq 'ct_preformatted') {
     push @{$current->{'contents'}},
-          { 'type' => 'preformatted',
-            'parent' => $current };
+          Texinfo::TreeElement::new({ 'type' => 'preformatted',
+                                      'parent' => $current });
     $current = $current->{'contents'}->[-1];
     print STDERR "PREFORMATTED\n" if ($self->{'conf'}->{'DEBUG'});
   }
   return $current;
 }
 
-# wrapper around line_warn.  Set source_info to be the source_info of
+# wrapper around _line_warn.  Set source_info to be the source_info of
 # the command, corresponding to the opening of the command.
-# Call line_warn with sprintf if needed.
-sub _command_warn($$$;@)
-{
+# Call _line_warn with sprintf if needed.
+sub _command_warn($$$;@) {
   my $self = shift;
   my $current = shift;
   my $message = shift;
 
-  my $source_info;
-
-  if ($current->{'source_info'}) {
-    $source_info = $current->{'source_info'};
-  }
   if (@_) {
-    $self->_line_warn(sprintf($message, @_), $source_info);
+    _line_warn($self, sprintf($message, @_), $current->{'source_info'});
   } else {
-    $self->_line_warn($message, $source_info);
+    _line_warn($self, $message, $current->{'source_info'});
   }
 }
 
-sub _command_error($$$;@)
-{
+sub _command_error($$$;@) {
   my $self = shift;
   my $current = shift;
   my $message = shift;
 
-  my $source_info;
-
-  # use the beginning of the @-command for the error message
-  # line number if available.
-  if ($current->{'source_info'}) {
-    $source_info = $current->{'source_info'};
-  }
   if (@_) {
-    $self->_line_error(sprintf($message, @_), $source_info);
+    _line_error($self, sprintf($message, @_), $current->{'source_info'});
   } else {
-    $self->_line_error($message, $source_info);
+    _line_error($self, $message, $current->{'source_info'});
   }
 }
 
 # register error messages, but otherwise doesn't do much more than
 # deleting remaining_args and returning $_[1]->{'parent'}
-sub _close_brace_command($$$;$$$)
-{
+sub _close_brace_command($$$;$$$) {
   my ($self, $current, $source_info, $closed_block_command,
       $interrupting_command, $missing_brace) = @_;
 
@@ -1493,9 +1571,9 @@ sub _close_brace_command($$$;$$$)
 
   # args are always set except in cases of bogus brace @-commands
   # without argument, maybe only at the end of a document.
-  #die ("$current->{'cmdname'} no args\n") if (!$current->{'args'});
+  #die ("$current->{'cmdname'} no args\n") if (!$current->{'contents'});
 
-  if ($self->{'basic_inline_commands'}
+  if (defined($self->{'basic_inline_commands'})
       and $self->{'basic_inline_commands'}->{$current->{'cmdname'}}) {
     my $popped = pop @{$self->{'nesting_context'}->{'basic_inline_stack'}};
     if (!defined($popped)) {
@@ -1510,19 +1588,19 @@ sub _close_brace_command($$$;$$$)
   if ($current->{'cmdname'} ne 'verb'
       or $current->{'info'}->{'delimiter'} eq '') {
     if (defined($closed_block_command)) {
-      $self->_command_error($current,
+      _command_error($self, $current,
         __("\@end %s seen before \@%s closing brace"),
                   $closed_block_command, $current->{'cmdname'});
     } elsif (defined($interrupting_command)) {
-      $self->_command_error($current,
+      _command_error($self, $current,
         __("\@%s seen before \@%s closing brace"),
                   $interrupting_command, $current->{'cmdname'});
     } elsif ($missing_brace) {
-      $self->_command_error($current,
+      _command_error($self, $current,
         __("\@%s missing closing brace"), $current->{'cmdname'});
     }
   } elsif ($missing_brace) {
-    $self->_command_error($current,
+    _command_error($self, $current,
        __("\@%s missing closing delimiter sequence: %s}"),
        $current->{'cmdname'}, $current->{'info'}->{'delimiter'});
   }
@@ -1530,8 +1608,7 @@ sub _close_brace_command($$$;$$$)
   return $current;
 }
 
-sub _in_preformatted_context_not_menu($)
-{
+sub _in_preformatted_context_not_menu($) {
   my $self = shift;
 
   for (my $i = scalar(@{$self->{'context_command_stack'}}) -1; $i > 0; $i--) {
@@ -1552,14 +1629,13 @@ sub _in_preformatted_context_not_menu($)
   return 0;
 }
 
-sub _kbd_formatted_as_code($$)
-{
-  my ($self, $current) = @_;
+sub _kbd_formatted_as_code($) {
+  my $self = shift;
 
   if ($self->{'kbdinputstyle'} eq 'code') {
     return 1;
   } elsif ($self->{'kbdinputstyle'} eq 'example') {
-    if ($self->_in_preformatted_context_not_menu()) {
+    if (_in_preformatted_context_not_menu($self)) {
       return 0;
     } else {
       return 1;
@@ -1568,17 +1644,18 @@ sub _kbd_formatted_as_code($$)
   return 0;
 }
 
-sub _in_paragraph($$)
-{
+sub _in_paragraph($$) {
   my ($self, $current) = @_;
-  while ($current->{'parent'} and $current->{'parent'}->{'cmdname'}
+
+  while (exists($current->{'parent'})
+         and exists($current->{'parent'}->{'cmdname'})
          and exists($self->{'brace_commands'}
                                       ->{$current->{'parent'}->{'cmdname'}})
          and $self->{'brace_commands'}
                            ->{$current->{'parent'}->{'cmdname'}} ne 'context') {
     $current = $current->{'parent'}->{'parent'};
   }
-  if ($current->{'type'} and $current->{'type'} eq 'paragraph') {
+  if (exists($current->{'type'}) and $current->{'type'} eq 'paragraph') {
     return 1;
   } else {
     return 0;
@@ -1586,15 +1663,15 @@ sub _in_paragraph($$)
 }
 
 # close brace commands that don't set a new context (ie not @caption, @footnote)
-sub _close_all_style_commands($$$;$$)
-{
+sub _close_all_style_commands($$$;$$) {
   my ($self, $current, $source_info, $closed_block_command,
       $interrupting_command) = @_;
 
-  while ($current->{'parent'} and $current->{'parent'}->{'cmdname'}
-          and exists($self->{'brace_commands'}
+  while (exists($current->{'parent'})
+         and exists($current->{'parent'}->{'cmdname'})
+         and exists($self->{'brace_commands'}
                                       ->{$current->{'parent'}->{'cmdname'}})
-          and $self->{'brace_commands'}
+         and $self->{'brace_commands'}
                            ->{$current->{'parent'}->{'cmdname'}} ne 'context') {
     print STDERR "CLOSING(all_style_commands) "
       ."\@$current->{'parent'}->{'cmdname'}\n"
@@ -1608,15 +1685,14 @@ sub _close_all_style_commands($$$;$$)
 }
 
 # close brace commands except for @caption, @footnote then the paragraph
-sub _end_paragraph($$$;$$)
-{
+sub _end_paragraph($$$;$$) {
   my ($self, $current, $source_info, $closed_block_command,
       $interrupting_command) = @_;
 
   $current = _close_all_style_commands($self, $current, $source_info,
                                        $closed_block_command,
                                        $interrupting_command);
-  if ($current->{'type'} and $current->{'type'} eq 'paragraph') {
+  if (exists($current->{'type'}) and $current->{'type'} eq 'paragraph') {
     print STDERR "CLOSE PARA\n" if ($self->{'conf'}->{'DEBUG'});
     $current = _close_container($self, $current, $source_info);
   }
@@ -1625,45 +1701,43 @@ sub _end_paragraph($$$;$$)
 
 # close brace commands except for @caption, @footnote then the paragraph
 # or preformatted
-sub _end_paragraph_preformatted($$$;$$)
-{
+sub _end_paragraph_preformatted($$$;$$) {
   my ($self, $current, $source_info, $closed_block_command,
       $interrupting_command) = @_;
 
   $current = _close_all_style_commands($self, $current, $source_info,
                                        $closed_block_command,
                                        $interrupting_command);
-  if ($current->{'type'} and $current->{'type'} eq 'paragraph') {
+  if (exists($current->{'type'}) and $current->{'type'} eq 'paragraph') {
     print STDERR "CLOSE PARA\n" if ($self->{'conf'}->{'DEBUG'});
     $current = _close_container($self, $current, $source_info);
-  } elsif ($current->{'type'} and $current->{'type'} eq 'preformatted') {
+  } elsif (exists($current->{'type'})
+           and $current->{'type'} eq 'preformatted') {
     print STDERR "CLOSE PREFORMATTED\n" if ($self->{'conf'}->{'DEBUG'});
     $current = _close_container($self, $current, $source_info);
   }
   return $current;
 }
 
-sub _is_container_empty($)
-{
+sub _is_container_empty($) {
   my $current = shift;
-  if (not $current->{'contents'}
-      and not $current->{'args'}
-      and (not defined($current->{'text'}) or $current->{'text'} eq '')
-      and not $current->{'info'}) {
+
+  if (not exists($current->{'contents'})
+      and (not exists($current->{'text'}) or $current->{'text'} eq '')
+      and not exists($current->{'info'})) {
     return 1;
   }
   return 0;
 }
 
-sub _remove_empty_content($$)
-{
-  my $self = shift;
-  my $current = shift;
+sub _remove_empty_content($$) {
+  my ($self, $current) = @_;
 
   # remove an empty content that only holds source marks
-  if ($current->{'contents'} and scalar(@{$current->{'contents'}}) == 1) {
+  if (exists($current->{'contents'})
+      and scalar(@{$current->{'contents'}}) == 1) {
     my $child_element = $current->{'contents'}->[0];
-    if (not defined($child_element->{'cmdname'})
+    if (not exists($child_element->{'cmdname'})
         and _is_container_empty($child_element)) {
       _transfer_source_marks($child_element, $current);
       print STDERR "REMOVE empty child "
@@ -1675,15 +1749,12 @@ sub _remove_empty_content($$)
   }
 }
 
-sub _close_container($$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $source_info = shift;
+sub _close_container($$$) {
+  my ($self, $current, $source_info) = @_;
 
   _remove_empty_content($self, $current);
 
-  if ($current->{'type'} and $current->{'type'} eq 'paragraph') {
+  if (exists($current->{'type'}) and $current->{'type'} eq 'paragraph') {
     _pop_context($self, ['ct_paragraph'], $source_info, $current);
   }
 
@@ -1692,21 +1763,22 @@ sub _close_container($$$)
   if (_is_container_empty($current)) {
     print STDERR "CONTAINER EMPTY "
       .Texinfo::Common::debug_print_element($current, 1)
-      .' ('.($current->{'source_marks'}
+      .' ('.(exists($current->{'source_marks'})
             ? scalar(@{$current->{'source_marks'}}) : 0)." source marks)\n"
         if ($self->{'conf'}->{'DEBUG'});
     # Keep the element only if there are source marks
-    if (!$current->{'source_marks'}) {
+    if (!exists($current->{'source_marks'})) {
       $element_to_remove = $current;
     }
   }
   $current = $current->{'parent'};
 
   if ($element_to_remove
+      # FIXME check if this is needed
       # this is to avoid removing empty containers in args,
       # happens with brace commands not closed at the end of
       # a manual
-      and $current->{'contents'}
+      and exists($current->{'contents'})
       and scalar(@{$current->{'contents'}})
       and $current->{'contents'}->[-1] eq $element_to_remove) {
     print STDERR "REMOVE empty type "
@@ -1718,8 +1790,7 @@ sub _close_container($$$)
 }
 
 # close brace commands except for @caption, @footnote then the preformatted
-sub _end_preformatted($$$;$$)
-{
+sub _end_preformatted($$$;$$) {
   my ($self, $current, $source_info, $closed_block_command,
       $interrupting_command) = @_;
 
@@ -1727,7 +1798,7 @@ sub _end_preformatted($$$;$$)
                                        $closed_block_command,
                                        $interrupting_command);
 
-  if ($current->{'type'} and $current->{'type'} eq 'preformatted') {
+  if (exists($current->{'type'}) and $current->{'type'} eq 'preformatted') {
     print STDERR "CLOSE PREFORMATTED\n" if ($self->{'conf'}->{'DEBUG'});
     $current = _close_container($self, $current, $source_info);
   }
@@ -1736,19 +1807,20 @@ sub _end_preformatted($$$;$$)
 
 # check that there are no text holding environment (currently
 # checking only paragraphs and preformatted) in contents
-sub _check_no_text($)
-{
+sub _check_no_text($) {
   my $current = shift;
+
   my $after_paragraph = 0;
   foreach my $content (@{$current->{'contents'}}) {
-    if ($content->{'type'} and $content->{'type'} eq 'paragraph') {
+    if (exists($content->{'type'}) and $content->{'type'} eq 'paragraph') {
       $after_paragraph = 1;
       last;
-    } elsif ($content->{'type'} and $content->{'type'} eq 'preformatted') {
+    } elsif (exists($content->{'type'})
+             and $content->{'type'} eq 'preformatted') {
       foreach my $preformatted_content (@{$content->{'contents'}}) {
-        if ((defined($preformatted_content->{'text'})
+        if ((exists($preformatted_content->{'text'})
              and $preformatted_content->{'text'} =~ /\S/)
-            or ($preformatted_content->{'cmdname'}
+            or (exists($preformatted_content->{'cmdname'})
                 and ($preformatted_content->{'cmdname'} ne 'c'
                      and $preformatted_content->{'cmdname'} ne 'comment')
                 and !($preformatted_content->{'type'}
@@ -1769,15 +1841,14 @@ sub _check_no_text($)
 # $CURRENT is the @table element.
 # $NEXT_COMMAND is the command that follows the entry, usually @item.
 # If it is @itemx, gather an 'inter_item' element instead.
-sub _gather_previous_item($$;$$)
-{
+sub _gather_previous_item($$;$$) {
   my ($self, $current, $next_command, $source_info) = @_;
 
   # nothing to do in this case.
-  if ($current->{'contents'}->[-1]->{'type'}
+  if (exists($current->{'contents'}->[-1]->{'type'})
       and $current->{'contents'}->[-1]->{'type'} eq 'before_item') {
-    if ($next_command and $next_command eq 'itemx') {
-      $self->_line_error(sprintf(__("\@itemx should not begin \@%s"),
+    if (defined($next_command) and $next_command eq 'itemx') {
+      _line_error($self, sprintf(__("\@itemx should not begin \@%s"),
                                 $current->{'cmdname'}), $source_info);
     }
     return;
@@ -1795,25 +1866,29 @@ sub _gather_previous_item($$;$$)
   # itemx and put it into the $type.
   my $contents_count = scalar(@{$current->{'contents'}});
   my $begin;
-  for (my $i = $contents_count - 1; $i >= 0; $i--) {
-    if ($current->{'contents'}->[$i]->{'cmdname'}
-        and ($current->{'contents'}->[$i]->{'cmdname'} eq 'item'
-             or ($current->{'contents'}->[$i]->{'cmdname'} eq 'itemx'))) {
-      $begin = $i + 1;
+  # >= 2 because first content is the arguments_line
+  for (my $position = $contents_count; $position >= 2; $position--) {
+    my $content_element = $current->{'contents'}->[$position - 1];
+    if (defined($content_element->{'cmdname'})
+        and ($content_element->{'cmdname'} eq 'item'
+             or ($content_element->{'cmdname'} eq 'itemx'))) {
+      $begin = $position;
       last;
     }
   }
-  $begin = 0 if !defined($begin);
+  # not 0 because 0 is the arguments_line index
+  $begin = 1 if !defined($begin);
 
   # Find the end
   my $end;
   if (defined($next_command)) {
     # Don't absorb trailing index entries as they are included with a
     # following @item.
-    for (my $i = $contents_count - 1; $i >= $begin; $i--) {
-      if (!$current->{'contents'}->[$i]->{'type'}
-          or $current->{'contents'}->[$i]->{'type'} ne 'index_entry_command') {
-        $end = $i + 1;
+    for (my $position = $contents_count; $position >= $begin +1; $position--) {
+      my $content_element = $current->{'contents'}->[$position - 1];
+      if (!exists($content_element->{'type'})
+          or $content_element->{'type'} ne 'index_entry_command') {
+        $end = $position;
         last;
       }
     }
@@ -1827,10 +1902,12 @@ sub _gather_previous_item($$;$$)
     my $new_contents = [];
     @{$new_contents} = splice @{$current->{'contents'}},
                               $begin, $end - $begin;
-    $table_after_terms = {'type' => $type,
-                           'contents' => $new_contents};
+    $table_after_terms
+      = Texinfo::TreeElement::new({'type' => $type,
+                                   'contents' => $new_contents});
     foreach my $child (@{$new_contents}) {
-      $child->{'parent'} = $table_after_terms;
+      # there is no normal text, but text elements at least for empty lines
+      $child->{'parent'} = $table_after_terms if (exists($child->{'parent'}));
     }
   }
 
@@ -1838,11 +1915,13 @@ sub _gather_previous_item($$;$$)
     my $before_item;
 
     # setup a table_entry
-    my $table_entry = {'type' => 'table_entry',
-                    'parent' => $current,
-                    'contents' => []};
-    my $table_term = {'type' => 'table_term',
-                    'parent' => $table_entry, };
+    my $table_entry
+      = Texinfo::TreeElement::new({'type' => 'table_entry',
+                                   'parent' => $current,
+                                   'contents' => []});
+    my $table_term
+      = Texinfo::TreeElement::new({'type' => 'table_term',
+                                   'parent' => $table_entry, });
     push @{$table_entry->{'contents'}}, $table_term;
 
     # We previously collected elements into a table_definition.  Now
@@ -1852,12 +1931,13 @@ sub _gather_previous_item($$;$$)
     my $contents_count = scalar(@{$current->{'contents'}});
     my $term_begin;
     for (my $i = $begin - 1; $i >= 0; $i--) {
-      if ($current->{'contents'}->[$i]->{'type'}
+      my $cur_type = $current->{'contents'}->[$i]->{'type'};
+      if (defined($cur_type)
            # reached the beginning of the table
-           and ($current->{'contents'}->[$i]->{'type'} eq 'before_item'
+           and ($cur_type eq 'before_item'
                 # reached the previous table entry
-                or $current->{'contents'}->[$i]->{'type'} eq 'table_entry')) {
-        if ($current->{'contents'}->[$i]->{'type'} eq 'before_item') {
+                or $cur_type eq 'table_entry')) {
+        if ($cur_type eq 'before_item') {
           # register the before_item if we reached it in order to
           # reparent some before_item content to the first item
           $before_item = $current->{'contents'}->[$i];
@@ -1873,22 +1953,26 @@ sub _gather_previous_item($$;$$)
       @{$new_contents} = splice @{$current->{'contents'}},
                                 $term_begin, $begin - $term_begin;
       $table_term->{'contents'} = $new_contents;
-      for my $child (@{$new_contents}) {
+      foreach my $child (@{$new_contents}) {
+        # there can only be @item and @itemx here, as everything
+        # else following was already gathered, and everything else before
+        # was also gathered in table_* containers by previous
+        # calls to the function
         $child->{'parent'} = $table_term;
       }
     }
-    if (defined($before_item) and $before_item->{'contents'}
+    if (defined($before_item) and exists($before_item->{'contents'})
         and scalar(@{$before_item->{'contents'}})) {
       print STDERR "REPARENT before_item content\n"
          if ($self->{'conf'}->{'DEBUG'});
       # reparent any trailing index entries in the before_item to the
       # beginning of table term
-      while ($before_item->{'contents'}
+      while (exists($before_item->{'contents'})
              and scalar(@{$before_item->{'contents'}})
-             and (($before_item->{'contents'}->[-1]->{'type'}
+             and ((exists($before_item->{'contents'}->[-1]->{'type'})
                    and $before_item->{'contents'}->[-1]->{'type'}
                      eq 'index_entry_command')
-                  or ($before_item->{'contents'}->[-1]->{'cmdname'}
+                  or (exists($before_item->{'contents'}->[-1]->{'cmdname'})
                    and ($before_item->{'contents'}->[-1]->{'cmdname'}
                            eq 'c'
                         or $before_item->{'contents'}->[-1]->{'cmdname'}
@@ -1898,7 +1982,7 @@ sub _gather_previous_item($$;$$)
         $element->{'parent'} = $table_term;
       }
     }
-    if ($table_after_terms) {
+    if (defined($table_after_terms)) {
       # $table_after_terms necessarily with contents if defined
       push @{$table_entry->{'contents'}}, $table_after_terms;
       $table_after_terms->{'parent'} = $table_entry;
@@ -1906,12 +1990,12 @@ sub _gather_previous_item($$;$$)
     splice @{$current->{'contents'}}, $term_begin, 0, $table_entry;
   } else {
     # Gathering 'inter_item' between @item and @itemx
-    if ($table_after_terms) {
+    if (defined($table_after_terms)) {
       my $after_paragraph = _check_no_text($table_after_terms);
       # Text between @item and @itemx is only allowed in a few cases:
       # comments, empty lines, or index entries.
       if ($after_paragraph) {
-        $self->_line_error(__("\@itemx must follow \@item"), $source_info);
+        _line_error($self, __("\@itemx must follow \@item"), $source_info);
       }
       if (scalar(@{$table_after_terms->{'contents'}})) {
         splice @{$current->{'contents'}}, $begin, 0, $table_after_terms;
@@ -1923,13 +2007,12 @@ sub _gather_previous_item($$;$$)
 
 # Starting from the end, gather everything util the def_line to put in
 # a def_item
-sub _gather_def_item($$;$)
-{
+sub _gather_def_item($$;$) {
   my ($self, $current, $next_command) = @_;
 
   my $type;
   # means that we are between a @def*x and a @def
-  if ($next_command
+  if (defined($next_command)
       and $next_command ne 'defline' and $next_command ne 'deftypeline') {
     $type = 'inter_def_item';
   } else {
@@ -1939,34 +2022,39 @@ sub _gather_def_item($$;$)
   # This may happen for a construct like
   # @deffnx a b @section
   # but otherwise the end of line will lead to the command closing
-  return if (!$current->{'cmdname'} or $current->{'cmdname'} =~ /x$/);
-
-  # For @defline at the beginning of @defblock.
-  return if !defined($current->{'contents'});
+  return if (!exists($current->{'cmdname'}) or $current->{'cmdname'} =~ /x$/);
 
   my $contents_count = scalar(@{$current->{'contents'}});
-  return if $contents_count == 0;
+  # For @defline at the beginning of @defblock.
+  return if scalar($contents_count == 1
+                   and exists($current->{'contents'}->[0]->{'type'})
+            and $current->{'contents'}->[0]->{'type'} eq 'arguments_line');
 
-  my $def_item = {'type' => $type,
-                  'parent' => $current,
-                  'contents' => []};
+  my $def_item = Texinfo::TreeElement::new({'type' => $type,
+                                            'parent' => $current,
+                                            'contents' => []});
   # remove everything that is not a def_line to put it in the def_item,
   # starting from the end.
   for (my $i = 0; $i < $contents_count; $i++) {
-    if ($current->{'contents'}->[-1]->{'extra'}
-        and $current->{'contents'}->[-1]->{'extra'}->{'def_command'}) {
+    if ((exists($current->{'contents'}->[-1]->{'extra'})
+         and exists($current->{'contents'}->[-1]->{'extra'}->{'def_command'}))
+        or (exists($current->{'contents'}->[-1]->{'type'})
+            and $current->{'contents'}->[-1]->{'type'} eq 'arguments_line')) {
       last;
     } else {
       my $item_content = _pop_element_from_contents($self, $current);
-      $item_content->{'parent'} = $def_item;
+      # no normal text element, but at least empty lines text elements
+      $item_content->{'parent'}
+         = $def_item if (exists($item_content->{'parent'}));
       unshift @{$def_item->{'contents'}}, $item_content;
     }
   }
   my $gathered_content_count = scalar(@{$def_item->{'contents'}});
   if ($gathered_content_count) {
     if ($current->{'cmdname'} eq 'defblock'
-      # all content between @defblock and first @def*line
-        and $gathered_content_count == $contents_count) {
+      # all content between @defblock arguments_line element and
+      # first @def*line
+        and $gathered_content_count == $contents_count -1) {
       $def_item->{'type'} = 'before_defline';
     }
     push @{$current->{'contents'}}, $def_item;
@@ -1977,28 +2065,30 @@ sub _gather_def_item($$;$)
 sub _close_command_cleanup($$) {
   my ($self, $current) = @_;
 
-  return unless ($current->{'cmdname'});
+  return unless (exists($current->{'cmdname'}));
   # remove the dynamic counters in multitable, they are not of use in the final
   # tree.  Also determine the multitable_body and multitable_head with
   # @item or @headitem rows.
   if ($current->{'cmdname'} eq 'multitable') {
-    if ($current->{'contents'}) {
+    if (exists($current->{'contents'})) {
       my $in_head_or_rows;
       my @contents = @{$current->{'contents'}};
       $current->{'contents'} = [];
       foreach my $row (@contents) {
-        if ($row->{'type'} and $row->{'type'} eq 'row') {
+        if (exists($row->{'type'}) and $row->{'type'} eq 'row') {
           delete $row->{'cells_count'};
           if ($row->{'contents'}->[0]->{'cmdname'} eq 'headitem') {
             if (!$in_head_or_rows) {
-              push @{$current->{'contents'}}, {'type' => 'multitable_head',
-                                               'parent' => $current};
+              push @{$current->{'contents'}},
+               Texinfo::TreeElement::new({'type' => 'multitable_head',
+                                               'parent' => $current});
               $in_head_or_rows = 1;
             }
           } elsif ($row->{'contents'}->[0]->{'cmdname'} eq 'item') {
             if (!defined($in_head_or_rows) or $in_head_or_rows) {
-              push @{$current->{'contents'}}, {'type' => 'multitable_body',
-                                               'parent' => $current};
+              push @{$current->{'contents'}},
+                 Texinfo::TreeElement::new({'type' => 'multitable_body',
+                                               'parent' => $current});
               $in_head_or_rows = 0;
             }
           }
@@ -2010,7 +2100,7 @@ sub _close_command_cleanup($$) {
         }
       }
     }
-  } elsif ($block_commands{$current->{'cmdname'}}
+  } elsif (exists($block_commands{$current->{'cmdname'}})
            and $block_commands{$current->{'cmdname'}} eq 'item_container') {
     delete $current->{'items_count'};
   }
@@ -2023,11 +2113,12 @@ sub _close_command_cleanup($$) {
     _gather_def_item($self, $current);
   }
 
-  if ($block_commands{$current->{'cmdname'}}
+  if (exists($block_commands{$current->{'cmdname'}})
       and $block_commands{$current->{'cmdname'}} eq 'item_line') {
     # At this point the end command hasn't been added to the command contents.
     # so checks cannot be done at this point.
-    if ($current->{'contents'} and scalar(@{$current->{'contents'}})) {
+    # > 1 for the arguments_line
+    if (scalar(@{$current->{'contents'}}) > 1) {
       _gather_previous_item($self, $current);
     }
   }
@@ -2038,24 +2129,26 @@ sub _close_command_cleanup($$) {
   # remove empty before_item.
   # warn if not empty before_item, but format is empty
   if ($blockitem_commands{$current->{'cmdname'}}) {
-    if ($current->{'contents'}
-        and $current->{'contents'}->[0]->{'type'}
-        and $current->{'contents'}->[0]->{'type'} eq 'before_item') {
-      my $before_item = $current->{'contents'}->[0];
+    # > 1 for the arguments_line
+    if (scalar(@{$current->{'contents'}} > 1)
+        and exists($current->{'contents'}->[1]->{'type'})
+        and $current->{'contents'}->[1]->{'type'} eq 'before_item') {
+      my $before_item = $current->{'contents'}->[1];
       if (_is_container_empty($before_item)
-          and not $before_item->{'source_marks'}) {
-        # remove empty before_item
-        shift @{$current->{'contents'}};
+          and not exists($before_item->{'source_marks'})) {
+        # remove empty before_item, leaving out the arguments_line
+        splice(@{$current->{'contents'}}, 1, 1);
       } else {
-        # The elements that can appear right in a block item command
-        # besides before_item are either an @*item or are associated
-        # with items
-        if (scalar(@{$current->{'contents'}}) == 1) {
+        # The elements that can appear right after arguments_line in a block
+        # item command besides before_item are either an @*item or are
+        # associated with items.
+        # arguments_line is the first content
+        if (scalar(@{$current->{'contents'}}) == 2) {
           # no @*item, only before_item.  Warn if before_item is not empty
           my $empty_before_item = 1;
-          if ($before_item->{'contents'}) {
+          if (exists($before_item->{'contents'})) {
             foreach my $before_item_content (@{$before_item->{'contents'}}) {
-              if (!$before_item_content->{'cmdname'}
+              if (!exists($before_item_content->{'cmdname'})
                  or ($before_item_content->{'cmdname'} ne 'c'
                       and $before_item_content->{'cmdname'} ne 'comment')) {
                 $empty_before_item = 0;
@@ -2064,7 +2157,7 @@ sub _close_command_cleanup($$) {
             }
           }
           if (!$empty_before_item) {
-            $self->_line_warn(sprintf(__("\@%s has text but no \@item"),
+            _line_warn($self, sprintf(__("\@%s has text but no \@item"),
                          $current->{'cmdname'}), $current->{'source_info'});
           }
         }
@@ -2073,12 +2166,9 @@ sub _close_command_cleanup($$) {
   }
 }
 
-sub _pop_block_command_contexts($$$;$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $source_info = shift;
-  my $context_string = shift;
+sub _pop_block_command_contexts($$$;$) {
+  my ($self, $current, $source_info, $context_string) = @_;
+
   if ($preformatted_commands{$current->{'cmdname'}}
       or $block_commands{$current->{'cmdname'}} eq 'menu') {
     _pop_context($self, ['ct_preformatted'], $source_info, $current,
@@ -2094,10 +2184,8 @@ sub _pop_block_command_contexts($$$;$)
   }
 }
 
-sub _close_ignored_block_conditional($$)
-{
-  my $self = shift;
-  my $parent = shift;
+sub _close_ignored_block_conditional($$) {
+  my ($self, $parent) = @_;
 
   my $conditional = _pop_element_from_contents($self, $parent);
   delete $conditional->{'parent'};
@@ -2110,12 +2198,12 @@ sub _close_ignored_block_conditional($$)
 # If the last argument is given it is the command being closed if
 # hadn't there be an error, currently only block command, used for a
 # better error message.
-sub _close_current($$$;$$)
-{
+sub _close_current($$$;$$) {
   my ($self, $current, $source_info, $closed_block_command,
       $interrupting_command) = @_;
+
   # Element is a command
-  if ($current->{'cmdname'}) {
+  if (exists($current->{'cmdname'})) {
     my $command = $current->{'cmdname'};
     print STDERR "CLOSING(close_current) \@$command\n"
          if ($self->{'conf'}->{'DEBUG'});
@@ -2125,22 +2213,23 @@ sub _close_current($$$;$$)
                                       $interrupting_command, 1);
     } elsif (exists($block_commands{$command})) {
       if (defined($closed_block_command)) {
-        $self->_line_error(sprintf(__("`\@end' expected `%s', but saw `%s'"),
+        _line_error($self, sprintf(__("`\@end' expected `%s', but saw `%s'"),
                                    $command, $closed_block_command),
                            $source_info);
       } elsif ($interrupting_command) {
-        $self->_line_error(sprintf(__("\@%s seen before \@end %s"),
+        _line_error($self, sprintf(__("\@%s seen before \@end %s"),
                                   $interrupting_command, $command),
                            $source_info);
       } else {
-        $self->_line_error(sprintf(__("no matching `\@end %s'"),
+        _line_error($self, sprintf(__("no matching `\@end %s'"),
                                    $command),
-                           $source_info);
+                           $current->{'source_info'});
       }
       _pop_block_command_contexts($self, $current, $source_info);
       # empty non-closed block commands at the end of the document
       delete $current->{'contents'}
-        if ($current->{'contents'} and scalar(@{$current->{'contents'}}) == 0);
+        if (exists($current->{'contents'})
+            and scalar(@{$current->{'contents'}}) == 0);
       $current = $current->{'parent'};
       if ($block_commands{$command} eq 'conditional') {
         # In ignored conditional.
@@ -2151,14 +2240,14 @@ sub _close_current($$$;$$)
       # with invalid content.
       $current = $current->{'parent'};
     }
-  } elsif ($current->{'type'}) {
+  } elsif (exists($current->{'type'})) {
     print STDERR "CLOSING type $current->{'type'}\n"
                              if ($self->{'conf'}->{'DEBUG'});
     if ($current->{'type'} eq 'bracketed_arg') {
       # unclosed bracketed argument
-      $self->_command_error($current, __("misplaced {"));
-      if ($current->{'contents'}
-          and $current->{'contents'}->[0]->{'type'}
+      _command_error($self, $current, __("misplaced {"));
+      if (exists($current->{'contents'})
+          and exists($current->{'contents'}->[0]->{'type'})
           and $current->{'contents'}->[0]->{'type'}
                         eq 'internal_spaces_before_argument') {
         # remove spaces element from tree and update extra values
@@ -2167,12 +2256,13 @@ sub _close_current($$$;$$)
       $current = $current->{'parent'};
     } elsif ($current->{'type'} eq 'balanced_braces') {
       # unclosed braces in contexts accepting lone braces
-      $self->_command_error($current, __("misplaced {"));
+      _command_error($self, $current, __("misplaced {"));
       # We prefer adding an element to merging because we may
       # be at the end of the document after an empty line we
       # do not want to modify
       #$current = _merge_text($self, $current, '}');
-      my $close_brace = {'text' => '}', 'parent' => $current};
+      my $close_brace
+       = Texinfo::TreeElement::new({'text' => '}'});
       push @{$current->{'contents'}}, $close_brace;
       $current = $current->{'parent'};
     } elsif ($current->{'type'} eq 'line_arg') {
@@ -2183,8 +2273,8 @@ sub _close_current($$$;$$)
       $current = _close_container($self, $current, $source_info);
     }
   } else { # Should never go here.
-    $current = $current->{'parent'} if ($current->{'parent'});
-    $self->_bug_message("No type nor cmdname when closing",
+    $current = $current->{'parent'} if (exists($current->{'parent'}));
+    _bug_message($self, "No type nor cmdname when closing",
                         $source_info, $current);
   }
   return $current;
@@ -2193,20 +2283,16 @@ sub _close_current($$$;$$)
 # a closed_command arg means closing until that command is found.
 # no command arg means closing until the root or a root_command
 # is found.
-sub _close_commands($$$;$$)
-{
+sub _close_commands($$$;$$) {
   my ($self, $current, $source_info, $closed_block_command,
       $interrupting_command) = @_;
 
   # should correspond to a bogus brace @-commands without argument
   # followed by spaces only, and not by newline, at the end of the document
-  if ($current->{'cmdname'}
+  if (exists($current->{'cmdname'})
       and defined($self->{'brace_commands'}->{$current->{'cmdname'}})) {
-    $self->_line_error(sprintf(__("\@%s expected braces"),
+    _line_error($self, sprintf(__("\@%s expected braces"),
                        $current->{'cmdname'}), $source_info);
-    if ($current->{'contents'}) {
-      _gather_spaces_after_cmd_before_arg($self, $current);
-    }
     $current = $current->{'parent'};
   }
 
@@ -2215,12 +2301,12 @@ sub _close_commands($$$;$$)
                                          $interrupting_command);
 
         # stop if the command is found
-  while (!($closed_block_command and $current->{'cmdname'}
+  while (!(defined($closed_block_command) and exists($current->{'cmdname'})
            and $current->{'cmdname'} eq $closed_block_command)
          # Stop if at the root
-         and $current->{'parent'}
+         and exists($current->{'parent'})
          # Stop if at a type at the root
-         and not ($current->{'type'}
+         and not (exists($current->{'type'})
                   and $current->{'type'} eq 'before_node_section')
      # Stop if in a root command
      # or in a context brace_commands and searching for a specific
@@ -2228,9 +2314,10 @@ sub _close_commands($$$;$$)
      # This second condition means that a footnote is not closed when
      # looking for the end of a block command, but is closed when
      # completly closing the stack.
-         and !($current->{'cmdname'}
+         and !(exists($current->{'cmdname'})
                and ($root_commands{$current->{'cmdname'}}
-                    or ($closed_block_command and $current->{'parent'}->{'cmdname'}
+                    or (defined($closed_block_command)
+                        and exists($current->{'parent'}->{'cmdname'})
                         and exists($brace_commands{$current->{'parent'}->{'cmdname'}})
                         and $brace_commands{
                                 $current->{'parent'}->{'cmdname'}} eq 'context')))) {
@@ -2241,7 +2328,7 @@ sub _close_commands($$$;$$)
   }
 
   my $closed_element;
-  if ($closed_block_command and $current->{'cmdname'}
+  if (defined($closed_block_command) and exists($current->{'cmdname'})
       and $current->{'cmdname'} eq $closed_block_command) {
 
     _pop_block_command_contexts($self, $current, $source_info,
@@ -2259,8 +2346,8 @@ sub _close_commands($$$;$$)
       _close_ignored_block_conditional($self, $current);
     }
 
-  } elsif ($closed_block_command) {
-    $self->_line_error(sprintf(__("unmatched `%c%s'"),
+  } elsif (defined($closed_block_command)) {
+    _line_error($self, sprintf(__("unmatched `%c%s'"),
                        ord('@'), "end $closed_block_command"), $source_info);
   }
   return ($closed_element, $current);
@@ -2270,7 +2357,7 @@ sub _close_commands($$$;$$)
 # content if it is also some text.
 # If $TRANSFER_MARKS_ELEMENT is given, also transfer mark sources
 # from that element.
-sub _merge_text {
+sub _merge_text($$$;$) {
   my ($self, $current, $text, $transfer_marks_element) = @_;
 
   # paragraphs are only started in empty lines or in context brace
@@ -2279,8 +2366,8 @@ sub _merge_text {
   # Also, elements without anything in them are only brace_container
   # or menu_entry_name, otherwise there is always some kind of element
   # leading added for leading spaces when the element is created
-  if (!$current->{'contents'}) {
-    my $new_element = { 'text' => $text, 'parent' => $current };
+  if (!exists($current->{'contents'})) {
+    my $new_element = Texinfo::TreeElement::new({'text' => $text});
     _transfer_source_marks($transfer_marks_element, $new_element)
       if ($transfer_marks_element);
     $current->{'contents'} = [];
@@ -2299,7 +2386,7 @@ sub _merge_text {
     if ($text =~ /^(\s+)/) {
       $leading_spaces = $1;
     }
-    if ($last_element->{'type'}) {
+    if (exists($last_element->{'type'})) {
       my $last_elt_type = $last_element->{'type'};
       if ($leading_space_types{$last_elt_type}) {
         if ($leading_spaces) {
@@ -2325,7 +2412,6 @@ sub _merge_text {
           _transfer_source_marks($transfer_marks_element, $popped_element)
             if ($transfer_marks_element);
           push @{$current->{'contents'}}, $popped_element;
-          $popped_element->{'parent'} = $current;
           print STDERR "NEW TEXT (merge): $text|||\n"
                       if ($self->{'conf'}->{'DEBUG'});
           return $current;
@@ -2370,13 +2456,13 @@ sub _merge_text {
 
   # if a paragraph was started we know that there is no leading
   # text to merge with
-  if (!$paragraph
-      and $last_element
+  if (!defined($paragraph)
+      and defined($last_element)
       and exists($last_element->{'text'})
       and $last_element->{'text'} !~ /\n/) {
     # Transfer source marks
-    if ($transfer_marks_element
-        and $transfer_marks_element->{'source_marks'}) {
+    if (defined($transfer_marks_element)
+        and exists($transfer_marks_element->{'source_marks'})) {
       my $additional_length = length($current->{'contents'}->[-1]->{'text'});
       foreach my $source_mark (@{$transfer_marks_element->{'source_marks'}}) {
         $source_mark->{'position'} += $additional_length;
@@ -2390,10 +2476,10 @@ sub _merge_text {
          if ($self->{'conf'}->{'DEBUG'});
     $last_element->{'text'} .= $text;
   } else {
-    my $new_element = { 'text' => $text, 'parent' => $current };
+    my $new_element = Texinfo::TreeElement::new({'text' => $text});
     _transfer_source_marks($transfer_marks_element, $new_element)
-      if ($transfer_marks_element);
-    if (!defined($current->{'contents'})) {
+      if (defined($transfer_marks_element));
+    if (!exists($current->{'contents'})) {
       $current->{'contents'} = [];
     }
     push @{$current->{'contents'}}, $new_element;
@@ -2404,13 +2490,15 @@ sub _merge_text {
 }
 
 # return the parent if in a item_container command, itemize or enumerate
-sub _item_container_parent($)
-{
+sub _item_container_parent($) {
   my $current = shift;
-  if ((($current->{'cmdname'} and $current->{'cmdname'} eq 'item')
-       or ($current->{'type'} and $current->{'type'} eq 'before_item'))
-      and ($current->{'parent'} and $current->{'parent'}->{'cmdname'}
-           and $block_commands{$current->{'parent'}->{'cmdname'}}
+
+  if (((exists($current->{'cmdname'}) and $current->{'cmdname'} eq 'item')
+       or (exists($current->{'type'})
+           and $current->{'type'} eq 'before_item'))
+      and (exists($current->{'parent'})
+           and exists($current->{'parent'}->{'cmdname'})
+           and defined($block_commands{$current->{'parent'}->{'cmdname'}})
            and $block_commands{$current->{'parent'}->{'cmdname'}} eq 'item_container')) {
     return ($current->{'parent'});
   }
@@ -2418,38 +2506,40 @@ sub _item_container_parent($)
 }
 
 # return the parent if in a item_line command, @*table
-sub _item_line_parent($)
-{
+sub _item_line_parent($) {
   my $current = shift;
-  if ($current->{'type'} and $current->{'type'} eq 'before_item'
-            and $current->{'parent'}) {
+
+  if (exists($current->{'type'}) and $current->{'type'} eq 'before_item'
+      and exists($current->{'parent'})) {
     $current = $current->{'parent'};
   }
-  return $current if ($current->{'cmdname'}
-                      and $block_commands{$current->{'cmdname'}}
+  return $current if (exists($current->{'cmdname'})
+                      and defined($block_commands{$current->{'cmdname'}})
                       and $block_commands{$current->{'cmdname'}} eq 'item_line');
   return undef;
 }
 
 # return the parent if in a multitable
-sub _item_multitable_parent($)
-{
+sub _item_multitable_parent($) {
   my $current = shift;
-  if (($current->{'cmdname'} and ($current->{'cmdname'} eq 'headitem'
-       or $current->{'cmdname'} eq 'item' or $current->{'cmdname'} eq 'tab'))
-      and $current->{'parent'} and $current->{'parent'}->{'parent'}) {
+
+  if ((exists($current->{'cmdname'})
+       and ($current->{'cmdname'} eq 'headitem'
+            or $current->{'cmdname'} eq 'item'
+            or $current->{'cmdname'} eq 'tab'))
+      and exists($current->{'parent'})
+      and exists($current->{'parent'}->{'parent'})) {
     $current = $current->{'parent'}->{'parent'};
-  } elsif ($current->{'type'} and $current->{'type'} eq 'before_item'
-            and $current->{'parent'}) {
+  } elsif (exists($current->{'type'}) and $current->{'type'} eq 'before_item'
+           and exists($current->{'parent'})) {
     $current = $current->{'parent'};
   }
-  return $current if ($current->{'cmdname'}
+  return $current if (exists($current->{'cmdname'})
                       and $current->{'cmdname'} eq 'multitable');
   return undef;
 }
 
-sub _encode_file_name($$)
-{
+sub _encode_file_name($$) {
   my ($self, $file_name) = @_;
 
   my $encoding;
@@ -2465,12 +2555,11 @@ sub _encode_file_name($$)
   return Texinfo::Common::encode_file_name($file_name, $encoding);
 }
 
-sub _save_line_directive
-{
+sub _save_line_directive($$$) {
   my ($self, $line_nr, $file_name) = @_;
 
   my $input = $self->{'input'}->[0];
-  return if !$input;
+  return if (!defined($input));
   $input->{'input_source_info'}->{'line_nr'} = $line_nr if $line_nr;
   # need to convert to bytes for file name
   if (defined($file_name)) {
@@ -2483,8 +2572,7 @@ sub _save_line_directive
 # returns next text fragment with source information, be it
 # pending from a macro expansion or pending text, or read from file.
 # $CURRENT is the current container that can be used for source marks.
-sub _next_text($;$)
-{
+sub _next_text($;$) {
   my ($self, $current) = @_;
 
   while (1) {
@@ -2500,7 +2588,7 @@ sub _next_text($;$)
                   or defined($input->{'value_flag'}));
         return ($next_line, { %{$input->{'input_source_info'}} });
       }
-    } elsif ($input->{'fh'}) {
+    } elsif (exists($input->{'fh'})) {
       my $fh = $input->{'fh'};
       my $input_line = <$fh>;
       # Encode::decode tends to consume the input line, so duplicate it
@@ -2579,7 +2667,7 @@ sub _next_text($;$)
       } elsif (defined($input->{'macro_name'})) {
         $self->{'macro_expansion_nr'}--;
       }
-    } elsif ($input->{'fh'}) {
+    } elsif (exists($input->{'fh'})) {
       # Don't close STDIN
       if ($input->{'input_source_info'}->{'file_name'} ne '-') {
         if (!close($input->{'fh'})) {
@@ -2588,22 +2676,14 @@ sub _next_text($;$)
           # Done differently for the file names in source_info
           # which are byte strings and end up unmodified in output error
           # messages.
-          my $file_name_encoding;
-          # FIXME 'file_name_encoding' should always be defined, as
+          # 'file_name_encoding' should always be defined, as
           # it comes from 'input_file_encoding' which is always
-          # defined, possibly to the default value, so the following
-          # condition should always be true.
-          if (defined($input->{'file_name_encoding'})) {
-            $file_name_encoding = $input->{'file_name_encoding'};
-          } else {
-            $file_name_encoding = $self->{'conf'}->{'COMMAND_LINE_ENCODING'};
-          }
-          my $decoded_file_name = $input->{'input_file_path'};
-          if (defined($file_name_encoding)) {
-            $decoded_file_name = decode($file_name_encoding,
-                                        $input->{'input_file_path'});
-          }
-          $self->{'document'}->{'parser_registrar'}->document_warn(
+          # defined, possibly to the default value.
+          my $file_name_encoding = $input->{'file_name_encoding'};
+          my $decoded_file_name = decode($file_name_encoding,
+                              $input->{'input_source_info'}->{'file_name'});
+          push @{$self->{'document'}->{'parser_error_messages'}},
+           Texinfo::Report::document_warn(
                                sprintf(__("error on closing %s: %s"),
                                        $decoded_file_name, $!),
                                     $self->{'conf'}->{'PROGRAM'});
@@ -2612,7 +2692,7 @@ sub _next_text($;$)
       delete $input->{'fh'};
     }
 
-    if (defined($input->{'input_source_mark'})) {
+    if (exists($input->{'input_source_mark'})) {
       if (defined($current)) {
         my $end_source_mark;
         if ($input->{'input_source_mark'}->{'sourcemark_type'} eq 'delcomment') {
@@ -2651,54 +2731,33 @@ sub _next_text($;$)
   }
 }
 
-# collect text and line numbers until an end of line is found.
-sub _new_line($;$)
-{
-  my ($self, $current) = @_;
-
-  my $new_line = '';
-  my $source_info;
-
-  while (1) {
-    my $new_text;
-    ($new_text, $source_info) = _next_text($self, $current);
-    if (!defined($new_text)) {
-      $new_line = undef if ($new_line eq '');
-      last;
-    }
-
-    $new_line .= $new_text;
-
-    my $chomped_text = $new_text;
-    last if chomp($chomped_text);
-  }
-  return ($new_line, $source_info);
-}
-
 # $MACRO is the element in the tree defining the macro.
-sub _expand_macro_arguments($$$$$)
-{
+sub _expand_macro_arguments($$$$$) {
   my ($self, $macro, $line, $source_info, $current) = @_;
 
   my $braces_level = 1;
 
-  my $argument = {'type' => 'brace_arg',
-                  'contents' => [],
-                  'parent' => $current};
-  push @{$current->{'args'}}, $argument;
-  my $argument_content = {'text' => '',
-                          'parent' => $argument};
+  my $argument
+    = Texinfo::TreeElement::new({'type' => 'brace_arg',
+                                 'contents' => [],
+                                 'parent' => $current});
+  push @{$current->{'contents'}}, $argument;
+  my $argument_content
+    = Texinfo::TreeElement::new({'text' => '',
+                                 'type' => 'macro_call_arg_text'});
   push @{$argument->{'contents'}}, $argument_content;
 
-  my $args_total = scalar(@{$macro->{'args'}}) -1;
-  my $name = $macro->{'args'}->[0]->{'text'};
+  my $args_total = scalar(@{$macro->{'extra'}->{'misc_args'}});
+  my $name = $macro->{'extra'}->{'macro_name'};
 
   my $source_info_orig = $source_info;
 
   $line =~ s/^{(\s*)//;
   if ($1 ne '') {
-    $argument->{'info'} = {} if (!$argument->{'info'});
-    $argument->{'info'}->{'spaces_before_argument'} = {'text' => $1};
+    $argument->{'info'} = {} if (!exists($argument->{'info'}));
+    $argument->{'info'}->{'spaces_before_argument'}
+      = Texinfo::TreeElement::new({'text' => $1,
+                      'type' => 'spaces_before_argument'});
   }
 
   while (1) {
@@ -2710,10 +2769,13 @@ sub _expand_macro_arguments($$$$$)
           my $protected_char = $1;
           if ($protected_char !~ /[\\{},]/) {
             $argument_content->{'text'} .= '\\';
+          } else {
+            _register_source_mark($self, $argument,
+                     {'sourcemark_type' => 'macro_arg_escape_backslash'});
           }
           $argument_content->{'text'} .= $protected_char;
           if ($protected_char eq ',') {
-            $self->_line_warn(sprintf(
+            _line_warn($self, sprintf(
                 __("use %s instead of %s in macro arg"), '@comma{}', '\\,'),
               $source_info);
           }
@@ -2724,26 +2786,30 @@ sub _expand_macro_arguments($$$$$)
         if ($braces_level > 1) {
           $argument_content->{'text'} .= $separator;
         } else {
-          if (scalar(@{$current->{'args'}}) < $args_total) {
+          if (scalar(@{$current->{'contents'}}) < $args_total) {
             _remove_empty_content($self, $argument);
 
-            $argument = {'type' => 'brace_arg',
-                         'contents' => [],
-                         'parent' => $current};
-            push @{$current->{'args'}}, $argument;
-            $argument_content = {'text' => '',
-                                 'parent' => $argument};
+            $argument
+              = Texinfo::TreeElement::new({'type' => 'brace_arg',
+                                           'contents' => [],
+                                           'parent' => $current});
+            push @{$current->{'contents'}}, $argument;
+            $argument_content
+              = Texinfo::TreeElement::new({'text' => '',
+                                           'type' => 'macro_call_arg_text'});
             push @{$argument->{'contents'}}, $argument_content;
             $line =~ s/^(\s*)//;
             if ($1 ne '') {
               $argument->{'info'}
-                = {'spaces_before_argument' => {'text' => $1}};
+                = {'spaces_before_argument'
+                    => Texinfo::TreeElement::new({'text' => $1,
+                                 'type' => 'spaces_before_argument'})};
             }
             print STDERR "MACRO NEW ARG\n" if ($self->{'conf'}->{'DEBUG'});
           } else {
             # implicit quoting when there is one argument.
             if ($args_total != 1) {
-              $self->_line_error(sprintf(__(
+              _line_error($self, sprintf(__(
                                      "macro `%s' called with too many args"),
                                         $name), $source_info);
             }
@@ -2765,45 +2831,48 @@ sub _expand_macro_arguments($$$$$)
       print STDERR "MACRO ARG end of line\n" if ($self->{'conf'}->{'DEBUG'});
       $argument_content->{'text'} .= $line;
 
-      ($line, $source_info) = _new_line($self, $argument);
+      ($line, $source_info) = _next_text($self, $current);
       if (!defined($line)) {
-        $self->_line_error(sprintf(__("\@%s missing closing brace"),
-           $name), $source_info_orig);
+        _line_error($self, sprintf(__("\@%s missing closing brace"),
+                                   $name), $source_info_orig);
         _remove_empty_content($self, $argument);
         return ("\n", $source_info);
       }
     }
   }
   if ($args_total == 0
-      and (scalar(@{$current->{'args'}} > 1)
-           or $current->{'args'}->[0]->{'contents'})) {
-    $self->_line_error(sprintf(__(
-               "macro `%s' declared without argument called with an argument"),
+      and (scalar(@{$current->{'contents'}} > 1)
+           or $current->{'contents'}->[0]->{'contents'})) {
+    _line_error($self, sprintf(__(
+           "macro `%s' declared without argument called with an argument"),
                                 $name), $source_info);
   }
   print STDERR "END MACRO ARGS EXPANSION\n" if ($self->{'conf'}->{'DEBUG'});
   return ($line, $source_info);
 }
 
-sub _expand_linemacro_arguments($$$$$)
-{
+sub _expand_linemacro_arguments($$$$$) {
   my ($self, $macro, $line, $source_info, $current) = @_;
 
   my $braces_level = 0;
-  my $argument = {'type' => 'line_arg',
-                  'contents' => [],
-                  'parent' => $current};
-  push @{$current->{'args'}}, $argument;
-  my $argument_content = {'text' => '',
-                          'parent' => $argument};
+  my $argument
+    = Texinfo::TreeElement::new({'type' => 'linemacro_arg',
+                                 'contents' => [],
+                                 'parent' => $current});
+  push @{$current->{'contents'}}, $argument;
+  my $argument_content
+    = Texinfo::TreeElement::new({'text' => '',
+                                 'type' => 'macro_call_arg_text',});
   push @{$argument->{'contents'}}, $argument_content;
   # based on whitespace_chars_except_newline in XS parser
   if ($line =~ s/^([ \t\cK\f]+)//) {
-    $current->{'info'} = {} if (!$current->{'info'});
-    $current->{'info'}->{'spaces_before_argument'} = {'text' => $1};
+    $current->{'info'} = {} if (!exists($current->{'info'}));
+    $current->{'info'}->{'spaces_before_argument'}
+      = Texinfo::TreeElement::new({'text' => $1,
+                           'type' => 'spaces_before_argument'});
   }
-  my $args_total = scalar(@{$macro->{'args'}}) -1;
-  my $name = $macro->{'args'}->[0]->{'text'};
+  my $args_total = scalar(@{$macro->{'extra'}->{'misc_args'}});
+  my $name = $macro->{'extra'}->{'macro_name'};
 
   while (1) {
     # spaces based on whitespace_chars_except_newline in XS parser
@@ -2846,18 +2915,22 @@ sub _expand_linemacro_arguments($$$$$)
       # spaces
       } else {
         if ($braces_level > 0
-            or scalar(@{$current->{'args'}}) >= $args_total) {
+            or scalar(@{$current->{'contents'}}) >= $args_total) {
           $argument_content->{'text'} .= $separator;
         } else {
-          $argument = {'type' => 'line_arg',
-                       'contents' => [],
-                       'parent' => $current};
-          push @{$current->{'args'}}, $argument;
-          $argument_content = {'text' => '',
-                               'parent' => $argument};
+          $argument
+            = Texinfo::TreeElement::new({'type' => 'linemacro_arg',
+                                         'contents' => [],
+                                         'parent' => $current});
+          push @{$current->{'contents'}}, $argument;
+          $argument_content
+            = Texinfo::TreeElement::new({'text' => '',
+                                         'type' => 'macro_call_arg_text',});
           push @{$argument->{'contents'}}, $argument_content;
           $argument->{'info'}
-            = {'spaces_before_argument' => {'text' => $separator}};
+            = {'spaces_before_argument' =>
+                Texinfo::TreeElement::new({'text' => $separator,
+                                 'type' => 'spaces_before_argument'})};
           print STDERR "LINEMACRO NEW ARG\n" if ($self->{'conf'}->{'DEBUG'});
         }
       }
@@ -2867,10 +2940,10 @@ sub _expand_linemacro_arguments($$$$$)
       if ($braces_level > 0) {
         $argument_content->{'text'} .= $line;
 
-        ($line, $source_info) = _new_line($self, $argument);
+        ($line, $source_info) = _next_text($self, $argument);
         if (!defined($line)) {
-          $self->_line_error(sprintf(__("\@%s missing closing brace"),
-             $name), $source_info);
+          _line_error($self, sprintf(__("\@%s missing closing brace"),
+                                     $name), $source_info);
           $line = '';
           last;
         }
@@ -2883,7 +2956,7 @@ sub _expand_linemacro_arguments($$$$$)
         } else {
           # happens when @ protects the end of line, at the very end
           # of a text fragment and probably with macro expansion
-          ($line, $source_info) = _new_line($self, $argument);
+          ($line, $source_info) = _next_text($self, $argument);
           if (!defined($line)) {
             print STDERR "LINEMACRO ARGS end no EOL\n"
                if ($self->{'conf'}->{'DEBUG'});
@@ -2895,9 +2968,9 @@ sub _expand_linemacro_arguments($$$$$)
     }
   }
   my $arg_idx = 0;
-  foreach my $argument (@{$current->{'args'}}) {
+  foreach my $argument (@{$current->{'contents'}}) {
     my $argument_content = $argument->{'contents'}->[0];
-    if ($argument_content->{'extra'}
+    if (exists($argument_content->{'extra'})
         and defined($argument_content->{'extra'}->{'toplevel_braces_nr'})) {
       my $toplevel_braces_nr = $argument_content->{'extra'}->{'toplevel_braces_nr'};
       delete $argument_content->{'extra'};
@@ -2906,23 +2979,14 @@ sub _expand_linemacro_arguments($$$$$)
       # bracketed_linemacro_arg contains text directly.  In
       # bracketed_linemacro_arg, source mark locations are relative to the
       # beginning of the string with an opening brace prepended.
-      if ($toplevel_braces_nr == 1 and $argument_content->{'text'} =~ /^\{(.*)\}$/s) {
+      if ($toplevel_braces_nr == 1
+          and $argument_content->{'text'} =~ /^\{(.*)\}$/s) {
         print STDERR "TURN to bracketed $arg_idx "
           .Texinfo::Common::debug_print_element($argument_content)."\n"
             if ($self->{'conf'}->{'DEBUG'});
         $argument_content->{'text'} = $1;
         $argument_content->{'type'} = 'bracketed_linemacro_arg';
-      # this message could be added to see all the arguments
-      #} else {
-      #  print STDERR "NOT bracketed with bracket $arg_idx "
-      #    .Texinfo::Common::debug_print_element($argument_content)."\n"
-      #      if ($self->{'conf'}->{'DEBUG'});
       }
-    # this message could be added to see all the arguments
-    #} else {
-    #  print STDERR "LVL0 no brace $arg_idx "
-    #     .Texinfo::Common::debug_print_element($argument_content)."\n"
-    #        if ($self->{'conf'}->{'DEBUG'});
     }
     $arg_idx++;
   }
@@ -2931,17 +2995,16 @@ sub _expand_linemacro_arguments($$$$$)
 }
 
 sub _lookup_macro_parameter($$) {
-  my $macro = shift;
-  my $name = shift;
+  my ($macro, $name) = @_;
 
-  my $args_total = scalar(@{$macro->{'element'}->{'args'}}) -1;
+  my $args_array = $macro->{'element'}->{'extra'}->{'misc_args'};
+  my $args_total = scalar(@$args_array);
   if ($args_total > 0) {
     my $arg_index;
-    # the first argument is the macro name
-    for ($arg_index=1; $arg_index<=$args_total; $arg_index++) {
-      if (defined($macro->{'element'}->{'args'}->[$arg_index])
-          and $macro->{'element'}->{'args'}->[$arg_index]->{'text'} eq $name) {
-        return $arg_index - 1;
+    for ($arg_index = 0; $arg_index <= $args_total; $arg_index++) {
+      if (defined($args_array->[$arg_index])
+          and $args_array->[$arg_index] eq $name) {
+        return $arg_index;
       }
     }
   }
@@ -2966,15 +3029,17 @@ sub _expand_macro_body($$$$) {
         my $arg = $1;
         my $formal_arg_index = _lookup_macro_parameter($macro, $arg);
         if (defined($formal_arg_index)) {
-          if ($formal_arg_index < scalar(@$args)
-              and scalar(@$args) and $args->[$formal_arg_index]
+          if ($args and scalar(@$args) and $formal_arg_index < scalar(@$args)
+              and $args->[$formal_arg_index]
               and $args->[$formal_arg_index]->{'contents'}) {
             $result .= $args->[$formal_arg_index]->{'contents'}->[0]->{'text'};
           }
         } else {
-          $self->_line_error(sprintf(__(
+          my $macro_name = $macro->{'element'}->{'extra'}->{'macro_name'};
+          _line_error($self, sprintf(__(
          "\\ in \@%s expansion followed `%s' instead of parameter name or \\"),
-             $macro->{'element'}->{'args'}->[0]->{'text'}, $arg), $source_info);
+             $macro_name, $arg),
+             $source_info);
           $result .= '\\' . $arg;
         }
       } else {
@@ -2990,35 +3055,40 @@ sub _expand_macro_body($$$$) {
   return $result;
 }
 
+sub _set_non_ignored_space_in_index_before_command($);
+
 # turn spaces that are ignored before @-commands like @sortas{} and
 # @seeentry{} back to regular spaces if there is content after the @-command
-sub _set_non_ignored_space_in_index_before_command($)
-{
+sub _set_non_ignored_space_in_index_before_command($) {
   my $content = shift;
+
   my $pending_spaces_element = 0;
   foreach my $element (@{$content->{'contents'}}) {
-    if ($element->{'type'}
+    if (exists($element->{'type'})
         and $element->{'type'} eq 'internal_spaces_before_brace_in_index') {
       # set to "spaces_at_end" in case there are only spaces after
       $element->{'type'} = 'spaces_at_end';
       $pending_spaces_element = $element;
     } elsif ($pending_spaces_element
-             and not (($element->{'cmdname'}
-                       and $in_index_commands{$element->{'cmdname'}}
-                       and defined($brace_commands{$element->{'cmdname'}}))
-                      or ($element->{'type'}
+             and not ((exists($element->{'cmdname'})
+                       and $in_index_commands{$element->{'cmdname'}})
+                      or (exists($element->{'type'})
                    and $element->{'type'} eq 'spaces_after_close_brace'))
              and (! _check_empty_expansion([$element]))) {
       delete $pending_spaces_element->{'type'};
       $pending_spaces_element = 0;
     }
+    if (exists($element->{'cmdname'})
+        and $element->{'cmdname'} eq 'subentry'
+        and exists($element->{'contents'})) {
+      _set_non_ignored_space_in_index_before_command(
+                                        $element->{'contents'}->[0]);
+    }
   }
 }
 
-sub _pop_element_from_contents($$)
-{
-  my $self = shift;
-  my $parent_element = shift;
+sub _pop_element_from_contents($$) {
+  my ($self, $parent_element) = @_;
 
   my $popped_element = pop @{$parent_element->{'contents'}};
   delete $parent_element->{'contents'}
@@ -3033,13 +3103,12 @@ sub _move_last_space_to_element($$) {
   # Remove element from main tree. It will still be referenced in
   # the 'info' hash as 'spaces_before_argument'.
   my $spaces_before_argument = _pop_element_from_contents($self, $current);
-  delete $spaces_before_argument->{'type'};
-  delete $spaces_before_argument->{'parent'};
+  $spaces_before_argument->{'type'} = 'spaces_before_argument';
   my $owning_element = $self->{'internal_space_holder'};
   $owning_element->{'info'} = {} if (!exists($owning_element->{'info'}));
   $owning_element->{'info'}->{'spaces_before_argument'}
     = $spaces_before_argument;
-  $self->{'internal_space_holder'} = undef;
+  delete $self->{'internal_space_holder'};
 }
 
 # each time a new line appeared, a container is opened to hold the text
@@ -3048,9 +3117,9 @@ sub _move_last_space_to_element($$) {
 sub _abort_empty_line($$) {
   my ($self, $current) = @_;
 
-  if ($current->{'contents'}) {
+  if (exists($current->{'contents'})) {
     my $last_element = $current->{'contents'}->[-1];
-    if ($last_element->{'type'}) {
+    if (exists($last_element->{'type'})) {
       my $type = $last_element->{'type'};
       if ($leading_space_types{$type}) {
         if ($self->{'conf'}->{'DEBUG'}) {
@@ -3074,14 +3143,16 @@ sub _abort_empty_line($$) {
           # paragraph does not happen often either.  The situation in which it
           # happens is a macro expansion to an empty string right after an
           # @-command opening (block or brace command).
-          foreach my $source_mark (@{$popped_element->{'source_marks'}}) {
-            _place_source_mark($self, $current, $source_mark);
+          if (exists($popped_element->{'source_marks'})) {
+            foreach my $source_mark (@{$popped_element->{'source_marks'}}) {
+              _place_source_mark($self, $current, $source_mark);
+            }
           }
           delete $popped_element->{'source_marks'};
         } elsif ($type eq 'empty_line') {
           # exactly the same condition as to begin a paragraph
-          if ($begin_paragraph_contexts{$self->_top_context()}
-              and not ($current->{'type'}
+          if ($begin_paragraph_contexts{_top_context($self)}
+              and not (exists($current->{'type'})
                       and $type_without_paragraph{$current->{'type'}})) {
             $last_element->{'type'} = 'spaces_before_paragraph';
           } else {
@@ -3097,14 +3168,17 @@ sub _abort_empty_line($$) {
   }
 }
 
-sub _isolate_trailing_spaces_element($)
-{
-  my $element = shift;
+sub _isolate_trailing_spaces_element($;$) {
+  my ($element, $type) = @_;
+
   my $new_space_element;
 
   if ($element->{'text'} =~ s/(\s+)$//) {
-    $new_space_element = {'text' => $1};
-    if ($element->{'source_marks'}) {
+    $new_space_element = Texinfo::TreeElement::new({'text' => $1});
+    if (defined($type)) {
+      $new_space_element->{'type'} = $type;
+    }
+    if (exists($element->{'source_marks'})) {
       my $current_position = length($element->{'text'});
       Texinfo::Common::relocate_source_marks(
                           $element->{'source_marks'}, $new_space_element,
@@ -3116,22 +3190,19 @@ sub _isolate_trailing_spaces_element($)
   return $new_space_element;
 }
 
-sub _isolate_trailing_space($$)
-{
-  my $current = shift;
-  my $spaces_type = shift;
+sub _isolate_trailing_space($$) {
+  my ($current, $spaces_type) = @_;
 
-  if ($current->{'contents'}) {
+  if (exists($current->{'contents'})) {
     my $last_element = $current->{'contents'}->[-1];
-    if (defined($last_element->{'text'})
+    if (exists($last_element->{'text'})
         and $last_element->{'text'} ne '') {
       if ($last_element->{'text'} !~ /\S/) {
         $last_element->{'type'} = $spaces_type;
       } else {
         my $new_space_element = _isolate_trailing_spaces_element($last_element);
-        if ($new_space_element) {
+        if (defined($new_space_element)) {
           $new_space_element->{'type'} = $spaces_type;
-          $new_space_element->{'parent'} = $current;
           push @{$current->{'contents'}}, $new_space_element;
         }
       }
@@ -3140,25 +3211,24 @@ sub _isolate_trailing_space($$)
 }
 
 # isolate last space in a command to help expansion disregard unuseful spaces.
-sub _isolate_last_space
-{
+sub _isolate_last_space($$) {
   my ($self, $current) = @_;
 
-  return if (!$current->{'contents'});
+  return if (!exists($current->{'contents'}));
 
   # $current->{'type'} is always set, to line_arg, block_line_arg,
   # brace_container, brace_arg, bracketed_arg or menu_entry_node
 
   # Store a final comment command in the 'info' hash, except for brace
   # commands
-  if (not ($current->{'type'}
+  if (not (exists($current->{'type'})
            and ($current->{'type'} eq 'brace_container'
                 or $current->{'type'} eq 'brace_arg'))
       and scalar(@{$current->{'contents'}}) >= 1
-      and $current->{'contents'}->[-1]->{'cmdname'}
+      and exists($current->{'contents'}->[-1]->{'cmdname'})
       and ($current->{'contents'}->[-1]->{'cmdname'} eq 'c'
             or $current->{'contents'}->[-1]->{'cmdname'} eq 'comment')) {
-    $current->{'info'} = {} if (!$current->{'info'});
+    $current->{'info'} = {} if (!exists($current->{'info'}));
     $current->{'info'}->{'comment_at_end'}
                            = _pop_element_from_contents($self, $current);
     # TODO @c should probably not be allowed inside most brace commands
@@ -3167,28 +3237,37 @@ sub _isolate_last_space
 
   my $debug_str;
   if ($self->{'conf'}->{'DEBUG'}) {
-    $debug_str = 'p '.Texinfo::Common::debug_print_element($current).'; c ';
-    if ($current->{'contents'}) {
+    $debug_str = 'p '.Texinfo::Common::debug_print_element($current, 1).'; c ';
+    if (exists($current->{'contents'})) {
       $debug_str .=
          Texinfo::Common::debug_print_element($current->{'contents'}->[-1]);
     }
   }
 
-  if ($current->{'contents'}) {
+  if (exists($current->{'contents'})) {
     my $last_element = $current->{'contents'}->[-1];
-    if (defined($last_element->{'text'})
+    if (exists($last_element->{'text'})
         and $last_element->{'text'} ne '') {
       # Store final spaces in 'spaces_after_argument'.
       if ($last_element->{'text'} !~ /\S/) {
-        my $spaces_after_argument = _pop_element_from_contents($self, $current);
-        delete $spaces_after_argument->{'parent'};
-        delete $spaces_after_argument->{'type'};
-        $current->{'info'} = {} if (!exists($current->{'info'}));
-        $current->{'info'}->{'spaces_after_argument'}
+        my $e_type = $last_element->{'type'};
+        if (!defined($e_type) or !$trailing_space_types{$e_type}) {
+          my $spaces_after_argument
+            = _pop_element_from_contents($self, $current);
+          $spaces_after_argument->{'type'} = 'spaces_after_argument';
+          $current->{'info'} = {} if (!exists($current->{'info'}));
+          $current->{'info'}->{'spaces_after_argument'}
                = $spaces_after_argument;
+        } else {
+          print STDERR "NOT ISOLATING SPACES ONLY $debug_str\n"
+            if ($self->{'conf'}->{'DEBUG'});
+          return;
+        }
       } else {
-        my $new_space_element = _isolate_trailing_spaces_element($last_element);
-        if ($new_space_element) {
+        my $new_space_element
+          = _isolate_trailing_spaces_element($last_element,
+                                             'spaces_after_argument');
+        if (defined($new_space_element)) {
           $current->{'info'} = {} if (!exists($current->{'info'}));
           $current->{'info'}->{'spaces_after_argument'} = $new_space_element;
         } else {
@@ -3207,125 +3286,133 @@ sub _isolate_last_space
      if ($self->{'conf'}->{'DEBUG'});
 }
 
-# split non-space text elements into strings without [ ] ( ) , and single
-# character strings with one of them
-sub _split_delimiters
-{
-  my ($self, $root, $current, $source_info) = @_;
+# split non-space text elements into strings without [ ] ( ) , put in
+# def_line_arg containers and single character strings with one of them
+# set as delimiter type
+sub _split_element_delimiters($$$$) {
+  my ($self, $element, $current, $source_info) = @_;
 
-  if ($root->{'type'}
-      and ($root->{'type'} eq 'spaces' or $root->{'type'} eq 'bracketed_arg')) {
-    return $root;
-  } elsif (!defined($root->{'text'})) {
-    my $new = {'type' => 'def_line_arg', 'parent' => $current,
-               'contents' => [$root]};
-    $root->{'parent'} = $current;
+  if (exists($element->{'type'})
+      and ($element->{'type'} eq 'spaces'
+           or $element->{'type'} eq 'bracketed_arg')) {
+    return $element;
+  } elsif (!exists($element->{'text'})) {
+    my $new
+      = Texinfo::TreeElement::new({'type' => 'def_line_arg',
+                                   'parent' => $element->{'parent'},
+                                   'contents' => [$element]});
+    $element->{'parent'} = $new;
     return $new;
   } else {
     my @elements;
     my $type;
     my $chars = quotemeta '[](),';
-    my $text = $root->{'text'};
-    my $remaining_source_marks;
+    my $text = $element->{'text'};
     my $current_position = 0;
-    if ($root->{'source_marks'}) {
-      $remaining_source_marks = [@{$root->{'source_marks'}}];
-      delete $root->{'source_marks'};
-    }
     while (1) {
       if ($text =~ s/^([^$chars]+)//) {
-        my $new = {'type' => 'def_line_arg', 'parent' => $root->{'parent'}};
-        $new->{'contents'} = [{'text' => $1, 'parent' => $new}];
+        my $new = Texinfo::TreeElement::new({'type' => 'def_line_arg',
+                                           'parent' => $current});
+        $new->{'contents'} = [
+             Texinfo::TreeElement::new({'text' => $1})];
         push @elements, $new;
         $current_position = Texinfo::Common::relocate_source_marks(
-                              $remaining_source_marks, $new->{'contents'}->[0],
+                              $element->{'source_marks'},
+                              $new->{'contents'}->[0],
                               $current_position, length($1));
       } elsif ($text =~ s/^([$chars])//) {
-        push @elements, {'text' => $1, 'type' => 'delimiter',
-                         'parent' => $root->{'parent'}};
+        push @elements,
+          Texinfo::TreeElement::new({'text' => $1, 'type' => 'delimiter',});
         $current_position = Texinfo::Common::relocate_source_marks(
-                                 $remaining_source_marks, $elements[-1],
+                                 $element->{'source_marks'}, $elements[-1],
                                  $current_position, length($1));
       } else {
         last;
       }
     }
-    if ($remaining_source_marks and scalar(@$remaining_source_marks)) {
-      my $source_marks_str
-       = join ('|', map {_debug_show_source_mark($_)} (@$remaining_source_marks));
-      $self->_bug_message(
-          "Remaining source mark in _split_delimiters: $source_marks_str",
+    if (exists($element->{'source_marks'})) {
+      if (scalar(@{$element->{'source_marks'}})) {
+        my $source_marks_str
+          = join ('|', map {_debug_show_source_mark($_)}
+             (@{$element->{'source_marks'}}));
+        _bug_message($self,
+  "Remaining source mark in _split_element_delimiters: $source_marks_str",
                           $source_info, $current);
+        $element->{'source_marks'} = undef;
+      }
+      delete $element->{'source_marks'};
     }
+    $element = undef;
     return @elements;
   }
 }
 
 # split text elements into whitespace and non-whitespace
-sub _split_def_args
-{
-  my ($self, $root, $current, $source_info) = @_;
+sub _split_element_def_args($$$$) {
+  my ($self, $element, $current, $source_info) = @_;
 
-  if ($root->{'type'} and $root->{'type'} eq 'spaces'
-      and $root->{'info'} and $root->{'info'}->{'inserted'}) {
-    return $root;
-  } elsif (defined($root->{'text'})) {
+  if (exists($element->{'type'}) and $element->{'type'} eq 'spaces'
+      and exists($element->{'info'}) and $element->{'info'}->{'inserted'}) {
+    return $element;
+  } elsif (exists($element->{'text'})) {
     my @elements;
     my $type;
-    # FIXME how to handle non ascii space?  As space or in argument?
-    my @split_text = split /(?<=\s)(?=\S)|(?<=\S)(?=\s)/, $root->{'text'};
+    # NOTE Non-ascii space is considered as argument here
+    my @split_text = split /(?<=\s)(?=\S)|(?<=\S)(?=\s)/, $element->{'text'};
     if ($split_text[0] =~ /^\s*$/) {
       $type = 'spaces';
     }
-    my $remaining_source_marks;
     my $current_position = 0;
-    if ($root->{'source_marks'}) {
-      $remaining_source_marks = [@{$root->{'source_marks'}}];
-      $root->{'source_marks'} = undef;
-    }
     foreach my $t (@split_text) {
-      my $e = {'text' => $t };
+      my $e = Texinfo::TreeElement::new({'text' => $t});
       $current_position = Texinfo::Common::relocate_source_marks(
-                               $remaining_source_marks, $e,
+                               $element->{'source_marks'}, $e,
                                $current_position, length($t));
-      if ($type) {
+      if (defined($type)) {
         $e->{'type'} = $type;
         $type = undef;
       } else {
         $type = 'spaces';
       }
-      $e->{'parent'} = $root->{'parent'};
       push @elements, $e;
     }
-    if ($remaining_source_marks and scalar(@$remaining_source_marks)) {
-      my $source_marks_str
-       = join ('|', map {_debug_show_source_mark($_)} @$remaining_source_marks);
-      $self->_bug_message(
-          "Remaining source mark in _split_def_args: $source_marks_str",
+    if (exists($element->{'source_marks'})) {
+      if (scalar(@{$element->{'source_marks'}})) {
+        my $source_marks_str
+         = join ('|', map {_debug_show_source_mark($_)}
+                      @{$element->{'source_marks'}});
+        _bug_message($self,
+          "Remaining source mark in _split_element_def_args: $source_marks_str",
                           $source_info, $current);
+        $element->{'source_marks'} = undef;
+      }
+      delete $element->{'source_marks'};
     }
+    $element = undef;
     return @elements;
-  } elsif ($root->{'type'} and $root->{'type'} eq 'bracketed_arg') {
-    _isolate_last_space($self, $root);
+  } elsif (exists($element->{'type'})
+           and $element->{'type'} eq 'bracketed_arg') {
+    _isolate_last_space($self, $element);
   }
-  return $root;
+  return $element;
 }
 
 # the index is set past the gathered or aggregated element.
-sub _next_bracketed_or_word_agg($$)
-{
-  my $current = shift;
-  my $index_ref = shift;
+# The element returned is necessarily a def_line_arg obtained by putting
+# together text, containers and commands, or a pre-existing bracketed_arg,
+# def_line_arg or untranslated_def_line_arg.
+sub _next_bracketed_or_word_agg($$) {
+  my ($current, $index_ref) = @_;
 
   my $num = 0;
   while (1) {
-    if (!$current->{'contents'}
+    if (!exists($current->{'contents'})
         or $$index_ref == scalar(@{$current->{'contents'}})) {
       last;
     }
     my $element = $current->{'contents'}->[$$index_ref];
-    if ($element->{'type'} and ($element->{'type'} eq 'spaces'
-                                or $element->{'type'} eq 'delimiter')) {
+    if (exists($element->{'type'}) and ($element->{'type'} eq 'spaces'
+                                        or $element->{'type'} eq 'delimiter')) {
       last if ($num > 0);
 
       $$index_ref++;
@@ -3340,7 +3427,7 @@ sub _next_bracketed_or_word_agg($$)
 
   if ($num == 1) {
     my $element = $current->{'contents'}->[$$index_ref -1];
-    if ($element->{'type'} and ($element->{'type'} eq 'bracketed_arg'
+    if (exists($element->{'type'}) and ($element->{'type'} eq 'bracketed_arg'
                                 or $element->{'type'} eq 'def_line_arg'
                        or $element->{'type'} eq 'untranslated_def_line_arg')) {
       # there is only one bracketed element
@@ -3349,10 +3436,13 @@ sub _next_bracketed_or_word_agg($$)
   }
   my @gathered_contents
     = splice(@{$current->{'contents'}}, $$index_ref - $num, $num);
-  my $new = {'type' => 'def_line_arg', 'parent' => $current,
-             'contents' => \@gathered_contents};
+  my $new
+    = Texinfo::TreeElement::new({'type' => 'def_line_arg',
+                                 'parent' => $current,
+                                 'contents' => \@gathered_contents});
   foreach my $content (@gathered_contents) {
-    $content->{'parent'} = $new;
+    # text and @-commands
+    $content->{'parent'} = $new if (exists($content->{'parent'}));
   }
   splice (@{$current->{'contents'}}, $$index_ref - $num, 0, ($new));
   $$index_ref = $$index_ref - $num + 1;
@@ -3360,11 +3450,10 @@ sub _next_bracketed_or_word_agg($$)
 }
 
 # definition line parsing
-sub _parse_def($$$$)
-{
+sub _parse_def($$$$) {
   my ($self, $command, $current, $source_info) = @_;
 
-  return {} if (!$current->{'contents'});
+  return {} if (!exists($current->{'contents'}));
   my $contents = $current->{'contents'};
 
   my @new_contents;
@@ -3391,9 +3480,10 @@ sub _parse_def($$$$)
     }
 
     $inserted_category = 1;
-    my $def_line_arg = {'type' => 'def_line_arg',
-                        'parent' => $current};
-    my $content = { 'text' => $category, 'parent' => $def_line_arg };
+    my $def_line_arg
+      = Texinfo::TreeElement::new({'type' => 'def_line_arg',
+                                   'parent' => $current});
+    my $content = Texinfo::TreeElement::new({'text' => $category});
     # the category string is an english string (such as Function).  If
     # documentlanguage is set it needs to be translated during the conversion.
     if (defined($self->{'documentlanguage'})) {
@@ -3409,10 +3499,9 @@ sub _parse_def($$$$)
     @{$def_line_arg->{'contents'}} = ($content);
 
     unshift @contents, $def_line_arg,
-                       { 'text' => ' ', 'type' => 'spaces',
-                         'info' => {'inserted' => 1},
-                         'parent' => $current,
-                       };
+     Texinfo::TreeElement::new({ 'text' => ' ', 'type' => 'spaces',
+                                 'info' => {'inserted' => 1},
+                               });
 
     $command = $def_aliases{$command};
   }
@@ -3423,7 +3512,7 @@ sub _parse_def($$$$)
   # to take args), everything happens as if arg_type was set to 'arg'.
   $arg_types_nr = scalar(@args);
 
-  @contents = map (_split_def_args($self, $_, $current, $source_info),
+  @contents = map (_split_element_def_args($self, $_, $current, $source_info),
                    @contents );
   @new_contents = @contents;
 
@@ -3431,15 +3520,19 @@ sub _parse_def($$$$)
 
   my %result;
 
-  #  Fill in everything up to the args, collecting adjacent non-whitespace
-  #  elements into a single element, e.g 'a@i{b}c'.
+  # Fill in everything up to the args, collecting adjacent non-whitespace
+  # elements into a single element, e.g 'a@i{b}c' with
+  # _next_bracketed_or_word_agg and putting the container returned by
+  # _next_bracketed_or_word_agg in another container corresponding to
+  # the place on the def line (name, category...).
   my $i;
   my $contents_idx = 0;
   for ($i = 0; $i < $arg_types_nr; $i++) {
     my $element = _next_bracketed_or_word_agg($current, \$contents_idx);
     if ($element) {
-      my $new_def_type = {'type' => 'def_'.$args[$i],
-                          'parent' => $element->{'parent'}};
+      my $new_def_type
+        = Texinfo::TreeElement::new({'type' => 'def_'.$args[$i],
+                                     'parent' => $element->{'parent'}});
       $new_def_type->{'contents'} = [$element];
       $element->{'parent'} = $new_def_type;
       $current->{'contents'}->[$contents_idx - 1] = $new_def_type;
@@ -3453,7 +3546,8 @@ sub _parse_def($$$$)
     $current->{'contents'}->[0]->{'info'} = {'inserted' => 1};
   }
 
-  my @args_results = map (_split_delimiters($self, $_, $current, $source_info),
+  my @args_results = map (_split_element_delimiters($self, $_, $current,
+                                                    $source_info),
                           splice(@{$current->{'contents'}}, $contents_idx,
                                  scalar(@{$current->{'contents'}}) - $contents_idx));
 
@@ -3468,13 +3562,15 @@ sub _parse_def($$$$)
   for (my $j = 0; $j < scalar(@args_results); $j++) {
     my $content = $args_results[$j];
     my $def_type;
-    if ($content->{'type'} and $content->{'type'} eq 'spaces') {
-    } elsif ($content->{'type'} and $content->{'type'} eq 'delimiter') {
+    if (exists($content->{'type'}) and $content->{'type'} eq 'spaces') {
+    } elsif (exists($content->{'type'})
+            and $content->{'type'} eq 'delimiter') {
       $type = $set_type_not_arg;
-    } elsif ($content->{'type'} and $content->{'type'} eq 'def_line_arg'
-             and $content->{'contents'}
+    } elsif (exists($content->{'type'})
+             and $content->{'type'} eq 'def_line_arg'
+             and exists($content->{'contents'})
              and scalar(@{$content->{'contents'}}) == 1
-             and $content->{'contents'}->[0]->{'cmdname'}
+             and exists($content->{'contents'}->[0]->{'cmdname'})
              and $content->{'contents'}->[0]->{'cmdname'} ne 'code') {
       $def_type = 'def_arg';
       $type = $set_type_not_arg;
@@ -3487,9 +3583,12 @@ sub _parse_def($$$$)
       $type = $type * $set_type_not_arg;
     }
     if (defined($def_type)) {
-      my $new_def_type = {'type' => $def_type,
-                          'parent' => $content->{'parent'},};
+      my $new_def_type
+        = Texinfo::TreeElement::new({'type' => $def_type,
+                              'parent' => $content->{'parent'},});
       $new_def_type->{'contents'} = [$content];
+      # can only be def_line_arg or bracketed_arg, the
+      # delimiter and space text elements are handled above.
       $content->{'parent'} = $new_def_type;
       $args_results[$j] = $new_def_type;
     }
@@ -3506,8 +3605,7 @@ sub _parse_def($$$$)
 # Can be the same as $COMMAND_CONTAINER, but also be different,
 # for instance it is @item or @itemx for @vtable and defline type
 # for @defivar.
-sub _enter_index_entry($$$$)
-{
+sub _enter_index_entry($$$$) {
   my ($self, $command_container, $element, $source_info) = @_;
 
   return if $self->{'conf'}->{'NO_INDEX'};
@@ -3517,7 +3615,7 @@ sub _enter_index_entry($$$$)
   my $index_name = $self->{'command_index'}->{$command_container};
   my $index = $document->{'indices'}->{$index_name};
 
-  if (!defined($index->{'index_entries'})) {
+  if (!exists($index->{'index_entries'})) {
     $index->{'index_entries'} = [];
   }
 
@@ -3528,23 +3626,24 @@ sub _enter_index_entry($$$$)
                       'entry_number'         => $number,
                     };
 
-  $element->{'extra'} = {} if (!defined($element->{'extra'}));
+  $element->{'extra'} = {} if (!exists($element->{'extra'}));
 
   # gather set txiindex*ignore information
   foreach my $set_variable_and_symbol (@set_flag_index_char_ignore) {
     my ($set_variable, $ignored_char) = @{$set_variable_and_symbol};
     if (exists($self->{'values'}->{$set_variable})) {
       $element->{'extra'}->{'index_ignore_chars'} = ''
-         if (!defined($element->{'extra'}->{'index_ignore_chars'}));
+         if (!exists($element->{'extra'}->{'index_ignore_chars'}));
       $element->{'extra'}->{'index_ignore_chars'} .= $ignored_char;
     }
   }
   if (@{$self->{'nesting_context'}->{'regions_stack'}} > 0) {
     $element->{'extra'}->{'element_region'}
       = $self->{'nesting_context'}->{'regions_stack'}->[-1];
-  } elsif ($self->{'current_node'}) {
-    $element->{'extra'}->{'element_node'} = $self->{'current_node'};
-  } elsif (!$self->{'current_section'}) {
+  } elsif (exists($self->{'current_node'})) {
+    $element->{'extra'}->{'element_node'}
+      = $self->{'current_node'}->{'element'}->{'extra'}->{'normalized'};
+  } elsif (!exists($self->{'current_section'})) {
     # NOTE depending on the location, format and presence of @printindex,
     # an index entry out of node and sections may be correctly formatted (or
     # rightfully ignored).  For example if there is no printindex and the index
@@ -3558,7 +3657,7 @@ sub _enter_index_entry($$$$)
     # before @setfilename, while it is good to warn in that case.  Therefore
     # the warning here is kept -- at least until a relevant use case for
     # index entry outside of node and section is reported.
-    $self->_line_warn(sprintf(__("entry for index `%s' outside of any node"),
+    _line_warn($self, sprintf(__("entry for index `%s' outside of any node"),
                              $index_name), $source_info);
   }
 
@@ -3567,27 +3666,22 @@ sub _enter_index_entry($$$$)
   $element->{'extra'}->{'index_entry'} = [$index_name, $number];
 }
 
-sub _parse_float_type($)
-{
-  my $current = shift;
+sub _parse_float_type($$) {
+  my ($current, $element) = @_;
 
-  my $normalized = '';
-  if ($current->{'args'} and scalar(@{$current->{'args'}})) {
-    $normalized
+  my $normalized
        = Texinfo::Convert::NodeNameNormalization::convert_to_normalized(
-                                                  $current->{'args'}->[0]);
-  }
-  $current->{'extra'} = {} if (!$current->{'extra'});
+                                                                  $element);
+  $current->{'extra'} = {} if (!exists($current->{'extra'}));
   $current->{'extra'}->{'float_type'} = $normalized;
   return $normalized;
 }
 
-sub _in_include($)
-{
+sub _in_include($) {
   my $self = shift;
 
   foreach my $input (@{$self->{'input'}}[0..$#{$self->{'input'}}-1]) {
-    if (not $input->{'th'}) {
+    if (not exists($input->{'th'})) {
       return 1;
     }
   }
@@ -3598,29 +3692,29 @@ sub _in_include($)
 # name containing an at sign or braces, but no other commands nor element
 # types.  Returns $SUPERFLUOUS_ARG if the $E contains other commands or element
 # types.
-sub _text_contents_to_plain_text {
+sub _text_contents_to_plain_text($) {
   my $e = shift;
 
   my ($text, $superfluous_arg) = ('', 0);
 
   return ($text, $superfluous_arg)
-    unless($e->{'contents'});
+    unless(exists($e->{'contents'}));
 
   for my $c (@{$e->{'contents'}}) {
     # Allow @@, @{ and @} to give a way for @, { and } to appear in
     # filenames (although it's not a good idea to use these characters
     # in filenames).
-    if (defined($c->{'text'})) {
+    if (exists($c->{'text'})) {
       $text .= $c->{'text'};
-    } elsif ($c->{'cmdname'}
+    } elsif (exists($c->{'cmdname'})
         and ($c->{'cmdname'} eq '@'
              or $c->{'cmdname'} eq 'atchar')) {
       $text .= '@';
-    } elsif ($c->{'cmdname'}
+    } elsif (exists($c->{'cmdname'})
         and ($c->{'cmdname'} eq '{'
              or $c->{'cmdname'} eq 'lbracechar')) {
       $text .= '{';
-    } elsif ($c->{'cmdname'}
+    } elsif (exists($c->{'cmdname'})
         and ($c->{'cmdname'} eq '}'
              or $c->{'cmdname'} eq 'rbracechar')) {
       $text .= '}';
@@ -3631,15 +3725,61 @@ sub _text_contents_to_plain_text {
   return ($text, $superfluous_arg);
 }
 
-sub _end_line_misc_line($$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $source_info = shift;
+# ALTIMP partly in tta/C/main/structure_list.c (not setting the extra key)
+sub _add_to_relations_list($$$) {
+  my ($document, $type, $element) = @_;
+
+  my $list_key = $type.'s_list';
+  my $number_key = $type.'_number';
+
+  my $relations_info = {'element' => $element};
+  push @{$document->{$list_key}}, $relations_info;
+  $element->{'extra'} = {} if (!exists($element->{'extra'}));
+  $element->{'extra'}->{$number_key} = scalar(@{$document->{$list_key}});
+  return $relations_info;
+}
+
+# the caller makes sure that $current_node_relations is set
+sub _associate_title_command_anchor($$$) {
+  my ($current_node_relations, $current, $section_relations) = @_;
+
+  if (not exists($current_node_relations->{'associated_title_command'})) {
+    $current_node_relations->{'associated_title_command'} = $current;
+    $section_relations->{'associated_anchor_command'}
+                        = $current_node_relations;
+  }
+}
+
+sub _get_current_node_relations($$) {
+  my ($self, $document) = @_;
+
+  if (exists($self->{'current_node'})) {
+    my $current_node = $self->{'current_node'};
+    my $nodes_list = $document->nodes_list();
+    my $node_relations
+      = $nodes_list->[$current_node->{'extra'}->{'node_number'} -1];
+    return $node_relations;
+  }
+  return undef;
+}
+
+sub _end_line_misc_line($$$) {
+  my ($self, $current, $source_info) = @_;
 
   my $document = $self->{'document'};
 
-  my $command = $current->{'parent'}->{'cmdname'};
+  my $command_element;
+  my $line_arg;
+  if (exists($current->{'parent'}->{'type'})
+      and $current->{'parent'}->{'type'} eq 'arguments_line') {
+    $command_element = $current->{'parent'}->{'parent'};
+    my $arguments_line = $command_element->{'contents'}->[0];
+    $line_arg = $arguments_line->{'contents'}->[0];
+  } else {
+    $command_element = $current->{'parent'};
+    $line_arg = $command_element->{'contents'}->[0];
+  }
+  my $command = $command_element->{'cmdname'};
   my $data_cmdname = $command;
 
   # we are in a command line context, so the @item command information is
@@ -3652,15 +3792,15 @@ sub _end_line_misc_line($$$)
   }
   _isolate_last_space($self, $current);
 
-  if ($current->{'parent'}->{'extra'}
-      and $current->{'parent'}->{'extra'}->{'def_command'}) {
+  if (exists($current->{'parent'}->{'extra'})
+      and exists($current->{'parent'}->{'extra'}->{'def_command'})) {
     $current = _end_line_def_line($self, $current, $source_info);
     return $current;
   }
 
   _pop_context($self, ['ct_line'], $source_info, $current, 'in line_arg');
 
-  $current = $current->{'parent'};
+  $current = $command_element;
   my $misc_cmd = $current;
   my $end_command;
   my $included_file;
@@ -3674,21 +3814,21 @@ sub _end_line_misc_line($$$)
   if ($arg_spec eq 'specific') {
     my $args = _parse_line_command_args($self, $current, $source_info);
     if (defined($args)) {
-      $current->{'extra'} = {} if (!defined($current->{'extra'}));
+      $current->{'extra'} = {} if (!exists($current->{'extra'}));
       $current->{'extra'}->{'misc_args'} = $args;
     }
   } elsif ($arg_spec eq 'text') {
     my ($text, $superfluous_arg)
-      = _text_contents_to_plain_text($current->{'args'}->[0]);
+      = _text_contents_to_plain_text($current->{'contents'}->[0]);
 
     if ($text eq '') {
       if (not $superfluous_arg) {
-        $self->_command_warn($current,
+        _command_warn($self, $current,
                              __("\@%s missing argument"), $command);
       }
       # if there is superfluous arg, a more suitable error is issued below.
     } else {
-      $current->{'extra'} = {} if (!$current->{'extra'});
+      $current->{'extra'} = {} if (!exists($current->{'extra'}));
       $current->{'extra'}->{'text_arg'} = $text;
       if ($command eq 'end') {
         # REMACRO
@@ -3697,7 +3837,7 @@ sub _end_line_misc_line($$$)
           $end_command = $1;
 
           if (!exists $block_commands{$end_command}) {
-            $self->_command_warn($current,
+            _command_warn($self, $current,
                                  __("unknown \@end %s"), $end_command);
             $end_command = undef;
           } else {
@@ -3715,7 +3855,7 @@ sub _end_line_misc_line($$$)
         # if $superfluous_arg is set there is a similar and somewhat
         # better error message below
         } elsif (!$superfluous_arg) {
-          $self->_command_error($current,
+          _command_error($self, $current,
                             __("bad argument to \@%s: %s"),
                             $command, $remaining_on_line);
         }
@@ -3729,7 +3869,7 @@ sub _end_line_misc_line($$$)
              = Texinfo::Common::locate_include_file($file_path,
                                   $self->{'conf'}->{'INCLUDE_DIRECTORIES'});
         if (defined($included_file_path)) {
-          my ($status, $file_name, $directories, $error_message)
+          my ($status, $error_message)
              = _input_push_file($self, $included_file_path, $file_name_encoding);
           if ($status) {
             $included_file = 1;
@@ -3743,12 +3883,12 @@ sub _end_line_misc_line($$$)
           } else {
             my $decoded_file_path
                 = Encode::decode($file_name_encoding, $included_file_path);
-            $self->_command_error($current,
+            _command_error($self, $current,
                             __("\@%s: could not open %s: %s"),
                             $command, $decoded_file_path, $error_message);
           }
         } else {
-          $self->_command_error($current,
+          _command_error($self, $current,
                             __("\@%s: could not find %s"),
                            $command, $text);
         }
@@ -3774,13 +3914,13 @@ sub _end_line_misc_line($$$)
         $normalized_text =~ s/[^[:alnum:]_\-]//;
 
         if ($normalized_text !~ /[[:alnum:]]/) {
-          $self->_command_warn($current,
+          _command_warn($self, $current,
                                __("bad encoding name `%s'"), $text);
         } else {
           # Warn if the encoding is not one of the encodings supported as an
           # argument to @documentencoding, documented in Texinfo manual
           unless ($canonical_texinfo_encodings{lc($text)}) {
-            $self->_command_warn($current,
+            _command_warn($self, $current,
                      __("encoding `%s' is not a canonical texinfo encoding"),
                                  $text)
           }
@@ -3797,15 +3937,21 @@ sub _end_line_misc_line($$$)
           my $Encode_encoding_object = find_encoding($conversion_encoding);
           if (defined($Encode_encoding_object)) {
             $perl_encoding = $Encode_encoding_object->name();
+
+            my $Encode_input_encoding_object;
             if ($normalized_text ne $conversion_encoding) {
-              $Encode_encoding_object = find_encoding($normalized_text);
+              # prefer the input encoding associated to the encoding as
+              # specified by the user, not the encoding used for decoding
+              $Encode_input_encoding_object = find_encoding($normalized_text);
+            } else {
+              $Encode_input_encoding_object = $Encode_encoding_object;
             }
             # mime_name() is upper-case, our keys are lower case, set to lower case
-            $input_encoding = lc($Encode_encoding_object->mime_name());
+            $input_encoding = lc($Encode_input_encoding_object->mime_name());
           }
 
-          if (!$perl_encoding) {
-            $self->_command_warn($current,
+          if (!defined($perl_encoding)) {
+            _command_warn($self, $current,
                  __("unhandled encoding name `%s'"), $text);
           } else {
             if ($input_encoding) {
@@ -3815,7 +3961,7 @@ sub _end_line_misc_line($$$)
 
             $self->{'input_file_encoding'} = $perl_encoding;
             foreach my $input (@{$self->{'input'}}) {
-              if ($input->{'fh'}) {
+              if (exists($input->{'fh'})) {
                 $input->{'file_input_encoding'} = $perl_encoding;
               }
             }
@@ -3824,7 +3970,7 @@ sub _end_line_misc_line($$$)
       } elsif ($command eq 'documentlanguage') {
         my @messages = Texinfo::Common::warn_unknown_language($text);
         foreach my $message(@messages) {
-          $self->_command_warn($current, $message);
+          _command_warn($self, $current, $message);
         }
         if (!$self->{'set'}->{'documentlanguage'}) {
           $self->{'documentlanguage'} = $text;
@@ -3833,74 +3979,80 @@ sub _end_line_misc_line($$$)
     }
     if ($superfluous_arg) {
       my $texi_line
-        = Texinfo::Convert::Texinfo::convert_to_texinfo($current->{'args'}->[0]);
+        = Texinfo::Convert::Texinfo::convert_to_texinfo(
+                                           $current->{'contents'}->[0]);
       $texi_line =~ s/^\s*//;
       $texi_line =~ s/\s*$//;
 
-      $self->_command_error($current,
+      _command_error($self, $current,
                      __("bad argument to \@%s: %s"),
                      $command, $texi_line);
     }
   } elsif ($command eq 'node') {
-    for (my $i = 1; $i < scalar(@{$current->{'args'}}); $i++) {
-      my $arg = $current->{'args'}->[$i];
+    # arguments_line type element
+    my $arguments_line = $current->{'contents'}->[0];
+    for (my $i = 1; $i < scalar(@{$arguments_line->{'contents'}}); $i++) {
+      my $node_line_arg = $arguments_line->{'contents'}->[$i];
       my $arg_label_manual_info
-        = Texinfo::Common::parse_node_manual($arg, 1);
+        = Texinfo::Common::parse_node_manual($node_line_arg, 1);
       if (defined($arg_label_manual_info)) {
         # 'node_content' 'manual_content'
         foreach my $label_info (keys(%$arg_label_manual_info)) {
-          $arg->{'extra'} = {} if (!$arg->{'extra'});
-          $arg->{'extra'}->{$label_info}
+          $node_line_arg->{'extra'} = {}
+               if (!exists($node_line_arg->{'extra'}));
+          $node_line_arg->{'extra'}->{$label_info}
             = $arg_label_manual_info->{$label_info};
         }
-        if ($arg->{'extra'}->{'node_content'}) {
+        if ($node_line_arg->{'extra'}->{'node_content'}) {
           my $normalized
-            = Texinfo::Convert::NodeNameNormalization::convert_to_identifier(
-              $arg->{'extra'}->{'node_content'});
-          $arg->{'extra'}->{'normalized'} = $normalized;
+       = Texinfo::Convert::NodeNameNormalization::convert_to_node_identifier(
+              $node_line_arg->{'extra'}->{'node_content'});
+          $node_line_arg->{'extra'}->{'normalized'} = $normalized;
         }
       }
     }
-    my $label_element = $current->{'args'}->[0];
-    if (not $label_element or not $label_element->{'contents'}) {
-      $self->_line_error(
+    if (not defined($line_arg) or not exists($line_arg->{'contents'})) {
+      _line_error($self,
         sprintf(__("empty argument in \@%s"),
           $current->{'cmdname'}), $current->{'source_info'});
     }
-    _check_register_target_element_label($self, $label_element,
+    _check_register_target_element_label($self, $line_arg,
                                          $current, $source_info);
 
-    if ($self->{'current_part'}) {
-      my $part = $self->{'current_part'};
-      if (not $part->{'extra'}
-         or not $part->{'extra'}->{'part_associated_section'}) {
+    my $node_relations;
+    if (exists($current->{'extra'})
+        and defined($current->{'extra'}->{'normalized'})) {
+      $node_relations
+        = _add_to_relations_list($document, 'node', $current);
+      $self->{'current_node'} = $node_relations;
+    }
+    if (exists($self->{'current_part'})) {
+      my $part_relations = $self->{'current_part'};
+      if (not $part_relations->{'part_associated_section'}
+          and $node_relations) {
         # we only associate a part to the following node if the
         # part is not already associate to a sectioning command,
         # but the part can be associated to the sectioning command later
         # if a sectioning command follows the node.
-        $current->{'extra'} = {} if (!$current->{'extra'});
-        $current->{'extra'}->{'node_preceding_part'} = $part;
-        $part->{'extra'} = {} if (!defined($part->{'extra'}));
-        $part->{'extra'}->{'part_following_node'} = $current;
+        $node_relations->{'node_preceding_part'} = $part_relations;
+        $part_relations->{'part_following_node'} = $node_relations;
       }
     }
-    $self->{'current_node'} = $current;
   } elsif ($command eq 'listoffloats') {
-    _parse_float_type($current);
+    _parse_float_type($current, $current->{'contents'}->[0]);
   } else {
     if ($self->{'index_entry_commands'}->{$current->{'cmdname'}}) {
       $current->{'type'} = 'index_entry_command';
-      $current->{'info'} = {} if (!$current->{'info'});
-      $current->{'info'}->{'command_name'} = $current->{'cmdname'};
     }
     # Handle all the other 'line' commands.  Here just check that they
-    # have an argument.  Empty @top is allowed
-    if (!$current->{'args'}->[0]->{'contents'} and $command ne 'top') {
-      $self->_command_warn($current,
+    # have an argument.  Empty @top and @xrefname are allowed
+    if (!exists($line_arg->{'contents'}) and $command ne 'top'
+        and $command ne 'xrefname') {
+      _command_warn($self, $current,
              __("\@%s missing argument"), $command);
     } else {
       if (($command eq 'item' or $command eq 'itemx')
-          and $current->{'parent'}->{'cmdname'}
+          and exists($current->{'parent'}->{'cmdname'})
           and ($current->{'parent'}->{'cmdname'} eq 'ftable'
                or $current->{'parent'}->{'cmdname'} eq 'vtable')) {
         _enter_index_entry($self, $current->{'parent'}->{'cmdname'},
@@ -3915,7 +4067,7 @@ sub _end_line_misc_line($$$)
       # text after the brace command.
       if (_is_index_element($self, $current)) {
         _set_non_ignored_space_in_index_before_command(
-                                          $current->{'args'}->[0]);
+                                          $current->{'contents'}->[0]);
       }
     }
   }
@@ -3926,30 +4078,58 @@ sub _end_line_misc_line($$$)
     # Reparent the "@end" element to be a child of the block element.
     my $end = _pop_element_from_contents($self, $current);
     if ($block_commands{$end_command} ne 'conditional'
-        or ($current->{'cmdname'} and $current->{'cmdname'} eq $end_command)
-        or (not @{$self->{'conditional_stack'}}
+        or (exists($current->{'cmdname'})
+            and $current->{'cmdname'} eq $end_command)
+        or (not scalar(@{$self->{'conditional_stack'}})
             or $self->{'conditional_stack'}->[-1]->[0] ne $end_command)) {
       my $closed_command;
       ($closed_command, $current)
          = _close_commands($self, $current, $source_info, $end_command);
-      if ($closed_command) {
+      if (defined($closed_command)) {
         _close_command_cleanup($self, $closed_command);
         $end->{'parent'} = $closed_command;
         push @{$closed_command->{'contents'}}, $end;
       } else {
-        # block command not found for @end
+        # block command not found for @end.  The $end element will
+        # not be reparented and thus does not appear in the tree.
+        # Remove parents to remove cycles and have the $end subtree released.
+        Texinfo::ManipulateTree::tree_remove_parents($end);
       }
       # closing a menu command, but still in a menu. Open a menu_comment
-      if ($closed_command
+      if (defined($closed_command)
           and $block_commands{$closed_command->{'cmdname'}} eq 'menu'
-          and defined($self->_current_context_command())
-          and $block_commands{$self->_current_context_command()} eq 'menu') {
+          and defined(_current_context_command($self))
+          and $block_commands{_current_context_command($self)} eq 'menu') {
         print STDERR "CLOSE menu but still in menu context\n"
           if ($self->{'conf'}->{'DEBUG'});
-        push @{$current->{'contents'}}, {'type' => 'menu_comment',
+        push @{$current->{'contents'}},
+              Texinfo::TreeElement::new({'type' => 'menu_comment',
                                          'parent' => $current,
-                                         'contents' => [] };
+                                         'contents' => [] });
         $current = $current->{'contents'}->[-1];
+      } elsif (defined($closed_command)
+               and $closed_command->{'cmdname'} eq 'float') {
+        my $caption;
+        my $shortcaption;
+        foreach my $content (@{$closed_command->{'contents'}}) {
+          if (exists($content->{'cmdname'})) {
+            if ($content->{'cmdname'} eq 'caption') {
+              if ($caption) {
+                _command_warn($self, $content,
+                           __("ignoring multiple \@%s"), $content->{'cmdname'});
+              } else {
+                $caption = $content;
+              }
+            } elsif ($content->{'cmdname'} eq 'shortcaption') {
+              if ($shortcaption) {
+                _command_warn($self, $content,
+                           __("ignoring multiple \@%s"), $content->{'cmdname'});
+              } else {
+                $shortcaption = $content;
+              }
+            }
+          }
+        }
       }
 
       $current = _begin_preformatted($self, $current)
@@ -3994,73 +4174,83 @@ sub _end_line_misc_line($$$)
   }
 
   if ($command eq 'setfilename'
-      and ($self->{'current_node'} or $self->{'current_section'})) {
-    $self->_command_warn($misc_cmd,
+      and (exists($self->{'current_node'})
+           or exists($self->{'current_section'}))) {
+    _command_warn($self, $misc_cmd,
              __("\@%s after the first element"), $command);
   # columnfractions
   } elsif ($command eq 'columnfractions') {
     # in a multitable, we are in a block_line_arg
-    if (!$current->{'parent'} or !$current->{'parent'}->{'cmdname'}
-                 or $current->{'parent'}->{'cmdname'} ne 'multitable') {
-      $self->_line_error(
+    if (!exists($current->{'parent'})
+        or !exists($current->{'parent'}->{'parent'})
+        or !exists($current->{'parent'}->{'parent'}->{'cmdname'})
+        or $current->{'parent'}->{'parent'}->{'cmdname'} ne 'multitable') {
+      _line_error($self,
           sprintf(__("\@%s only meaningful on a \@multitable line"),
              $command), $source_info);
-    } else {
-      $current->{'parent'}->{'extra'} = {}
-        if (!defined($current->{'parent'}->{'extra'}));
-      $current->{'parent'}->{'extra'}->{'columnfractions'} = $misc_cmd;
     }
   } elsif ($root_commands{$data_cmdname}) {
-    $current = $current->{'contents'}->[-1];
-    delete $current->{'remaining_args'};
+    $current = $command_element;
+    delete $command_element->{'remaining_args'};
+    my $section_relations;
+
+    if ($command ne 'node') {
+      $section_relations
+        = _add_to_relations_list($document, 'section', $command_element);
+    }
 
     # associate the section (not part) with the current node.
     if ($command ne 'node' and $command ne 'part') {
-      if ($self->{'current_node'}
-         and (!$self->{'current_node'}->{'extra'}
-              or !$self->{'current_node'}->{'extra'}->{'associated_section'})) {
-        $self->{'current_node'}->{'extra'} = {}
-          if (!$self->{'current_node'}->{'extra'});
-        $self->{'current_node'}->{'extra'}->{'associated_section'} = $current;
-        $current->{'extra'} = {} if (!$current->{'extra'});
-        $current->{'extra'}->{'associated_node'} = $self->{'current_node'};
+      # associate section with the current node as its title.
+      if (exists($self->{'current_node'})) {
+        my $node_relations = $self->{'current_node'};
+        _associate_title_command_anchor($node_relations, $command_element,
+                                        $section_relations);
+        if (!exists($node_relations->{'associated_section'})) {
+          $node_relations->{'associated_section'} = $section_relations;
+          $section_relations->{'associated_node'} = $node_relations;
+        }
       }
-      if ($self->{'current_part'}) {
-        $current->{'extra'} = {} if (!defined($current->{'extra'}));
-        $current->{'extra'}->{'associated_part'} = $self->{'current_part'};
-        $self->{'current_part'}->{'extra'} = {}
-          if (!defined($self->{'current_part'}->{'extra'}));
-        $self->{'current_part'}->{'extra'}->{'part_associated_section'}
-                                                 = $current;
-        if ($current->{'cmdname'} eq 'top') {
-          $self->_line_warn("\@part should not be associated with \@top",
-                           $self->{'current_part'}->{'source_info'});
+      if (exists($self->{'current_part'})) {
+        my $part_relations = $self->{'current_part'};
+        $section_relations->{'associated_part'} = $part_relations;
+        $part_relations->{'part_associated_section'} = $section_relations;
+        if ($command_element->{'cmdname'} eq 'top') {
+          _line_warn($self, "\@part should not be associated with \@top",
+                          $part_relations->{'element'}->{'source_info'});
         }
         delete $self->{'current_part'};
       }
-      $self->{'current_section'} = $current;
+      $self->{'current_section'} = $section_relations;
     } elsif ($command eq 'part') {
-      $self->{'current_part'} = $current;
-      if ($self->{'current_node'}
-         and (!$self->{'current_node'}->{'extra'}
-              or !$self->{'current_node'}->{'extra'}->{'associated_section'})) {
-        $self->_line_warn(sprintf(__(
-         "\@node precedes \@%s, but parts may not be associated with nodes"),
-                                  $command), $source_info);
+      $self->{'current_part'} = $section_relations;
+      if (exists($self->{'current_node'})) {
+        my $node_relations = $self->{'current_node'};
+        if (!exists($node_relations->{'associated_section'})) {
+          _line_warn($self, sprintf(__(
+      "\@node precedes \@%s, but parts may not be associated with nodes"),
+                                    $command), $source_info);
+        }
       }
+    }
+    # only *heading as sectioning commands are handled just before
+  } elsif ($sectioning_heading_commands{$data_cmdname}
+           or $data_cmdname eq 'xrefname') {
+    my $heading_relations = _add_to_relations_list($document, 'heading',
+                                                   $command_element);
+    if (exists($self->{'current_node'})) {
+      _associate_title_command_anchor($self->{'current_node'},
+                                    $command_element, $heading_relations);
     }
   }
   return $current;
 }
 
-sub _end_line_def_line($$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $source_info = shift;
+sub _end_line_def_line($$$) {
+  my ($self, $current, $source_info) = @_;
 
   my $def_command;
-  my $top_context = $self->_top_context();
+  my $top_context = _top_context($self);
 
   my $context_command
    = _pop_context($self, ['ct_def'], $source_info, $current);
@@ -4075,7 +4265,7 @@ sub _end_line_def_line($$$)
   $current = $current->{'parent'};
 
   if (scalar(keys(%$arguments)) == 0) {
-    $self->_command_warn($current,
+    _command_warn($self, $current,
                          __('missing category for @%s'),
        $current->{'extra'}->{'original_def_cmdname'});
   } else {
@@ -4088,12 +4278,12 @@ sub _end_line_def_line($$$)
       my $arg = $name_element->{'contents'}->[0];
       $index_entry = $name_element
        # empty bracketed
-        unless ($arg->{'type'}
+        unless (exists($arg->{'type'})
                 and $arg->{'type'} eq 'bracketed_arg'
-                and (!$arg->{'contents'}
+                and (!exists($arg->{'contents'})
                      or (!scalar(@{$arg->{'contents'}}))
                      or (scalar(@{$arg->{'contents'}}) == 1
-                        and defined($arg->{'contents'}->[0]->{'text'})
+                        and exists($arg->{'contents'}->[0]->{'text'})
                         and $arg->{'contents'}->[0]->{'text'} !~ /\S/)));
     }
     if (defined($index_entry)) {
@@ -4119,6 +4309,12 @@ sub _end_line_def_line($$$)
       if ($index_entry) {
         my $element_copy
           = Texinfo::ManipulateTree::copy_treeNonXS($index_entry);
+        delete $element_copy->{'type'};
+        if (exists($element_copy->{'contents'})
+            and exists($element_copy->{'contents'}->[0]->{'type'})
+            and $element_copy->{'contents'}->[0]->{'type'} eq 'bracketed_arg') {
+          $element_copy->{'contents'}->[0]->{'type'} = 'brace_arg';
+        }
         $current->{'extra'}->{'def_index_element'} = $element_copy;
       }
 
@@ -4128,7 +4324,7 @@ sub _end_line_def_line($$$)
            if $current->{'extra'}->{'def_command'} ne 'defline'
              and $current->{'extra'}->{'def_command'} ne 'deftypeline';
     } else {
-      $self->_command_warn($current,
+      _command_warn($self, $current,
                            __('missing name for @%s'),
          $current->{'extra'}->{'original_def_cmdname'});
     }
@@ -4139,20 +4335,22 @@ sub _end_line_def_line($$$)
   return $current;
 }
 
-sub _end_line_starting_block($$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $source_info = shift;
+sub _end_line_starting_block($$$) {
+  my ($self, $current, $source_info) = @_;
 
   my $document = $self->{'document'};
 
   my $command;
-  if ($current->{'parent'}->{'extra'}
-        and $current->{'parent'}->{'extra'}->{'def_command'}) {
-    $command = $current->{'parent'}->{'parent'}->{'cmdname'}
+  if (exists($current->{'parent'}->{'extra'})
+      and exists($current->{'parent'}->{'extra'}->{'def_command'})) {
+    $command = $current->{'parent'}->{'parent'}->{'cmdname'};
   } else {
-    $command = $current->{'parent'}->{'cmdname'};
+    if (exists($current->{'parent'}->{'cmdname'})) {
+      $command = $current->{'parent'}->{'cmdname'};
+    } elsif (exists($current->{'parent'}->{'parent'})
+             and exists($current->{'parent'}->{'parent'}->{'cmdname'})) {
+      $command = $current->{'parent'}->{'parent'}->{'cmdname'};
+    }
   }
   $command = '' if !defined($command);
 
@@ -4161,8 +4359,8 @@ sub _end_line_starting_block($$$)
   }
   _isolate_last_space($self, $current);
 
-  if ($current->{'parent'}->{'extra'}
-        and $current->{'parent'}->{'extra'}->{'def_command'}) {
+  if (exists($current->{'parent'}->{'extra'})
+      and exists($current->{'parent'}->{'extra'}->{'def_command'})) {
     $current = _end_line_def_line($self, $current, $source_info);
     return $current;
   }
@@ -4177,220 +4375,163 @@ sub _end_line_starting_block($$$)
 
   # @multitable args
   if ($command eq 'multitable'
-      and $current->{'parent'}->{'extra'}
-      and defined($current->{'parent'}->{'extra'}->{'columnfractions'})) {
-    my $multitable = $current->{'parent'};
-    my $misc_cmd = $current->{'parent'}->{'extra'}->{'columnfractions'};
+      and exists($current->{'contents'})
+      and exists($current->{'contents'}->[0]->{'cmdname'})
+      and $current->{'contents'}->[0]->{'cmdname'} eq 'columnfractions') {
+    my $multitable = $current->{'parent'}->{'parent'};
+    my $columnfractions = $current->{'contents'}->[0];
+    my $max_column = 0;
 
-    $multitable->{'extra'} = {} if (!defined($multitable->{'extra'}));
-    if ($misc_cmd->{'extra'}
-        and defined($misc_cmd->{'extra'}->{'misc_args'})) {
-      $multitable->{'extra'}->{'max_columns'}
-          = scalar(@{$misc_cmd->{'extra'}->{'misc_args'}});
-    } else {
-      $multitable->{'extra'}->{'max_columns'} = 0;
-      delete $multitable->{'extra'}->{'columnfractions'};
+    if (exists($columnfractions->{'extra'})
+        and exists($columnfractions->{'extra'}->{'misc_args'})) {
+      $max_column = scalar(@{$columnfractions->{'extra'}->{'misc_args'}});
     }
+
+    $multitable->{'extra'} = {} if (!exists($multitable->{'extra'}));
+    $multitable->{'extra'}->{'max_columns'} = $max_column;
   } elsif ($command eq 'multitable') {
+    my $multitable = $current->{'parent'}->{'parent'};
     # determine max columns based on prototypes
     my $max_columns = 0;
-    if ($current->{'contents'}) {
+    if (exists($current->{'contents'})) {
       foreach my $content (@{$current->{'contents'}}) {
-        if ($content->{'type'} and $content->{'type'} eq 'bracketed_arg') {
+        if (exists($content->{'type'})
+            and $content->{'type'} eq 'bracketed_arg') {
           $max_columns++;
-        } elsif ($content->{'text'}) {
+        } elsif (exists($content->{'text'})) {
           # TODO this should be a warning or an error - all prototypes
           # on a @multitable line should be in braces, as documented in the
           # Texinfo manual.
         } else {
-          if (!$content->{'cmdname'}
+          if (!exists($content->{'cmdname'})
                 or ($content->{'cmdname'} ne 'c'
                     and $content->{'cmdname'} ne 'comment')) {
-            $self->_command_warn($current->{'parent'},
-                __("unexpected argument on \@%s line: %s"),
+            _command_warn($self, $multitable,
+                     __("unexpected argument on \@%s line: %s"),
                      $command,
                      Texinfo::Convert::Texinfo::convert_to_texinfo($content));
           }
         }
       }
     }
-    my $multitable = $current->{'parent'};
-    $multitable->{'extra'} = {} if (!$multitable->{'extra'});
+    $multitable->{'extra'} = {} if (!exists($multitable->{'extra'}));
     $multitable->{'extra'}->{'max_columns'} = $max_columns;
     if (!$max_columns) {
-      $self->_command_warn($multitable,
+      _command_warn($self, $multitable,
                            __("empty multitable"));
     }
   }
   $current = $current->{'parent'};
+  if (exists($current->{'type'})
+      and $current->{'type'} eq 'arguments_line') {
+    $current = $current->{'parent'};
+  }
   delete $current->{'remaining_args'};
+
+  # arguments_line type element
+  my $arguments_line = $current->{'contents'}->[0];
+  my $block_line_arg = $arguments_line->{'contents'}->[0];
 
   # @float args
   if ($command eq 'float') {
-    my $float_label_element;
-    $float_label_element = $current->{'args'}->[1]
-      if ($current->{'args'} and scalar(@{$current->{'args'}}) >= 2);
-    _check_register_target_element_label($self, $float_label_element,
-                                         $current, $source_info);
-
-    my $float_type = _parse_float_type($current);
-    push @{$document->{'listoffloats_list'}->{$float_type}}, $current;
-
-    if (defined($self->{'current_section'})) {
-      $current->{'extra'} = {} if (!defined($current->{'extra'}));
-      $current->{'extra'}->{'float_section'} = $self->{'current_section'};
+    if (scalar(@{$arguments_line->{'contents'}} >= 2)) {
+      my $float_label_element = $arguments_line->{'contents'}->[1];
+      _check_register_target_element_label($self, $float_label_element,
+                                           $current, $source_info);
     }
+
+    my $float_type = _parse_float_type($current,
+                                       $arguments_line->{'contents'}->[0]);
+
+    my $float_section_relations = $self->{'current_section'};
+    push @{$document->{'listoffloats_list'}->{$float_type}},
+                         [$current, $float_section_relations];
 
     # all the commands with @item
   } elsif ($blockitem_commands{$command}) {
     if ($command eq 'enumerate') {
-      my $spec = '1';
-      if ($current->{'args'} and $current->{'args'}->[0]
-          and $current->{'args'}->[0]->{'contents'}
-          and @{$current->{'args'}->[0]->{'contents'}}) {
-        if (scalar(@{$current->{'args'}->[0]->{'contents'}}) > 1) {
-          $self->_command_error($current,
+      if (exists($block_line_arg->{'contents'})) {
+        if (scalar(@{$block_line_arg->{'contents'}}) > 1) {
+          _command_error($self, $current,
                       __("superfluous argument to \@%s"), $command);
         }
-        my $arg = $current->{'args'}->[0]->{'contents'}->[0];
-        if (!defined($arg->{'text'})
-            or $arg->{'text'} !~ /^((\d+)|([[:alpha:]]))$/) {
-          $self->_command_error($current,
+        my $arg = $block_line_arg->{'contents'}->[0];
+        if (!exists($arg->{'text'})
+            or $arg->{'text'} !~ /^(\d+|[[:alpha:]])$/) {
+          _command_error($self, $current,
                       __("bad argument to \@%s"), $command);
-        } else {
-          $spec = $arg->{'text'};
         }
       }
-      $current->{'extra'} = {} if (!$current->{'extra'});
-      $current->{'extra'}->{'enumerate_specification'} = $spec;
-    } elsif ($block_commands{$command} eq 'item_line') {
-      if (!$current->{'extra'}
-          or !$current->{'extra'}->{'command_as_argument'}) {
-        if ($current->{'args'}->[0]->{'contents'}
-            and scalar(@{$current->{'args'}->[0]->{'contents'}})) {
-          # expand the contents to avoid surrounding spaces
-          my $texi_arg
-            = Texinfo::Convert::Texinfo::convert_to_texinfo(
-                    {'contents' => $current->{'args'}->[0]->{'contents'}});
-          $self->_command_error($current,
-                                __("bad argument to \@%s: %s"),
-                                $command, $texi_arg);
-        } else {
-          $self->_command_error($current,
-                                __("missing \@%s argument"),
-                                $command);
-        }
-      } elsif ($self->{'brace_commands'}->{
-    $current->{'extra'}->{'command_as_argument'}->{'cmdname'}} eq 'noarg') {
-        $self->_command_error($current,
-  __("command \@%s not accepting argument in brace should not be on \@%s line"),
-            $current->{'extra'}->{'command_as_argument'}->{'cmdname'},
-            $current->{'cmdname'});
-        delete $current->{'extra'}->{'command_as_argument'};
-        if (scalar(keys(%{$current->{'extra'}})) == 0) {
-          delete $current->{'extra'};
-        }
-      }
-    } elsif ($command eq 'itemize'
-             and $current->{'extra'}
-             and $current->{'extra'}->{'command_as_argument'}) {
-      my $command_as_argument = $current->{'extra'}->{'command_as_argument'};
-      # This code checks that the command_as_argument of the @itemize
-      # is alone on the line, otherwise it is not a command_as_argument.
-      my $i;
-      my $line_arg = $current->{'args'}->[0];
-      my $contents_nr = scalar(@{$line_arg->{'contents'}});
-      for ($i = 0; $i < $contents_nr; $i++) {
-        if ($line_arg->{'contents'}->[$i] eq $command_as_argument) {
-          $i++;
-          last;
-        }
-      }
-      for (; $i < $contents_nr; $i++) {
-        my $arg = $line_arg->{'contents'}->[$i];
-        if (!(($arg->{'cmdname'}
-               and ($arg->{'cmdname'} eq 'c'
-                    or $arg->{'cmdname'} eq 'comment'))
-              or (defined($arg->{'text'}) and $arg->{'text'} !~ /\S/))) {
-          delete $current->{'extra'}->{'command_as_argument'};
-          if (scalar(keys(%{$current->{'extra'}})) == 0) {
-            delete $current->{'extra'};
+    } elsif ($command eq 'itemize') {
+    # Check if command_as_argument isn't an accent command
+      if (exists($block_line_arg->{'contents'})
+          and scalar(@{$block_line_arg->{'contents'}}) == 1) {
+        my $arg = $block_line_arg->{'contents'}->[0];
+        if (exists($arg->{'cmdname'})
+            and (!exists($arg->{'contents'})
+                 or (scalar(@{$arg->{'contents'}}) == 1
+                     and !exists($arg->{'contents'}->[0]->{'contents'})))) {
+          my $cmdname = $arg->{'cmdname'};
+          if ($accent_commands{$cmdname}) {
+            _command_warn($self, $current,
+                  __("accent command `\@%s' not allowed as \@%s argument"),
+                  $cmdname, $command);
           }
-          $command_as_argument = undef;
-          last;
         }
       }
+      my $command_as_argument
+        = Texinfo::Common::block_line_argument_command($block_line_arg);
+
       # if the command as argument does not have braces but it is
       # not a mark (noarg) command, warn
       if (defined($command_as_argument)
-          and !$command_as_argument->{'args'}
+          and !exists($command_as_argument->{'contents'})
           and $brace_commands{$command_as_argument->{'cmdname'}} ne 'noarg') {
         my $cmdname = $command_as_argument->{'cmdname'};
-        $self->_command_warn($current, __("\@%s expected braces"),
+        _command_warn($self, $current, __("\@%s expected braces"),
                              $cmdname);
       }
-    }
-    # Check if command_as_argument isn't an accent command
-    if ($current->{'extra'}
-        and $current->{'extra'}->{'command_as_argument'}
-        and $accent_commands{$current->{'extra'}->{'command_as_argument'}
-                                                            ->{'cmdname'}}) {
-      # this can only happen to an accent command with brace, if without
-      # brace it is not set as command_as_argument to begin with.
-      $self->_command_warn($current,
-            __("accent command `\@%s' not allowed as \@%s argument"),
-            $current->{'extra'}->{'command_as_argument'}->{'cmdname'},
-            $command);
-      delete $current->{'extra'}->{'command_as_argument'};
-      if (scalar(keys(%{$current->{'extra'}})) == 0) {
-        delete $current->{'extra'};
-      }
-    }
-    if ($command eq 'itemize') {
-      if (!$current->{'args'}
-          or !scalar(@{$current->{'args'}})
-          or !$current->{'args'}->[0]->{'contents'}) {
-        my $block_line_arg;
-        if ($current->{'args'} and $current->{'args'}->[-1]
-            and $current->{'args'}->[-1]->{'type'}
-            and $current->{'args'}->[-1]->{'type'} eq 'block_line_arg') {
-          $block_line_arg = $current->{'args'}->[-1];
-        } else {
-          $block_line_arg = { 'type' => 'block_line_arg',
-                              'parent' => $current,
-                              'contents' => [] };
-          unshift @{$current->{'args'}}, $block_line_arg;
-        }
-        my $inserted = { 'cmdname' => 'bullet',
-                         'info' => {'inserted' => 1},
-                         'parent' => $block_line_arg };
-        unshift @{$block_line_arg->{'contents'}}, $inserted;
-        $current->{'extra'} = {} if (!$current->{'extra'});
-        $current->{'extra'}->{'command_as_argument'} = $inserted;
-      }
     } elsif ($block_commands{$command} eq 'item_line') {
-      $current->{'extra'} = {} if (!$current->{'extra'});
-      if (!$current->{'extra'}->{'command_as_argument'}) {
-        my $inserted =  { 'cmdname' => 'asis',
-                          'info' => {'inserted' => 1},
-                          'parent' => $current };
-        unshift @{$current->{'args'}}, $inserted;
-        $current->{'extra'}->{'command_as_argument'} = $inserted;
+      my $command_as_argument
+        = Texinfo::Common::block_line_argument_command($block_line_arg);
+      if (!defined($command_as_argument)) {
+        if (exists($block_line_arg->{'contents'})) {
+          # expand the contents to avoid surrounding spaces
+          my $texi_arg
+            = Texinfo::Convert::Texinfo::convert_to_texinfo(
+                Texinfo::TreeElement::new(
+                  {'contents' => $block_line_arg->{'contents'}}));
+          _command_error($self, $current,
+                                __("bad argument to \@%s: %s"),
+                                $command, $texi_arg);
+        } else {
+          _command_error($self, $current,
+                                __("missing \@%s argument"),
+                                $command);
+        }
+      }
+      if (defined($command_as_argument)
+          and $self->{'brace_commands'}->{$command_as_argument->{'cmdname'}}
+                                                                eq 'noarg') {
+        _command_error($self, $current,
+  __("command \@%s not accepting argument in brace should not be on \@%s line"),
+            $command_as_argument->{'cmdname'},
+            $current->{'cmdname'});
+        $command_as_argument = undef;
       }
     }
-    push @{$current->{'contents'}}, { 'type' => 'before_item',
-                                      'parent', $current };
+    push @{$current->{'contents'}},
+      Texinfo::TreeElement::new({ 'type' => 'before_item',
+                                  'parent' => $current });
     $current = $current->{'contents'}->[-1];
   } elsif (not $commands_args_number{$command}
            and not exists($variadic_commands{$command})
-           and $current->{'args'}
-           and scalar(@{$current->{'args'}})
-           and $current->{'args'}->[0]->{'contents'}
-           and scalar(@{$current->{'args'}->[0]->{'contents'}})) {
+           and defined($block_line_arg->{'contents'})) {
     # expand the contents to avoid surrounding spaces
     my $texi_arg = Texinfo::Convert::Texinfo::convert_to_texinfo(
-                       {'contents' => $current->{'args'}->[0]->{'contents'}});
-    $self->_command_warn($current,
+           Texinfo::TreeElement::new(
+                 {'contents' => $block_line_arg->{'contents'}}));
+    _command_warn($self, $current,
                          __("unexpected argument on \@%s line: %s"),
                          $command, $texi_arg);
   }
@@ -4400,13 +4541,12 @@ sub _end_line_starting_block($$$)
     if ($command eq 'ifclear' or $command eq 'ifset'
         or $command eq 'ifcommanddefined'
         or $command eq 'ifcommandnotdefined') {
-      if ($current->{'args'} and scalar(@{$current->{'args'}} == 1)
-          and $current->{'args'}->[0]->{'contents'}
-          and scalar(@{$current->{'args'}->[0]->{'contents'}} == 1)) {
-        if (defined($current->{'args'}->[0]->{'contents'}->[0]->{'text'})) {
-          my $name = $current->{'args'}->[0]->{'contents'}->[0]->{'text'};
+      if (exists($block_line_arg->{'contents'})
+          and scalar(@{$block_line_arg->{'contents'}} == 1)) {
+        if (exists($block_line_arg->{'contents'}->[0]->{'text'})) {
+          my $name = $block_line_arg->{'contents'}->[0]->{'text'};
           if ($name !~ /\S/) {
-            $self->_line_error(sprintf(
+            _line_error($self, sprintf(
                 __("\@%s requires a name"), $command), $source_info);
             $bad_line = 0;
           } else {
@@ -4427,10 +4567,10 @@ sub _end_line_starting_block($$$)
               if ($name =~ /^[[:alnum:]][[:alnum:]\-]*$/) {
                 my $command_is_defined = (
                   exists($all_commands{$name})
-                  or $self->{'macros'}->{$name}
-                  or $self->{'definfoenclose'}->{$name}
+                  or defined($self->{'macros'}->{$name})
+                  or defined($self->{'definfoenclose'}->{$name})
                   or exists($self->{'aliases'}->{$name})
-                  or $self->{'index_entry_commands'}->{$name}
+                  or defined($self->{'index_entry_commands'}->{$name})
                 );
                 if (($command_is_defined
                      and $command eq 'ifcommanddefined')
@@ -4446,11 +4586,11 @@ sub _end_line_starting_block($$$)
           }
         }
       } else {
-        $self->_line_error(sprintf(
+        _line_error($self, sprintf(
             __("\@%s requires a name"), $command), $source_info);
         $bad_line = 0;
       }
-      $self->_line_error(sprintf(
+      _line_error($self, sprintf(
         __("bad name for \@%s"), $command), $source_info)
          if ($bad_line);
     } elsif ($command =~ /^ifnot(.*)/) {
@@ -4484,17 +4624,18 @@ sub _end_line_starting_block($$$)
     }
   }
   if ($block_commands{$command} eq 'menu') {
-    push @{$current->{'contents'}}, {'type' => 'menu_comment',
-                                     'parent' => $current,
-                                     'contents' => [] };
+    push @{$current->{'contents'}},
+      Texinfo::TreeElement::new({'type' => 'menu_comment',
+                                 'parent' => $current,
+                                  'contents' => [] });
     $current = $current->{'contents'}->[-1];
     print STDERR "MENU_COMMENT OPEN\n" if ($self->{'conf'}->{'DEBUG'});
   }
   if ($block_commands{$command} eq 'format_raw'
       and $self->{'expanded_formats_hash'}->{$command}) {
     push @{$current->{'contents'}},
-        { 'type' => 'rawpreformatted',
-          'parent' => $current };
+      Texinfo::TreeElement::new({ 'type' => 'rawpreformatted',
+                                  'parent' => $current });
     $current = $current->{'contents'}->[-1];
   }
   $current = _begin_preformatted($self, $current)
@@ -4504,25 +4645,22 @@ sub _end_line_starting_block($$$)
   return $current;
 }
 
-sub _end_line_menu_entry ($$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $source_info = shift;
+sub _end_line_menu_entry($$$) {
+  my ($self, $current, $source_info) = @_;
 
   my $empty_menu_entry_node = 0;
   my $end_comment;
   if ($current->{'type'} eq 'menu_entry_node') {
-    if ($current->{'contents'}
-        and $current->{'contents'}->[-1]->{'cmdname'}
+    if (exists($current->{'contents'})
+        and exists($current->{'contents'}->[-1]->{'cmdname'})
         and ($current->{'contents'}->[-1]->{'cmdname'} eq 'c'
              or $current->{'contents'}->[-1]->{'cmdname'} eq 'comment')) {
       $end_comment = _pop_element_from_contents($self, $current);
     }
-    if (not $current->{'contents'}
+    if (not exists($current->{'contents'})
          # empty if only the end of line or spaces, including non ascii spaces
          or (scalar(@{$current->{'contents'}}) == 1
-             and defined($current->{'contents'}->[-1]->{'text'})
+             and exists($current->{'contents'}->[-1]->{'text'})
              and $current->{'contents'}->[-1]->{'text'} !~ /\S/)) {
       $empty_menu_entry_node = 1;
       push @{$current->{'contents'}}, $end_comment if ($end_comment);
@@ -4535,8 +4673,8 @@ sub _end_line_menu_entry ($$$)
     print STDERR "FINALLY NOT MENU ENTRY\n" if ($self->{'conf'}->{'DEBUG'});
     my $menu = $current->{'parent'}->{'parent'};
     my $menu_entry = _pop_element_from_contents($self, $menu);
-    if ($menu->{'contents'}
-        and $menu->{'contents'}->[-1]->{'type'}
+    if (exists($menu->{'contents'})
+        and exists($menu->{'contents'}->[-1]->{'type'})
         and $menu->{'contents'}->[-1]->{'type'} eq 'menu_entry') {
       my $entry = $menu->{'contents'}->[-1];
       my $description;
@@ -4550,51 +4688,55 @@ sub _end_line_menu_entry ($$$)
         $description_or_menu_comment = $description;
       } else {
         # Normally this cannot happen
-        $self->_bug_message("no description in menu_entry",
+        _bug_message($self, "no description in menu_entry",
                              $source_info, $current);
-        push @{$entry->{'contents'}}, {'type' => 'menu_entry_description',
-                                   'parent' => $entry, };
+        push @{$entry->{'contents'}},
+          Texinfo::TreeElement::new({'type' => 'menu_entry_description',
+                                     'parent' => $entry, });
         $description_or_menu_comment = $entry->{'contents'}->[-1];
       }
-    } elsif ($menu->{'contents'} and scalar(@{$menu->{'contents'}})
-             and $menu->{'contents'}->[-1]->{'type'}
+    } elsif (exists($menu->{'contents'})
+             and exists($menu->{'contents'}->[-1]->{'type'})
              and $menu->{'contents'}->[-1]->{'type'} eq 'menu_comment') {
       $description_or_menu_comment = $menu->{'contents'}->[-1];
       $menu_type_reopened = 'menu_comment';
     }
     if ($description_or_menu_comment) {
       $current = $description_or_menu_comment;
-      if ($current->{'contents'}->[-1]
-          and $current->{'contents'}->[-1]->{'type'}
+      if (exists($current->{'contents'})
+          and exists($current->{'contents'}->[-1]->{'type'})
           and $current->{'contents'}->[-1]->{'type'} eq 'preformatted') {
         $current = $current->{'contents'}->[-1];
       } else {
         # this should not happen
-        $self->_bug_message("description or menu comment not in preformatted",
+        _bug_message($self, "description or menu comment not in preformatted",
                             $source_info, $current);
-        push @{$current->{'contents'}}, {'type' => 'preformatted',
-                                  'parent' => $current, };
+        push @{$current->{'contents'}},
+          Texinfo::TreeElement::new({'type' => 'preformatted',
+                                     'parent' => $current, });
         $current = $current->{'contents'}->[-1];
       }
     } else {
-      push @{$menu->{'contents'}}, {'type' => 'menu_comment',
-                                  'parent' => $menu,
-                                  'contents' => [] };
+      push @{$menu->{'contents'}},
+        Texinfo::TreeElement::new({'type' => 'menu_comment',
+                                   'parent' => $menu,
+                                   'contents' => [] });
       $current = $menu->{'contents'}->[-1];
-      push @{$current->{'contents'}}, {'type' => 'preformatted',
-                                'parent' => $current, };
+      push @{$current->{'contents'}},
+        Texinfo::TreeElement::new({'type' => 'preformatted',
+                                   'parent' => $current, });
       $current = $current->{'contents'}->[-1];
       print STDERR "THEN MENU_COMMENT OPEN\n" if ($self->{'conf'}->{'DEBUG'});
     }
     # source marks tested in t/*macro.t macro_in_menu_comment_like_entry
     while (@{$menu_entry->{'contents'}}) {
       my $arg = shift @{$menu_entry->{'contents'}};
-      if (defined($arg->{'text'})) {
+      if (exists($arg->{'text'})) {
         $current = _merge_text($self, $current, $arg->{'text'}, $arg);
       } elsif ($arg->{'contents'}) {
         while (@{$arg->{'contents'}}) {
           my $content = shift @{$arg->{'contents'}};
-          if (defined($content->{'text'})) {
+          if (exists($content->{'text'})) {
             $current = _merge_text($self, $current, $content->{'text'},
                                    $content);
             $content = undef;
@@ -4603,6 +4745,7 @@ sub _end_line_menu_entry ($$$)
             push @{$current->{'contents'}}, $content;
           }
         }
+        $arg->{'contents'} = undef;
       }
       $arg = undef;
     }
@@ -4622,16 +4765,15 @@ sub _end_line_menu_entry ($$$)
 
 # close constructs and do stuff at end of line (or end of the document)
 sub _end_line($$$);
-sub _end_line($$$)
-{
+sub _end_line($$$) {
   my ($self, $current, $source_info) = @_;
 
   my $current_old = $current;
 
   my $prev_element_type;
-  if ($current->{'contents'}) {
+  if (exists($current->{'contents'})) {
     my $prev_element = $current->{'contents'}->[-1];
-    if ($prev_element->{'type'}) {
+    if (exists($prev_element->{'type'})) {
       $prev_element_type = $prev_element->{'type'};
     }
   }
@@ -4642,30 +4784,27 @@ sub _end_line($$$)
     print STDERR "END EMPTY LINE in "
         . Texinfo::Common::debug_print_element($current)."\n"
           if ($self->{'conf'}->{'DEBUG'});
-    if ($current->{'type'} and $current->{'type'} eq 'paragraph') {
+    if (exists($current->{'type'}) and $current->{'type'} eq 'paragraph') {
       # Remove empty_line element.
       my $empty_line = _pop_element_from_contents($self, $current);
       print STDERR "CLOSE PARA\n" if ($self->{'conf'}->{'DEBUG'});
       $current = _close_container($self, $current, $source_info);
       push @{$current->{'contents'}}, $empty_line;
-      $empty_line->{'parent'} = $current;
-    } elsif ($current->{'type'}
+    } elsif (exists($current->{'type'})
              and $current->{'type'} eq 'preformatted'
-             and $current->{'parent'}->{'type'}
+             and exists($current->{'parent'}->{'type'})
              and $current->{'parent'}->{'type'} eq 'menu_entry_description')  {
       # happens for an empty line following a menu_description
       my $empty_line = _pop_element_from_contents($self, $current);
       my $preformatted = $current;
       $current = $current->{'parent'};
-      if (not $preformatted->{'contents'} or
-          not scalar(@{$preformatted->{'contents'}})) {
+      if (not exists($preformatted->{'contents'})) {
         my $empty_preformatted = _pop_element_from_contents($self, $current);
         # it should not be possible to have associated source marks
         # as the source marks are either associated to the menu description
         # or to the empty line after the menu description.  Leave a message
         # in case it happens in the future/some unexpected case.
-        if ($self->{'conf'}->{'TEST'}
-            and $empty_preformatted->{'source_marks'}) {
+        if (exists($empty_preformatted->{'source_marks'})) {
           print STDERR "BUG: source_marks in menu description preformatted\n";
         }
       }
@@ -4673,50 +4812,50 @@ sub _end_line($$$)
       # first parent is menu_entry
       $current = $current->{'parent'}->{'parent'};
 
-      push @{$current->{'contents'}}, { 'type' => 'menu_comment',
+      push @{$current->{'contents'}},
+            Texinfo::TreeElement::new({ 'type' => 'menu_comment',
                                         'parent' => $current,
-                                        'contents' => [] };
+                                        'contents' => [] });
       $current = $current->{'contents'}->[-1];
-      push @{$current->{'contents'}}, { 'type' => 'preformatted',
+      push @{$current->{'contents'}},
+            Texinfo::TreeElement::new({ 'type' => 'preformatted',
                                         'parent' => $current,
-                                        'contents' => [] };
+                                        'contents' => [] });
       $current = $current->{'contents'}->[-1];
-      my $after_menu_description_line = {
-                                        'type' => 'after_menu_description_line',
-                                        'text' => $empty_line->{'text'},
-                                        'parent' => $current };
+      my $after_menu_description_line =
+        Texinfo::TreeElement::new({'type' => 'after_menu_description_line',
+                                   'text' => $empty_line->{'text'},});
       _transfer_source_marks($empty_line, $after_menu_description_line);
       push @{$current->{'contents'}}, $after_menu_description_line;
       print STDERR "MENU: END DESCRIPTION, OPEN COMMENT\n"
                                    if ($self->{'conf'}->{'DEBUG'});
-    } elsif ($self->_top_context() eq 'ct_paragraph') {
+    } elsif (_top_context($self) eq 'ct_paragraph') {
       # in a paragraph, but not directly.  For instance an empty line
       # in a style brace @-command
       $current = _end_paragraph($self, $current, $source_info);
-    # FIXME not sure about this one, could be better to close
-    # brace commands in more contexts.  Should make sure that
-    # it is ok before, for instance, it is not sure that CM_inlineraw
-    # should be closed that way, as it does not seems that the
-    # ct_inlineraw context is popped.
-    } elsif ($self->_top_context() eq 'ct_base') {
+    } elsif (_top_context($self) eq 'ct_base') {
       # closes no_paragraph brace commands that are not context brace
       # commands but contain a new line, anchor for example
       $current = _close_all_style_commands($self, $current, $source_info);
+    # TODO Close brace commands in more contexts?  Other contexts here could
+    # be ct_preformatted, ct_rawpreformatted, ct_math, ct_inlineraw.
+    # There are t.*.t tests with empty line in brace command in each of
+    # these contexts.
     }
 
   # end of a menu line.
-  } elsif ($current->{'type'}
-    and ($current->{'type'} eq 'menu_entry_name'
-     or $current->{'type'} eq 'menu_entry_node')) {
+  } elsif (exists($current->{'type'})
+           and ($current->{'type'} eq 'menu_entry_name'
+                or $current->{'type'} eq 'menu_entry_node')) {
     $current = _end_line_menu_entry($self, $current, $source_info);
   # block command lines
-  } elsif ($current->{'type'}
+  } elsif (exists($current->{'type'})
             and $current->{'type'} eq 'block_line_arg') {
     $current = _end_line_starting_block($self, $current, $source_info);
 
   # misc command line arguments
   # Never go here if lineraw/noarg/...
-  } elsif ($current->{'type'} and $current->{'type'} eq 'line_arg') {
+  } elsif (exists($current->{'type'}) and $current->{'type'} eq 'line_arg') {
     $current = _end_line_misc_line($self, $current, $source_info);
   } elsif (defined($prev_element_type)
            and ($prev_element_type eq 'internal_spaces_before_argument'
@@ -4730,7 +4869,7 @@ sub _end_line($$$)
   # this happens if there is a nesting of @-commands on a line, for
   # instance line commands, but also bogus brace commands
   # without args or not closed.   They are reprocessed here.
-  my $top_context = $self->_top_context();
+  my $top_context = _top_context($self);
   if (($top_context eq 'ct_line'
        and defined($self->{'context_command_stack'}->[-1]))
       or $top_context eq 'ct_def') {
@@ -4741,24 +4880,22 @@ sub _end_line($$$)
     # should correspond to a bogus brace @-commands without argument
     # followed by spaces only, and not by newline, at the end of the document
     # on a line/def command
-    if ($current->{'cmdname'}
+    if (exists($current->{'cmdname'})
       and defined($self->{'brace_commands'}->{$current->{'cmdname'}})) {
-      $self->_line_error(sprintf(__("\@%s expected braces"),
+      _line_error($self, sprintf(__("\@%s expected braces"),
                          $current->{'cmdname'}), $source_info);
-      if ($current->{'contents'}) {
-        _gather_spaces_after_cmd_before_arg($self, $current);
-      }
       $current = $current->{'parent'};
     }
 
     if ($top_context eq 'ct_def') {
       while ($current->{'parent'}
-            and !($current->{'parent'}->{'extra'}
-                  and $current->{'parent'}->{'extra'}->{'def_command'})) {
+            and
+             !(exists($current->{'parent'}->{'extra'})
+               and exists($current->{'parent'}->{'extra'}->{'def_command'}))) {
         $current = _close_current($self, $current, $source_info);
       }
     } else {
-      while ($current->{'parent'} and !($current->{'type'}
+      while (exists($current->{'parent'}) and !(exists($current->{'type'})
              and ($current->{'type'} eq 'block_line_arg'
                   or $current->{'type'} eq 'line_arg'))) {
         $current = _close_current($self, $current, $source_info);
@@ -4776,13 +4913,13 @@ sub _end_line($$$)
         $tree_msg
             .= $indent_str . Texinfo::Common::debug_print_element($current);
       }
-      $self->_bug_message("Nothing closed while a line context remains\n"
+      _bug_message($self, "Nothing closed while a line context remains\n"
                                                                 . $tree_msg,
                           $source_info);
       die;
     }
 
-    $current = $self->_end_line($current, $source_info);
+    $current = _end_line($self, $current, $source_info);
   }
   return $current;
 }
@@ -4796,45 +4933,48 @@ sub _end_line($$$)
 sub _start_empty_line_after_command($$$$) {
   my ($self, $line, $current, $command) = @_;
 
+  my $type;
+  if (defined($command)) {
+    $type = 'internal_spaces_after_command';
+    $self->{'internal_space_holder'} = $command;
+  } else {
+    $type = 'ignorable_spaces_after_command';
+  }
+
   # based on whitespace_chars_except_newline in XS parser
   $line =~ s/^([ \t\cK\f]*)//;
-  my $spaces_after_command = { 'type' => 'ignorable_spaces_after_command',
-                               'text' => $1,
-                               'parent' => $current,
-                             };
+  my $spaces_after_command
+   = Texinfo::TreeElement::new({'type' => $type,
+                                'text' => $1,});
   push @{$current->{'contents'}}, $spaces_after_command;
-  if (defined($command)) {
-    $spaces_after_command->{'type'} = 'internal_spaces_after_command';
-    $self->{'internal_space_holder'} = $command;
-  }
   return $line;
 }
 
-sub _check_register_target_element_label($$$$)
-{
+sub _check_register_target_element_label($$$$) {
   my ($self, $label_element, $target_element, $source_info) = @_;
 
-  if ($label_element and $label_element->{'contents'}) {
-    my ($label_info, $modified_node_content)
+  if (defined($label_element) and exists($label_element->{'contents'})) {
+    my $label_info
       = Texinfo::Common::parse_node_manual($label_element);
-    if ($label_info and $label_info->{'manual_content'}) {
-      $self->_line_error(sprintf(__("syntax for an external node used for `%s'"),
+    if (defined($label_info) and exists($label_info->{'manual_content'})) {
+      _line_error($self, sprintf(__("syntax for an external node used for `%s'"),
        # use contents to avoid leading/trailing spaces
        Texinfo::Convert::Texinfo::convert_to_texinfo(
-                                    {'contents' => $label_element->{'contents'}})),
+          Texinfo::TreeElement::new(
+                {'contents' => $label_element->{'contents'}}))),
                          $source_info);
     }
     my $normalized
-         = Texinfo::Convert::NodeNameNormalization::convert_to_identifier(
-             $label_element);
+      = Texinfo::Convert::NodeNameNormalization::convert_to_node_identifier(
+          $label_element);
     if ($normalized !~ /[^-]/) {
-      $self->_line_error(sprintf(__("empty node name after expansion `%s'"),
+      _line_error($self, sprintf(__("empty node name after expansion `%s'"),
                          # convert the contents only, to avoid spaces
                               Texinfo::Convert::Texinfo::convert_to_texinfo(
-                               {'contents' => $label_element->{'contents'}})),
+    Texinfo::TreeElement::new({'contents' => $label_element->{'contents'}}))),
                                  $target_element->{'source_info'});
     } else {
-      $target_element->{'extra'} = {} if (!$target_element->{'extra'});
+      $target_element->{'extra'} = {} if (!exists($target_element->{'extra'}));
       $target_element->{'extra'}->{'normalized'} = $normalized;
     }
   }
@@ -4845,41 +4985,40 @@ sub _check_register_target_element_label($$$$)
 # Note that this function isn't completely reliable because it
 # doesn't look deep into the element tree.
 # Consistent with XS parser
-sub _check_empty_expansion($)
-{
+sub _check_empty_expansion($) {
   my $current = shift;
 
   foreach my $content (@$current) {
-    if (!(($content->{'cmdname'}
+    if (!((exists($content->{'cmdname'})
            and ($content->{'cmdname'} eq ' ' or $content->{'cmdname'} eq "\t"
                 or $content->{'cmdname'} eq "\n"
                 or $content->{'cmdname'} eq 'c'
                 or $content->{'cmdname'} eq 'comment'
                 or $content->{'cmdname'} eq ':'))
-           or (defined($content->{'text'}) and $content->{'text'} !~ /\S/))) {
+           or (exists($content->{'text'}) and $content->{'text'} !~ /\S/))) {
       return 0;
     }
   }
   return 1;
 }
 
-sub _register_extra_menu_entry_information($$;$)
-{
+sub _register_extra_menu_entry_information($$;$) {
   my ($self, $current, $source_info) = @_;
 
   my $menu_entry_node;
   foreach my $arg (@{$current->{'contents'}}) {
     if ($arg->{'type'} eq 'menu_entry_name') {
-      if (not $arg->{'contents'} or scalar(@{$arg->{'contents'}}) == 0) {
-        $self->_line_warn(sprintf(__("empty menu entry name in `%s'"),
+      if (not exists($arg->{'contents'})) {
+        _line_warn($self, sprintf(__("empty menu entry name in `%s'"),
                    Texinfo::Convert::Texinfo::convert_to_texinfo($current)),
                           $source_info);
       }
     } elsif ($arg->{'type'} eq 'menu_entry_node') {
       _isolate_trailing_space($arg, 'space_at_end_menu_node');
-      if (! $arg->{'contents'}) {
-        if ($self->{'conf'}->{'FORMAT_MENU'} eq 'menu') {
-          $self->_line_error(__("empty node name in menu entry"), $source_info);
+      if (! exists($arg->{'contents'})) {
+        my $format_menu = $self->{'conf'}->{'FORMAT_MENU'};
+        if ($format_menu eq 'menu' or $format_menu eq 'menu_no_detailmenu') {
+          _line_error($self, __("empty node name in menu entry"), $source_info);
         }
       } else {
         $menu_entry_node = $arg;
@@ -4887,12 +5026,12 @@ sub _register_extra_menu_entry_information($$;$)
           = Texinfo::Common::parse_node_manual($arg, 1);
         if (defined($parsed_entry_node)) {
           foreach my $label_info (keys(%$parsed_entry_node)) {
-            $arg->{'extra'} = {} if (!$arg->{'extra'});
+            $arg->{'extra'} = {} if (!exists($arg->{'extra'}));
             $arg->{'extra'}->{$label_info}
               = $parsed_entry_node->{$label_info};
           }
         } else {
-          $self->_bug_message("No label info for menu_entry_node contents",
+          _bug_message($self, "No label info for menu_entry_node contents",
                               $source_info, $current);
         }
       }
@@ -4901,8 +5040,7 @@ sub _register_extra_menu_entry_information($$;$)
   return $menu_entry_node;
 }
 
-sub _enter_menu_entry_node($$$)
-{
+sub _enter_menu_entry_node($$$) {
   my ($self, $current, $source_info) = @_;
 
   $current->{'source_info'} = {%$source_info};
@@ -4912,13 +5050,15 @@ sub _enter_menu_entry_node($$$)
   push @{$self->{'document'}->{'internal_references'}}, $menu_entry_node
      if (defined($menu_entry_node));
 
-  my $description = { 'type' => 'menu_entry_description',
-                      'parent' => $current };
+  my $description
+    = Texinfo::TreeElement::new({ 'type' => 'menu_entry_description',
+                                  'parent' => $current });
   push @{$current->{'contents'}}, $description;
 
   $current = $description;
-  push @{$current->{'contents'}}, {'type' => 'preformatted',
-                                   'parent' => $current, };
+  push @{$current->{'contents'}},
+        Texinfo::TreeElement::new({'type' => 'preformatted',
+                                   'parent' => $current, });
   $current = $current->{'contents'}->[-1];
   return $current;
 }
@@ -4926,38 +5066,40 @@ sub _enter_menu_entry_node($$$)
 # If the container can hold a command as an argument, determined as
 # parent element taking a command as an argument, like
 # @itemize @bullet, and the command as argument being the only content.
-sub _parent_of_command_as_argument($)
-{
+sub _parent_of_command_as_argument($) {
   my $current = shift;
-  return ($current and $current->{'type'}
+
+  return ($current and exists($current->{'type'})
       and $current->{'type'} eq 'block_line_arg'
-      and $current->{'parent'}
-      and $current->{'parent'}->{'cmdname'}
-      and ($current->{'parent'}->{'cmdname'} eq 'itemize'
-           or ($block_commands{$current->{'parent'}->{'cmdname'}}
-               and $block_commands{$current->{'parent'}->{'cmdname'}} eq 'item_line'))
+      and exists($current->{'parent'})
+      and exists($current->{'parent'}->{'parent'})
+      and exists($current->{'parent'}->{'parent'}->{'cmdname'})
+      and ($current->{'parent'}->{'parent'}->{'cmdname'} eq 'itemize'
+           or ($block_commands{$current->{'parent'}->{'parent'}->{'cmdname'}}
+               and $block_commands{$current->{'parent'}->{'parent'}->{'cmdname'}}
+                                                                eq 'item_line'))
       and scalar(@{$current->{'contents'}}) == 1);
 }
 
-# register a command like @bullet with @itemize, or @asis with @table
-sub _register_command_as_argument($$)
-{
-  my $self = shift;
-  my $cmd_as_arg = shift;
-  print STDERR "FOR PARENT \@$cmd_as_arg->{'parent'}->{'parent'}->{'cmdname'} ".
-         "command_as_argument $cmd_as_arg->{'cmdname'}\n"
-              if ($self->{'conf'}->{'DEBUG'});
-  $cmd_as_arg->{'parent'}->{'parent'}->{'extra'} = {}
-    if (!defined($cmd_as_arg->{'parent'}->{'parent'}->{'extra'}));
-  $cmd_as_arg->{'parent'}->{'parent'}->{'extra'}->{'command_as_argument'}
-    = $cmd_as_arg;
+# register command_as_argument_kbd_code
+sub _register_command_as_argument($$) {
+  my ($self, $cmd_as_arg) = @_;
+
   if ($cmd_as_arg->{'cmdname'} eq 'kbd'
-      and _kbd_formatted_as_code($self, $cmd_as_arg->{'parent'}->{'parent'})) {
-    $cmd_as_arg->{'parent'}->{'parent'}->{'extra'}->{'command_as_argument_kbd_code'} = 1;
+      and _kbd_formatted_as_code($self)) {
+    my $command_element = $cmd_as_arg->{'parent'}->{'parent'}->{'parent'};
+
+    print STDERR "FOR PARENT \@$command_element->{'cmdname'} ".
+           "command_as_argument $cmd_as_arg->{'cmdname'}\n"
+                if ($self->{'conf'}->{'DEBUG'});
+
+    $command_element->{'extra'} = {}
+       if (!exists($command_element->{'extra'}));
+    $command_element->{'extra'}->{'command_as_argument_kbd_code'} = 1;
   }
 }
 
-sub _is_index_element {
+sub _is_index_element($$) {
   my ($self, $element) = @_;
 
   if (!$element->{'cmdname'}
@@ -5015,8 +5157,8 @@ sub _parse_texi_regex {
     $asterisk, $form_feed, $menu_only_separator, $misc_text);
 }
 
-sub _check_line_directive {
-  my ($self, $line, $source_info) = @_;
+sub _check_line_directive($$$$) {
+  my ($self, $current, $line, $source_info) = @_;
 
   if ($self->{'conf'}->{'CPP_LINE_DIRECTIVES'}
       and defined($source_info->{'file_name'})
@@ -5024,58 +5166,67 @@ sub _check_line_directive {
       and !defined($source_info->{'macro'})
       and $line =~ /^\s*#\s*(line)? (\d+)(( "([^"]+)")(\s+\d+)*)?\s*$/) {
     _save_line_directive($self, int($2), $5);
+    my $line_directive_source_mark = {'sourcemark_type' => 'line_directive',
+                                      'line' => $line};
+    _register_source_mark($self, $current, $line_directive_source_mark);
     return 1;
   }
   return 0;
 }
 
 # Check whether $COMMAND can appear within $CURRENT->{'parent'}.
-sub _check_valid_nesting {
+sub _check_valid_nesting($$$$) {
   my ($self, $current, $command, $source_info) = @_;
 
   my $invalid_parent;
   # error messages for forbidden constructs, like @node in @r,
   # block command on line command, @xref in @anchor or node...
-  if ($current->{'parent'}) {
-    if ($current->{'parent'}->{'cmdname'}) {
+  if (exists($current->{'parent'})) {
+    my $parent_command;
+    if (exists($current->{'parent'}->{'type'})
+        and $current->{'parent'}->{'type'} eq 'arguments_line') {
+      $parent_command = $current->{'parent'}->{'parent'};
+    } else {
+      $parent_command = $current->{'parent'};
+    }
+    if (exists($parent_command->{'cmdname'})) {
       if (defined($self->{'valid_nestings'}
-                                   ->{$current->{'parent'}->{'cmdname'}})
+                                   ->{$parent_command->{'cmdname'}})
           and !$self->{'valid_nestings'}
-                             ->{$current->{'parent'}->{'cmdname'}}->{$command}
+                             ->{$parent_command->{'cmdname'}}->{$command}
           # we make sure that we are on a root @-command line and
           # not in contents
-          and (!$root_commands{$current->{'parent'}->{'cmdname'}}
-               or ($current->{'type'}
+          and (!$root_commands{$parent_command->{'cmdname'}}
+               or (exists($current->{'type'})
                    and $current->{'type'} eq 'line_arg'))
           # we make sure that we are on a block @-command line and
           # not in contents
-          and (!defined($block_commands{$current->{'parent'}->{'cmdname'}})
-               or ($current->{'type'}
+          and (!defined($block_commands{$parent_command->{'cmdname'}})
+               or (exists($current->{'type'})
                    and $current->{'type'} eq 'block_line_arg'))
           # we make sure that we are on an @item/@itemx line and
           # not in an @enumerate, @multitable or @itemize @item.
-          and (($current->{'parent'}->{'cmdname'} ne 'itemx'
-                and $current->{'parent'}->{'cmdname'} ne 'item')
-               or ($current->{'type'}
+          and (($parent_command->{'cmdname'} ne 'itemx'
+                and $parent_command->{'cmdname'} ne 'item')
+               or (exists($current->{'type'})
                         and $current->{'type'} eq 'line_arg'))) {
-        $invalid_parent = $current->{'parent'}->{'cmdname'};
+        $invalid_parent = $parent_command->{'cmdname'};
       }
     }
   }
 
   if (defined($invalid_parent)) {
-    $self->_line_warn(sprintf(__("\@%s should not appear in \@%s"),
+    _line_warn($self, sprintf(__("\@%s should not appear in \@%s"),
               $command, $invalid_parent), $source_info);
   }
 }
 
-sub _check_valid_nesting_context
-{
+sub _check_valid_nesting_context($$$) {
   my ($self, $command, $source_info) = @_;
 
   if (($command eq 'caption' or $command eq 'shortcaption')
       and $self->{'nesting_context'}->{'caption'}) {
-    $self->_line_warn(sprintf(
+    _line_warn($self, sprintf(
         __("\@%s should not appear anywhere inside caption"),
           $command), $source_info);
     return;
@@ -5092,7 +5243,7 @@ sub _check_valid_nesting_context
   }
 
   if ($invalid_context) {
-    $self->_line_warn(sprintf(
+    _line_warn($self, sprintf(
           __("\@%s should not appear anywhere inside \@%s"),
               $command, $invalid_context), $source_info);
     return;
@@ -5118,7 +5269,7 @@ sub _check_valid_nesting_context
   }
 
   if ($invalid_context) {
-    $self->_line_warn(sprintf(
+    _line_warn($self, sprintf(
           __("\@%s should not appear on \@%s line"),
               $command, $invalid_context), $source_info);
     return;
@@ -5132,63 +5283,44 @@ sub _check_valid_nesting_context
   }
 
   if ($invalid_context) {
-    $self->_line_warn(sprintf(
+    _line_warn($self, sprintf(
           __("\@%s should not appear in \@%s block"),
               $command, $invalid_context), $source_info);
   }
   return;
 }
 
-sub _setup_document_root_and_before_node_section()
-{
-  my $before_node_section = { 'type' => 'before_node_section' };
-  my $document_root = { 'contents' => [$before_node_section],
-                        'type' => 'document_root' };
+sub _setup_document_root_and_before_node_section() {
+  my $before_node_section
+    = Texinfo::TreeElement::new({ 'type' => 'before_node_section' });
+  my $document_root
+    = Texinfo::TreeElement::new({ 'contents' => [$before_node_section],
+                                  'type' => 'document_root' });
   $before_node_section->{'parent'} = $document_root;
-  return ($document_root, $before_node_section);
+  return $before_node_section;
 }
 
-sub _new_value_element($$;$$)
-{
-  my $command = shift;
-  my $flag = shift;
-  my $current = shift;
-  my $spaces_element = shift;
+sub _new_value_element($$;$$) {
+  my ($command, $flag, $current, $spaces_element) = @_;
 
-  my $value_elt = { 'cmdname' => $command,
-                      'args' => [] };
+  my $value_elt = Texinfo::TreeElement::new({ 'cmdname' => $command,
+                                              'contents' => [] });
   $value_elt->{'parent'} = $current if (defined($current));
-  my $brace_container = {'type' => 'brace_container',
-                         'contents' => [], 'parent' => $value_elt};
-  push @{$value_elt->{'args'}}, $brace_container;
-  push @{$brace_container->{'contents'}}, {'text' => $flag,
-                                           'parent' => $brace_container};
+  my $brace_container
+    = Texinfo::TreeElement::new({'type' => 'brace_container',
+                                 'contents' => [], 'parent' => $value_elt});
+  push @{$value_elt->{'contents'}}, $brace_container;
+  push @{$brace_container->{'contents'}},
+            Texinfo::TreeElement::new({'text' => $flag,});
   if ($spaces_element) {
-    $value_elt->{'info'} = {} if (!$value_elt->{'info'});
+    $value_elt->{'info'} = {} if (!exists($value_elt->{'info'}));
     $value_elt->{'info'}->{'spaces_after_cmd_before_arg'} = $spaces_element;
   }
   return $value_elt;
 }
 
-sub _gather_spaces_after_cmd_before_arg($$)
-{
-  my $self = shift;
-  my $current = shift;
-  # it could be possible to check that there is no other content and that
-  # the type is the expected type.
-  my $spaces_element = _pop_element_from_contents($self, $current);
-  delete $spaces_element->{'type'};
-  $current->{'info'} = {} if (!$current->{'info'});
-  $current->{'info'}->{'spaces_after_cmd_before_arg'} = $spaces_element;
-}
-
-sub _handle_macro($$$$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $line = shift;
-  my $source_info = shift;
-  my $command = shift;
+sub _handle_macro($$$$$$) {
+  my ($self, $current, $line, $source_info, $command, $from_alias) = @_;
 
   my $expanded_macro = $self->{'macros'}->{$command}->{'element'};
 
@@ -5205,7 +5337,7 @@ sub _handle_macro($$$$$)
   if ($self->{'conf'}->{'MAX_MACRO_CALL_NESTING'}
       and $self->{'macro_expansion_nr'}
                   > $self->{'conf'}->{'MAX_MACRO_CALL_NESTING'}) {
-    $self->_line_warn(sprintf(__(
+    _line_warn($self, sprintf(__(
   "macro call nested too deeply (set MAX_MACRO_CALL_NESTING to override; current value %d)"),
           $self->{'conf'}->{'MAX_MACRO_CALL_NESTING'}), $source_info);
     $error = 1;
@@ -5216,7 +5348,7 @@ sub _handle_macro($$$$$)
       if (defined($input->{'input_source_info'}->{'macro'})
           and $input->{'input_source_info'}->{'macro'} eq $command) {
         # TODO different message for linemacro?
-        $self->_line_error(sprintf(__(
+        _line_error($self, sprintf(__(
        "recursive call of macro %s is not allowed; use \@rmacro if needed"),
                                    $command), $source_info);
         $error = 1;
@@ -5225,21 +5357,30 @@ sub _handle_macro($$$$$)
     }
   }
 
-  my $macro_call_element = {'type' => $expanded_macro->{'cmdname'}.'_call',
-                            'info' => {'command_name' => $command},
-                            'args' => []};
+  my $macro_call_element
+    = Texinfo::TreeElement::new(
+                       {'type' => $expanded_macro->{'cmdname'}.'_call',
+                        'cmdname' => $command,
+                        'contents' => []});
 
+  if ($from_alias) {
+    $macro_call_element->{'info'} = {}
+       if (!exists($macro_call_element->{'info'}));
+    $macro_call_element->{'info'}->{'alias_of'} = $from_alias;
+  }
 
   if ($expanded_macro->{'cmdname'} eq 'linemacro') {
     ($line, $source_info)
      = _expand_linemacro_arguments($self, $expanded_macro, $line, $source_info,
                                    $macro_call_element);
   } else {
-    my $args_number = scalar(@{$expanded_macro->{'args'}}) -1;
+    my $args_number = scalar(@{$expanded_macro->{'extra'}->{'misc_args'}});
     if ($line =~ /^\s*{/) { # } macro with args
       if ($line =~ s/^(\s+)//) {
-        my $spaces_element = {'text' => $1};
-        $macro_call_element->{'info'} = {} if (!$macro_call_element->{'info'});
+        my $spaces_element = Texinfo::TreeElement::new({'text' => $1,
+                                     'type' => 'spaces_after_cmd_before_arg'});
+        $macro_call_element->{'info'} = {}
+            if (!exists($macro_call_element->{'info'}));
         $macro_call_element->{'info'}->{'spaces_after_cmd_before_arg'}
           = $spaces_element;
       }
@@ -5249,35 +5390,38 @@ sub _handle_macro($$$$$)
     } elsif (($args_number >= 2) or ($args_number <1)) {
     # as agreed on the bug-texinfo mailing list, no warn when zero
     # arg and not called with {}.
-      $self->_line_warn(sprintf(__(
+      _line_warn($self, sprintf(__(
    "\@%s defined with zero or more than one argument should be invoked with {}"),
                                 $command), $source_info)
          if ($args_number >= 2);
     } else {
       $macro_call_element->{'type'} = $expanded_macro->{'cmdname'}.'_call_line';
-      my $arg_elt = {'type' => 'line_arg',
-                     'parent' => $macro_call_element};
-      push @{$macro_call_element->{'args'}}, $arg_elt;
+      my $arg_elt = Texinfo::TreeElement::new({'type' => 'line_arg',
+                                         'parent' => $macro_call_element});
+      push @{$macro_call_element->{'contents'}}, $arg_elt;
       while (1) {
         if ($line eq '') {
-          ($line, $source_info) = _new_line($self, $arg_elt);
+          ($line, $source_info) = _next_text($self, $arg_elt);
           if (!defined($line)) {
             $line = '';
             last;
           }
         } else {
           # based on whitespace_chars_except_newline in XS parser
-          if (not $arg_elt->{'contents'} and $line =~ s/^([ \t\cK\f]+)//) {
-            my $internal_space = {'text' => $1};
+          if (not exists($arg_elt->{'contents'})
+              and $line =~ s/^([ \t\cK\f]+)//) {
+            my $internal_space = Texinfo::TreeElement::new({'text' => $1,
+                                      'type' => 'spaces_before_argument'});
             $macro_call_element->{'info'} = {}
-                if (!$macro_call_element->{'info'});
+                if (!exists($macro_call_element->{'info'}));
             $macro_call_element->{'info'}->{'spaces_before_argument'}
                = $internal_space;
           } else {
             my $has_end_of_line = chomp $line;
-            if (not $arg_elt->{'contents'}) {
-              push @{$arg_elt->{'contents'}}, {'text' => $line,
-                                               'parent' => $arg_elt};
+            if (not exists($arg_elt->{'contents'})) {
+              $arg_elt->{'contents'} = [];
+              push @{$arg_elt->{'contents'}},
+                    Texinfo::TreeElement::new({'text' => $line,});
             } else {
               $arg_elt->{'contents'}->[0]->{'text'} .= $line;
             }
@@ -5293,19 +5437,41 @@ sub _handle_macro($$$$$)
     }
   }
 
+  # Keep the macro_call_element in the tree in source mark even if
+  # the macro body is not expanded, in case there are source marks
+  # in the macro_call_element.  If the macrobody is not expanded
+  # the state of the source mark is not set to start, and there is
+  # no source mark for an end of the macro call added.  The location
+  # of the source marks could be wrong, but it is more important to
+  # have an end for each started sourcemarks, even if the location is
+  # approximate.
+
+  delete $macro_call_element->{'contents'}
+     if (scalar(@{$macro_call_element->{'contents'}}) == 0);
+
+  my $sourcemark_type;
+  if ($expanded_macro->{'cmdname'} eq 'linemacro') {
+    $sourcemark_type = 'linemacro_expansion';
+  } else {
+    $sourcemark_type = 'macro_expansion';
+  }
+  my $macro_source_mark = {'sourcemark_type' => $sourcemark_type};
+  $macro_source_mark->{'element'} = $macro_call_element;
+  _register_source_mark($self, $current, $macro_source_mark);
+
   if ($error) {
     $self->{'macro_expansion_nr'}--;
+    print STDERR "DROPPING CALL OF MACRO $command\n"
+      if ($self->{'conf'}->{'DEBUG'});
     # goto funexit in XS parser
     return (undef, $line, $source_info);
   }
 
+  $macro_source_mark->{'status'} = 'start';
 
   my $expanded = _expand_macro_body($self,
                             $self->{'macros'}->{$command},
-                            $macro_call_element->{'args'}, $source_info);
-
-  delete $macro_call_element->{'args'}
-     if (scalar(@{$macro_call_element->{'args'}}) == 0);
+                            $macro_call_element->{'contents'}, $source_info);
 
   my $expanded_macro_text;
   if (defined($expanded)) {
@@ -5319,24 +5485,13 @@ sub _handle_macro($$$$$)
   print STDERR "MACROBODY: $expanded_macro_text".'||||||'."\n"
     if ($self->{'conf'}->{'DEBUG'});
 
-  my $sourcemark_type;
-  if ($expanded_macro->{'cmdname'} eq 'linemacro') {
-    $sourcemark_type = 'linemacro_expansion';
-  } else {
-    $sourcemark_type = 'macro_expansion';
-  }
-  my $macro_source_mark = {'sourcemark_type' => $sourcemark_type,
-                           'status' => 'start'};
-  $macro_source_mark->{'element'} = $macro_call_element;
-  _register_source_mark($self, $current, $macro_source_mark);
-
   # first put the line that was interrupted by the macro call
   # on the input pending text stack
   _input_push_text($self, $line, $source_info->{'line_nr'});
 
   # Put expansion in front of the current line.
   _input_push_text($self, $expanded_macro_text, $source_info->{'line_nr'},
-                   $expanded_macro->{'args'}->[0]->{'text'});
+                   $expanded_macro->{'extra'}->{'macro_name'});
 
   $self->{'input'}->[0]->{'input_source_mark'} = $macro_source_mark;
 
@@ -5352,33 +5507,28 @@ sub _handle_macro($$$$$)
 # is whether some processing was done.  The line and current element are
 # passed by reference. For the current element this is achieved by putting
 # the element in an array reference which is passed to the function.
-sub _handle_menu_entry_separators($$$$$$)
-{
-  my $self = shift;
-  my $current_array_ref = shift;
-  my $line_ref = shift;
-  my $source_info = shift;
-  my $asterisk = shift;
-  my $menu_separator = shift;
+sub _handle_menu_entry_separators($$$$$$) {
+  my ($self, $current_array_ref, $line_ref, $source_info, $asterisk,
+      $menu_separator) = @_;
 
   my $current = $current_array_ref->[0];
 
   my $retval = 1;
 
   my $last_element;
-  if ($current->{'contents'}) {
+  if (exists($current->{'contents'})) {
     $last_element = $current->{'contents'}->[-1];
   }
 
   # maybe a menu entry beginning: a * at the beginning of a menu line
-  if ($current->{'type'}
+  if (exists($current->{'type'})
       and $current->{'type'} eq 'preformatted'
-      and $current->{'parent'}->{'type'}
+      and exists($current->{'parent'}->{'type'})
       and ($current->{'parent'}->{'type'} eq 'menu_comment'
            or $current->{'parent'}->{'type'} eq 'menu_entry_description')
       and $asterisk
-      and $last_element
-      and $last_element->{'type'}
+      and defined($last_element)
+      and exists($last_element->{'type'})
       and $last_element->{'type'} eq 'empty_line'
       and $last_element->{'text'} eq '') {
     print STDERR "MENU STAR\n" if ($self->{'conf'}->{'DEBUG'});
@@ -5386,8 +5536,8 @@ sub _handle_menu_entry_separators($$$$$$)
     $last_element->{'type'} = 'internal_menu_star';
     $last_element->{'text'} = '*';
   # a space after a * at the beginning of a menu line
-  } elsif ($last_element
-           and $last_element->{'type'}
+  } elsif (defined($last_element)
+           and exists($last_element->{'type'})
            and $last_element->{'type'} eq 'internal_menu_star') {
     if ($$line_ref !~ /^\s+/) {
       print STDERR "ABORT MENU STAR before: "
@@ -5401,7 +5551,7 @@ sub _handle_menu_entry_separators($$$$$$)
       my $star_leading_spaces = '*' . $1;
 
       if ($current->{'type'} eq 'preformatted'
-          and $current->{'parent'}->{'type'}
+          and exists($current->{'parent'}->{'type'})
           and $current->{'parent'}->{'type'} eq 'menu_comment') {
         # close preformatted
         $current = _close_container($self, $current, $source_info);
@@ -5415,7 +5565,7 @@ sub _handle_menu_entry_separators($$$$$$)
             or $current->{'parent'}->{'parent'}->{'type'} ne 'menu_entry'
             or (not $block_commands{$current->{'parent'}->{'parent'}->{'parent'}
                                                   ->{'cmdname'}} eq 'menu')) {
-          $self->_bug_message("Not in menu comment nor description",
+          _bug_message($self, "Not in menu comment nor description",
                                $source_info, $current);
         }
         # close preformatted
@@ -5426,16 +5576,17 @@ sub _handle_menu_entry_separators($$$$$$)
         $current = _close_container($self, $current, $source_info);
       }
 
-      my $menu_entry = { 'type' => 'menu_entry',
-                         'parent' => $current,
-                       };
-      my $leading_text = { 'type' => 'menu_entry_leading_text',
-                           'text' => $star_leading_spaces,
-                           'parent' => $menu_entry };
+      my $menu_entry
+        = Texinfo::TreeElement::new({ 'type' => 'menu_entry',
+                                       'parent' => $current, });
+      my $leading_text
+        = Texinfo::TreeElement::new({ 'type' => 'menu_entry_leading_text',
+                                      'text' => $star_leading_spaces,});
       # transfer source marks from removed menu star to leading text
       _transfer_source_marks($menu_star_element, $leading_text);
-      my $entry_name = { 'type' => 'menu_entry_name',
-                         'parent' => $menu_entry };
+      my $entry_name
+        = Texinfo::TreeElement::new({ 'type' => 'menu_entry_name',
+                                      'parent' => $menu_entry });
       push @{$current->{'contents'}}, $menu_entry;
       push @{$menu_entry->{'contents'}}, $leading_text;
       push @{$menu_entry->{'contents'}}, $entry_name;
@@ -5445,18 +5596,18 @@ sub _handle_menu_entry_separators($$$$$$)
   # entry name (. must be followed by a space to stop the node).
   } elsif ($menu_separator
            # if menu separator is not ':', it is [,\t.]
-           and (($menu_separator ne ':' and $current->{'type'}
+           and (($menu_separator ne ':' and exists($current->{'type'})
                  and $current->{'type'} eq 'menu_entry_node')
-                or ($menu_separator eq ':' and $current->{'type'}
+                or ($menu_separator eq ':' and exists($current->{'type'})
                     and $current->{'type'} eq 'menu_entry_name'))) {
     substr($$line_ref, 0, 1) = '';
     $current = $current->{'parent'};
-    push @{$current->{'contents'}}, { 'type' => 'menu_entry_separator',
-                                      'text' => $menu_separator,
-                                      'parent' => $current };
+    push @{$current->{'contents'}},
+         Texinfo::TreeElement::new({ 'type' => 'menu_entry_separator',
+                                     'text' => $menu_separator,});
   # after a separator in menu
-  } elsif ($last_element
-           and $last_element->{'type'}
+  } elsif (defined($last_element)
+           and exists($last_element->{'type'})
            and $last_element->{'type'} eq 'menu_entry_separator') {
     my $separator = $last_element->{'text'};
     print STDERR "AFTER menu_entry_separator $separator\n"
@@ -5490,8 +5641,9 @@ sub _handle_menu_entry_separators($$$$$$)
     } elsif ($separator =~ /^:/) {
       print STDERR "MENU ENTRY done $separator\n"
                      if ($self->{'conf'}->{'DEBUG'});
-      push @{$current->{'contents'}}, { 'type' => 'menu_entry_node',
-                                        'parent' => $current };
+      push @{$current->{'contents'}},
+        Texinfo::TreeElement::new({ 'type' => 'menu_entry_node',
+                                    'parent' => $current });
       $current = $current->{'contents'}->[-1];
     # anything else corresponds to a separator that does not contain
     # : and is after a menu node (itself following a menu_entry_name)
@@ -5519,13 +5671,8 @@ my $STILL_MORE_TO_PROCESS = 0;
 my $GET_A_NEW_LINE = 1;
 my $FINISHED_TOTALLY = -1;
 
-sub _handle_other_command($$$$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $command = shift;
-  my $line = shift;
-  my $source_info = shift;
+sub _handle_other_command($$$$$) {
+  my ($self, $current, $command, $line, $source_info) = @_;
 
   my $retval = $STILL_MORE_TO_PROCESS;
 
@@ -5534,7 +5681,9 @@ sub _handle_other_command($$$$$)
   my $command_e;
 
   if ($arg_spec ne 'skipspace') {
-    $command_e = {'cmdname' => $command, 'parent' => $current};
+    $command_e
+      = Texinfo::TreeElement::new({'cmdname' => $command,
+                                   'parent' => $current});
     push @{$current->{'contents'}}, $command_e;
 
     if ($in_heading_spec_commands{$command}) {
@@ -5554,21 +5703,21 @@ sub _handle_other_command($$$$$)
       }
       if (!defined($line_context)
           or !$heading_spec_commands{$line_context}) {
-        $self->_line_error(
+        _line_error($self,
           sprintf(__("\@%s should only appear in heading or footing"),
                 $command), $source_info);
       }
     }
     if ($arg_spec eq 'symbol') {
-      if ($command eq '\\' and $self->_top_context() ne 'ct_math') {
-        $self->_line_warn(sprintf(
+      if ($command eq '\\' and _top_context($self) ne 'ct_math') {
+        _line_warn($self, sprintf(
                    __("\@%s should only appear in math context"),
                               $command), $source_info);
       }
       if ($command eq "\n") {
-        if ($self->_top_context() eq 'ct_line'
+        if (_top_context($self) eq 'ct_line'
             and defined($self->{'context_command_stack'}->[-1])) {
-          $self->_line_warn(
+          _line_warn($self,
             "\@ should not occur at end of argument to line command",
             $source_info);
         }
@@ -5590,13 +5739,15 @@ sub _handle_other_command($$$$$)
         if ($command eq 'item') {
           print STDERR "ITEM CONTAINER\n" if ($self->{'conf'}->{'DEBUG'});
           $parent->{'items_count'}++;
-          $command_e = { 'cmdname' => $command, 'parent' => $parent,
-                         'extra' =>
-                          {'item_number' => $parent->{'items_count'}} };
+          $command_e
+            = Texinfo::TreeElement::new({ 'cmdname' => $command,
+                                          'parent' => $parent,
+                                       'extra' =>
+                          {'item_number' => $parent->{'items_count'}} });
           push @{$parent->{'contents'}}, $command_e;
           $current = $parent->{'contents'}->[-1];
         } else {
-          $self->_line_error(sprintf(__(
+          _line_error($self, sprintf(__(
                         "\@%s not meaningful inside `\@%s' block"),
                            $command, $parent->{'cmdname'}), $source_info);
         }
@@ -5604,71 +5755,77 @@ sub _handle_other_command($$$$$)
       # @*table
       } elsif ($parent = _item_line_parent($current)) {
         # @item and _item_line_parent is explicitly avoided in the if above
-        $self->_line_error(sprintf(__(
+        _line_error($self, sprintf(__(
               "\@%s not meaningful inside `\@%s' block"),
             $command, $parent->{'cmdname'}), $source_info);
         $current = _begin_preformatted($self, $current);
       # @multitable
       } elsif ($parent = _item_multitable_parent($current)) {
         if (!$parent->{'extra'}->{'max_columns'}) {
-          $self->_line_warn(
+          _line_warn($self,
              sprintf(__("\@%s in empty multitable"),
                      $command), $source_info);
         } elsif ($command eq 'tab') {
           my $row = $parent->{'contents'}->[-1];
-          die if (!$row->{'type'});
+          die if (!exists($row->{'type'}));
           if ($row->{'type'} eq 'before_item') {
-            $self->_line_error(__("\@tab before \@item"), $source_info);
+            _line_error($self, __("\@tab before \@item"), $source_info);
           } elsif ($row->{'cells_count'} >= $parent->{'extra'}->{'max_columns'}) {
-            $self->_line_error(sprintf(__(
+            _line_error($self, sprintf(__(
                     "too many columns in multitable item (max %d)"),
                    $parent->{'extra'}->{'max_columns'}), $source_info);
           } else {
             $row->{'cells_count'}++;
-            $command_e = { 'cmdname' => $command,
+            $command_e
+              = Texinfo::TreeElement::new({ 'cmdname' => $command,
                            'parent' => $row,
                            'contents' => [],
                            'extra' =>
-                              {'cell_number' => $row->{'cells_count'}} };
+                              {'cell_number' => $row->{'cells_count'}} });
             push @{$row->{'contents'}}, $command_e;
             $current = $row->{'contents'}->[-1];
             print STDERR "TAB\n" if ($self->{'conf'}->{'DEBUG'});
           }
         } else {
           print STDERR "ROW\n" if ($self->{'conf'}->{'DEBUG'});
-          my $row = { 'type' => 'row', 'contents' => [],
-                      'cells_count' => 1,
-                      'parent' => $parent };
+          my $row
+            = Texinfo::TreeElement::new({ 'type' => 'row', 'contents' => [],
+                                          'cells_count' => 1,
+                                          'parent' => $parent });
           push @{$parent->{'contents'}}, $row;
           # Note that the "row_number" extra value
           # isn't actually used anywhere at present.
+          # -2 because of the 'arguments_line'
           $row->{'extra'}
-              = {'row_number' => scalar(@{$parent->{'contents'}}) - 1};
-          $command_e = { 'cmdname' => $command,
-                         'parent' => $row,
-                         'contents' => [],
-                         'extra' => {'cell_number' => 1}};
+              = {'row_number' => scalar(@{$parent->{'contents'}}) - 2};
+          $command_e
+            = Texinfo::TreeElement::new({ 'cmdname' => $command,
+                                          'parent' => $row,
+                                          'contents' => [],
+                                      'extra' => {'cell_number' => 1}});
           push @{$row->{'contents'}}, $command_e;
           $current = $command_e;
         }
         $current = _begin_preformatted($self, $current);
       } elsif ($command eq 'tab') {
-        $self->_line_error(__(
+        _line_error($self, __(
                    "ignoring \@tab outside of multitable"), $source_info);
         $current = _begin_preformatted($self, $current);
       } else {
-        $self->_line_error(sprintf(__(
+        _line_error($self, sprintf(__(
            "\@%s outside of table or list"), $command), $source_info);
         $current = _begin_preformatted($self, $current);
       }
       $command_e->{'source_info'} = {%$source_info} if (defined($command_e));
     } else {
-      $command_e = { 'cmdname' => $command, 'parent' => $current,
-                     'source_info' => {%$source_info} };
+      $command_e
+        = Texinfo::TreeElement::new({ 'cmdname' => $command,
+                                      'parent' => $current,
+                                  'source_info' => {%$source_info} });
       push @{$current->{'contents'}}, $command_e;
       if (($command eq 'indent' or $command eq 'noindent')
            and _in_paragraph($self, $current)) {
-        $self->_line_warn(sprintf(__("\@%s is useless inside of a paragraph"),
+        _line_warn($self, sprintf(__("\@%s is useless inside of a paragraph"),
                                   $command),
                           $source_info);
       }
@@ -5678,14 +5835,119 @@ sub _handle_other_command($$$$$)
   return ($current, $line, $retval, $command_e);
 }
 
-sub _handle_line_command($$$$$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $command = shift;
-  my $data_cmdname = shift;
-  my $line = shift;
-  my $source_info = shift;
+sub _new_element_at_begin_reloc($$;$) {
+  my ($text_element, $spaces_text, $type) = @_;
+
+  my $new_e;
+  if (defined($type)) {
+    $new_e = Texinfo::TreeElement::new({'text' => $spaces_text,
+                                        'type' => $type});
+  } else {
+    $new_e = Texinfo::TreeElement::new({'text' => $spaces_text});
+  }
+  if (exists($text_element->{'source_marks'})) {
+    my $remaining_source_marks = $text_element->{'source_marks'};
+    my $text_len = length($spaces_text);
+    my $current_position
+      = Texinfo::Common::relocate_source_marks($remaining_source_marks,
+                                          $new_e, 0, $text_len);
+    if (scalar(@{$remaining_source_marks})) {
+      foreach my $source_mark (@{$remaining_source_marks}) {
+        $source_mark->{'position'} -= $text_len;
+      }
+    } else {
+      delete $text_element->{'source_marks'};
+    }
+  }
+  return $new_e;
+}
+
+sub _raw_line_command_arg_spaces($$$) {
+  my ($command_e, $text_element, $line_args) = @_;
+
+  if (chomp($text_element->{'text'})) {
+    $line_args->{'info'} = {} if (!exists($line_args->{'info'}));
+    $line_args->{'info'}->{'spaces_after_argument'}
+                    = Texinfo::TreeElement::new({'text' => "\n",
+                                'type' => 'spaces_after_argument'});
+  }
+  if ($text_element->{'text'} =~ s/^(\s+)//) {
+    $line_args->{'info'} = {} if (!exists($line_args->{'info'}));
+    my $spaces_text = $1;
+    my $spaces_before
+      = _new_element_at_begin_reloc($text_element, $spaces_text,
+                                    'spaces_before_argument');
+
+    $command_e->{'info'} = {} if (!exists($command_e->{'info'}));
+    $command_e->{'info'}->{'spaces_before_argument'} = $spaces_before;
+  }
+}
+
+sub _add_comment_at_end($$$) {
+  my ($line_args, $text_element, $comment_cmd_text) = @_;
+
+  chomp($comment_cmd_text);
+  my $comment_len = length($comment_cmd_text);
+  my $text_len;
+  if (chomp($text_element->{'text'})) {
+    $text_len = length($text_element->{'text'});
+    $comment_cmd_text .= "\n";
+  } else {
+    $text_len = length($text_element->{'text'});
+  }
+
+  # determine the comment command name and length before the
+  # comment argument.
+  $comment_cmd_text =~ /^(\@(comment|c))((\@|\s+).*)?/;
+  my $cmdname = $2;
+  my $command_len = length($1);
+
+  my $comment = Texinfo::TreeElement::new({'cmdname' => $cmdname});
+  my $comment_line_args
+        = Texinfo::TreeElement::new({'type' => 'line_arg',
+                            'parent' => $comment,});
+  $comment->{'contents'} = [$comment_line_args];
+
+  my $comment_text_element
+     = Texinfo::TreeElement::new(
+                      # do not keep the leading @c/@comment
+                      {'text' => substr($comment_cmd_text, $command_len),
+                                  'type' => 'rawline_text',});
+  $comment_line_args->{'contents'} = [$comment_text_element];
+
+  # remove comment text from initial text and relocate source marks
+  $text_element->{'text'} = substr($text_element->{'text'},
+                               0, $text_len - $comment_len);
+  if (exists($text_element->{'source_marks'})) {
+    my $remaining_source_marks = $text_element->{'source_marks'};
+    # the source marks are first relocated with the leading
+    # @c/@comment string
+    Texinfo::Common::relocate_source_marks($remaining_source_marks,
+            $comment_text_element, $text_len - $comment_len, $comment_len);
+    if (!scalar(@$remaining_source_marks)) {
+      delete $text_element->{'source_marks'};
+    }
+    # now remove the leading comment @-command to keep only comment
+    # command argument
+    my $source_marks = $comment_text_element->{'source_marks'};
+    if ($source_marks) {
+      foreach my $source_mark (@$source_marks) {
+        $source_mark->{'position'} -= $command_len;
+        # < 0 should be for source marks within the @-command name
+        delete $source_mark->{'position'} if ($source_mark->{'position'} <= 0);
+      }
+    }
+  }
+
+  _raw_line_command_arg_spaces($comment, $comment_text_element,
+                               $comment_line_args);
+
+  $line_args->{'info'} = {} if (!exists($line_args->{'info'}));
+  $line_args->{'info'}->{'comment_at_end'} = $comment;
+}
+
+sub _handle_line_command($$$$$$) {
+  my ($self, $current, $command, $data_cmdname, $line, $source_info) = @_;
 
   my $retval = $STILL_MORE_TO_PROCESS;
 
@@ -5700,15 +5962,15 @@ sub _handle_line_command($$$$$$)
     # root command or in before_node_section, both being in the document
     # root container, so that there is a parent for $current, the document
     # root container.
-    if (!defined($current->{'parent'})) {
+    if (!exists($current->{'parent'})) {
       if ($current->{'type'} ne 'root_line') {
-        $self->_bug_message("no parent element", $source_info, $current);
+        _bug_message($self, "no parent element", $source_info, $current);
         die;
       } else {
         # TODO do we want to error out if there is a root command in
         # Texinfo fragment processed with parse_texi_line (and therefore
         # here in root_line)?
-        # $self->_line_error(sprintf(__(
+        # _line_error($self, sprintf(__(
         #  "\@%s should not appear in Texinfo parsed as a short fragment"),
         #                            $command), $source_info);
       }
@@ -5729,9 +5991,10 @@ sub _handle_line_command($$$$$$)
     my $ignored = 0;
     if ($command eq 'insertcopying') {
       my $parent = $current;
-      while ($parent) {
-        if ($parent->{'cmdname'} and $parent->{'cmdname'} eq 'copying') {
-          $self->_line_error(
+      while (defined($parent)) {
+        if (exists($parent->{'cmdname'})
+            and $parent->{'cmdname'} eq 'copying') {
+          _line_error($self,
              sprintf(__("\@%s not allowed inside `\@copying' block"),
                      $command), $source_info);
           $ignored = 1;
@@ -5741,87 +6004,131 @@ sub _handle_line_command($$$$$$)
       }
     }
 
-    # Complete the line if there was a user macro expansion.
-    # NOTE the source marks (mostly end of macro/value expansion) will
-    # be associated to the previous element in $current, as the command being
-    # considered has not been added already, although the end of macro
-    # expansion is located after the command opening.  Wrongly placed
-    # mark sources are unavoidable, as the line is not parsed as usual
-    # and macro/value expansion happen here in advance and not while
-    # the remaining of the line is parsed.
-    # TODO add information on the mark source to communicate that the
-    # placement of mark sources is approximate?
+    # prepare tree to gather source marks
+    my $misc_line_args
+        = Texinfo::TreeElement::new({'type' => 'line_arg',});
+    my $text_element = Texinfo::TreeElement::new({'text' => $line,
+                                            'type' => 'rawline_text',});
+    $misc_line_args->{'contents'} = [$text_element];
+
+    # if the line is completed, the source info is not the source info
+    # of the command anymore, so use another one for the end of the
+    # command line.
+    my $next_source_info;
+    # Complete the line if there was a user macro expansion.  Use
+    # text_element text to hold the line because it also makes
+    # sure that the source marks are well positioned.
     if ($line !~ /\n/) {
-      my ($new_line, $new_line_source_info)
-                 = _new_line($self, $current);
-      $line .= $new_line if (defined($new_line));
-    }
-    $command_e = {'cmdname' => $command,
-                  'parent' => $current};
-
-    my ($args, $has_comment, $special_arg)
-      = _parse_rawline_command($self, $line, $command, $source_info);
-    $command_e->{'info'} = {'arg_line' => $line}
-      if ($special_arg);
-    # FIXME add a check that the @clickstyle argument is a glyph command
-    # at that point?
-
-    # if using the @set txi* instead of a proper @-command, replace
-    # by the tree obtained with the @-command.  Even though
-    # _end_line is called below, as $current is not line_arg
-    # there should not be anything done in addition than what is
-    # done for @clear or @set.
-    if (($command eq 'set' or $command eq 'clear')
-         and scalar(@$args) >= 1
-         and $set_flag_command_equivalent{$args->[0]}) {
-      my $arg;
-      if ($command eq 'set') {
-        $arg = 'on';
-      } else {
-        $arg = 'off';
+      while (1) {
+        my $new_text;
+        ($new_text, $next_source_info) = _next_text($self, $misc_line_args);
+        if (!defined($new_text)) {
+          last;
+        }
+        $text_element->{'text'} .= $new_text;
+        last if ($new_text =~ /\n/);
       }
-      # note that those commands are line 'specific' type.
-      $command = $set_flag_command_equivalent{$args->[0]};
-      $command_e = {'cmdname' => $command,
-                    'parent' => $current,
-                    'source_info' => $source_info,
-                    'extra' => {'misc_args' => [$arg],},
-                    'info' => {'spaces_before_argument' => {'text' => ' '}}};
-      my $misc_line_args = {'type' => 'line_arg',
-                            'parent' => $command_e,
-                            'info' => {'spaces_after_argument'
-                                   => {'text' => "\n",}}};
-      $command_e->{'args'} = [$misc_line_args];
-      $misc_line_args->{'contents'} = [
-        { 'text' => $arg,
-          'parent' => $misc_line_args, },
-      ];
-      push @{$current->{'contents'}}, $command_e;
     } else {
-      if (!$ignored) {
-        push @{$current->{'contents'}}, $command_e;
-        if (scalar(@$args)) {
-          $command_e->{'args'} = [];
-          foreach my $arg (@$args) {
-            push @{$command_e->{'args'}},
-              { 'type' => 'rawline_arg', 'text' => $arg,
-                'parent' => $current->{'contents'}->[-1] };
+      $next_source_info = $source_info;
+    }
+
+    my ($args, $comment_text)
+      = _parse_rawline_command($self, $text_element->{'text'}, $command,
+                               $source_info);
+
+    my $global_command;
+    if (!$ignored) {
+      $command_e = Texinfo::TreeElement::new({'cmdname' => $command,
+                                              'parent' => $current});
+
+      $misc_line_args->{'parent'} = $command_e;
+      $command_e->{'contents'} = [$misc_line_args];
+
+      if ($command ne 'c' and $command ne 'comment'
+          and $text_element->{'text'} !~ /\S/) {
+        # nothing else than spaces.  Reuse the text element as space element.
+        pop @{$misc_line_args->{'contents'}};
+        delete $misc_line_args->{'contents'};
+        $text_element->{'type'} = 'spaces_after_argument';
+        $misc_line_args->{'info'} = {'spaces_after_argument'
+                                          => $text_element};
+      # note the condition on command args number, as we do not
+      # want lineraw commands with argument that did not have a
+      # comment detected by _parse_rawline_command to contain comments.
+      # Currently excludes c/comment and vfill.
+      } elsif ((!$commands_args_number{$command}
+                and $text_element->{'text'} =~ /(\@(comment|c)((\@|\s+).*)?)$/)
+               or (defined($comment_text))) {
+        $comment_text = $1 if (!defined($comment_text));
+        _add_comment_at_end($misc_line_args, $text_element, $comment_text);
+        if ($text_element->{'text'} !~ /\S/) {
+          # nothing else than spaces after removing the comment.  Reuse the
+          # text element as space element kept in info
+          pop @{$misc_line_args->{'contents'}};
+          delete $misc_line_args->{'contents'};
+          $text_element->{'type'} = 'spaces_before_argument';
+          $command_e->{'info'} = {}
+               if (!exists($command_e->{'info'}));
+          $command_e->{'info'}->{'spaces_before_argument'}
+                                            = $text_element;
+        } else {
+          if ($text_element->{'text'} =~ s/^(\s+)//) {
+            my $spaces_text = $1;
+            my $spaces_before =
+              _new_element_at_begin_reloc($text_element, $spaces_text,
+                                           'spaces_before_argument');
+
+            $command_e->{'info'} = {}
+                 if (!exists($command_e->{'info'}));
+            $command_e->{'info'}->{'spaces_before_argument'}
+                           = $spaces_before;
+          }
+
+          if (!$commands_args_number{$command}) {
+            # For commands without argument, a bogus argument is in
+            # text_element.
+            _line_warn($self, sprintf(__(
+                         "remaining argument on \@%s line: %s"),
+                           $command, $text_element->{'text'}), $source_info);
           }
         }
-      } else {
-        $command_e = undef;
+      } else { # no comment or with an argument, possibly bogus
+               # for commands without argument
+        _raw_line_command_arg_spaces($command_e, $text_element,
+                                     $misc_line_args);
+        if (!$commands_args_number{$command}) {
+          # For commands without argument, a bogus argument is in
+          # text_element.
+          _line_warn($self, sprintf(__(
+                       "remaining argument on \@%s line: %s"),
+                         $command, $text_element->{'text'}), $source_info);
+        }
       }
+
+      if (defined($args)) {
+         $command_e->{'extra'} = {'misc_args' => $args,};
+      }
+      push @{$current->{'contents'}}, $command_e;
+
+      my $value;
+      ($global_command, $value)
+        = Texinfo::Common::element_value_equivalent($command_e);
     }
+
     if ($command eq 'raisesections') {
       $self->{'sections_level_modifier'}++;
     } elsif ($command eq 'lowersections') {
       $self->{'sections_level_modifier'}--;
     }
-    _register_global_command($self, $command_e, $source_info)
-      if $command_e;
+    _register_global_command($self, $command_e, $source_info, $global_command)
+      if defined($command_e);
+
+    $line = '';
+    $source_info = $next_source_info;
 
     # This does nothing for the command being processed, as there is
-    # no line context setup nor line_args, but it closes a line or block
+    # no line context setup and current is not a line_args, but it
+    # closes a line or block
     # line @-commands the raw line command is on.  For c/comment
     # this corresponds to legitimate constructs, not for other raw
     # line commands.
@@ -5831,8 +6138,8 @@ sub _handle_line_command($$$$$$)
       return ($current, $line, $FINISHED_TOTALLY);
       # goto funexit;  # used in XS code
     }
-    # Even if _end_line is called, it is not done since there is
-    # no line_arg
+    # Even if _end_line is called, it is not done since current is
+    # not line_arg
     $current = _begin_preformatted($self, $current)
       if ($close_preformatted_commands{$command});
     return ($current, $line, $GET_A_NEW_LINE);
@@ -5847,65 +6154,53 @@ sub _handle_line_command($$$$$$)
         $current = $parent;
         _gather_previous_item($self, $current, $command, $source_info);
       } else {
-        $self->_line_error(sprintf(__(
+        _line_error($self, sprintf(__(
            "\@%s outside of table or list"), $command), $source_info);
         $current = _begin_preformatted($self, $current);
       }
-      $command_e = { 'cmdname' => $command, 'parent' => $current };
+      $command_e = Texinfo::TreeElement::new({ 'cmdname' => $command,
+                                               'parent' => $current });
       push @{$current->{'contents'}}, $command_e;
       $command_e->{'source_info'} = {%$source_info};
     } else {
-      $command_e = { 'cmdname' => $command, 'source_info' => {%$source_info} };
+      $command_e = Texinfo::TreeElement::new({ 'cmdname' => $command,
+                                      'source_info' => {%$source_info} });
       if ($command eq 'nodedescription') {
-        if ($self->{'current_node'}) {
-          $command_e->{'extra'} = {} if (!defined($command_e->{'extra'}));
-          $command_e->{'extra'}->{'element_node'} = $self->{'current_node'};
-          if ($self->{'current_node'}->{'extra'}
-              and $self->{'current_node'}->{'extra'}->{'node_description'}) {
-            my $set_description
-              = $self->{'current_node'}->{'extra'}->{'node_description'};
-            if ($set_description->{'cmdname'} eq $command) {
-              $self->_line_warn(__("multiple node \@nodedescription"),
-                                $source_info);
-            } else {
-              # silently replace nodedescriptionblock
-              $self->{'current_node'}->{'extra'}->{'node_description'}
-                = $command_e;
-            }
+        if (exists($self->{'current_node'})) {
+          my $node_relations = $self->{'current_node'};
+          if (exists($node_relations->{'node_description'})) {
+            _line_warn($self, __("multiple node \@nodedescription"),
+                                  $source_info);
           } else {
-            $self->{'current_node'}->{'extra'} = {}
-              if (!$self->{'current_node'}->{'extra'});
-            $self->{'current_node'}->{'extra'}->{'node_description'}
-              = $command_e;
+            $node_relations->{'node_description'} = $command_e;
           }
         } else {
-          $self->_line_warn(__("\@nodedescription outside of any node"),
+          _line_warn($self, __("\@nodedescription outside of any node"),
                             $source_info);
         }
       } elsif ($command eq 'subentry') {
         my $parent = $current->{'parent'};
         if (!_is_index_element($self, $parent)) {
-          $self->_line_warn(
+          _line_warn($self,
             sprintf(__("\@%s should only appear in an index entry"),
                     $command), $source_info);
         }
-        $parent->{'extra'} = {} if (!defined($parent->{'extra'}));
-        $parent->{'extra'}->{'subentry'} = $command_e;
         my $subentry_level = 1;
-        if ($parent->{'cmdname'} eq 'subentry') {
-          $subentry_level = $parent->{'extra'}->{'subentry_level'} + 1;
+        my $current = $parent;
+        while ($subentry_level < 3) {
+          if (exists($current->{'cmdname'})
+              and $current->{'cmdname'} eq 'subentry') {
+            $subentry_level++;
+            $current = $current->{'parent'}->{'parent'};
+          } else {
+            last;
+          }
         }
-        $command_e->{'extra'} = {'subentry_level' => $subentry_level,
-                                 'subentry_parent' => $parent};
         if ($subentry_level > 2) {
-          $self->_line_error(__(
+          _line_error($self, __(
       "no more than two levels of index subentry are allowed"),
                    $source_info);
         }
-        # Do not make the @subentry element a child of the index
-        # command.  This means that spaces are preserved properly
-        # when converting back to Texinfo.
-        $current = _end_line($self, $current, $source_info);
       } elsif ($sectioning_heading_commands{$data_cmdname}) {
         if ($self->{'sections_level_modifier'}) {
           $command_e->{'extra'}
@@ -5925,7 +6220,7 @@ sub _handle_line_command($$$$$$)
         # in-between.
         my $after_paragraph;
         $after_paragraph = _check_no_text($current) if $cmdname ne 'defblock';
-        $self->_push_context('ct_def', $command);
+        _push_context($self, 'ct_def', $command);
         $current->{'contents'}->[-1]->{'extra'}
           = {'def_command' => $base_command,
              'original_def_cmdname' => $command,
@@ -5945,7 +6240,7 @@ sub _handle_line_command($$$$$$)
           push @{$current->{'contents'}}, $command_e;
         }
         if (!$appropriate_command or $after_paragraph) {
-          $self->_line_error(sprintf(__(
+          _line_error($self, sprintf(__(
                                "must be after `\@%s' to use `\@%s'"),
                                   $base_command, $command), $source_info);
           $current->{'contents'}->[-1]->{'extra'}->{'not_after_command'} = 1;
@@ -5953,8 +6248,19 @@ sub _handle_line_command($$$$$$)
       }
     }
     $current = $current->{'contents'}->[-1];
-    $current->{'args'} = [{ 'type' => 'line_arg',
-                            'parent' => $current }];
+    if ($root_commands{$data_cmdname}) {
+      my $arguments_line
+        = Texinfo::TreeElement::new({'type' => 'arguments_line',
+                                     'parent' => $current});
+      $current->{'contents'} = [$arguments_line];
+      $arguments_line->{'contents'} = [
+             Texinfo::TreeElement::new({ 'type' => 'line_arg',
+                                         'parent' => $arguments_line })];
+    } else {# def or line command
+      $current->{'contents'} = [
+        Texinfo::TreeElement::new({ 'type' => 'line_arg',
+                                    'parent' => $current })];
+    }
     if ($self->{'basic_inline_commands'}
         and $self->{'basic_inline_commands'}->{$data_cmdname}) {
       push @{$self->{'nesting_context'}->{'basic_inline_stack_on_line'}},
@@ -5972,47 +6278,55 @@ sub _handle_line_command($$$$$$)
     if ($command eq 'author') {
       my $parent = $current;
       my $found;
-      while ($parent->{'parent'}) {
+      while (exists($parent->{'parent'})) {
         $parent = $parent->{'parent'};
-        last if ($parent->{'type'}
-                and $parent->{'type'} eq 'brace_command_context');
-        if ($parent->{'cmdname'}) {
-          if ($parent->{'cmdname'} eq 'titlepage') {
-            $current->{'extra'} = {} if (!$current->{'extra'});
-            $current->{'extra'}->{'titlepage'} = $parent;
-            $found = 1;
-          } elsif ($parent->{'cmdname'} eq 'quotation' or
-              $parent->{'cmdname'} eq 'smallquotation') {
-            $parent->{'extra'} = {} if (!$parent->{'extra'});
-            push @{$parent->{'extra'}->{'authors'}}, $current;
-            $current->{'extra'} = {} if (!$current->{'extra'});
-            $current->{'extra'}->{'quotation'} = $parent;
-            $found = 1;
-          }
-          last if ($found);
+        last if (exists($parent->{'type'})
+                 and $parent->{'type'} eq 'brace_command_context');
+        my $parent_cmdname = $parent->{'cmdname'};
+        if (defined($parent_cmdname)
+            and ($parent_cmdname eq 'titlepage'
+                 or $parent_cmdname eq 'quotation'
+                 or $parent_cmdname eq 'smallquotation'
+                 or $parent_cmdname eq 'documentinfo')) {
+          $found = 1;
+          last;
         }
       }
       if (!$found) {
-        $self->_line_warn(__(
-     "\@author not meaningful outside `\@titlepage' and `\@quotation' environments"),
+        _line_warn($self, __(
+     "\@author not meaningful outside `\@titlepage', `\@documentinfo' and `\@quotation' environments"),
                            $current->{'source_info'});
       }
-    } elsif ($command eq 'dircategory' and $self->{'current_node'}) {
-        $self->_line_warn(__("\@dircategory after first node"),
+    } elsif ($command eq 'dircategory' and exists($self->{'current_node'})) {
+        _line_warn($self, __("\@dircategory after first node"),
                      $source_info);
     } elsif ($command eq 'printindex') {
       # Record that @printindex occurs in this node so we know it
       # is an index node.
-      if ($self->{'current_node'}) {
-        $self->{'current_node'}->{'extra'} = {}
-           if (!$self->{'current_node'}->{'extra'});
-        $self->{'current_node'}->{'extra'}->{'isindex'} = 1;
+      if (exists($self->{'current_node'})) {
+        my $node_relations = $self->{'current_node'};
+        $node_relations->{'element'}->{'extra'} = {}
+           if (!exists($node_relations->{'element'}->{'extra'}));
+        $node_relations->{'element'}->{'extra'}->{'isindex'} = 1;
       }
     }
 
-    $current = $current->{'args'}->[-1];
-    $self->_push_context('ct_line', $command)
-      unless ($def_commands{$data_cmdname});
+    if ($def_commands{$data_cmdname}) {
+      $current = $current->{'contents'}->[-1];
+    } elsif ($root_commands{$data_cmdname}) {
+      # arguments_line type element
+      my $arguments_line = $current->{'contents'}->[0];
+      if (!exists($arguments_line->{'type'})
+          or $arguments_line->{'type'} ne 'arguments_line') {
+        confess(
+  "root command first content is not arguments_line type: $arguments_line->{'type'}");
+      }
+      $current = $arguments_line->{'contents'}->[-1];
+      _push_context($self, 'ct_line', $command);
+    } else {
+      $current = $current->{'contents'}->[-1];
+      _push_context($self, 'ct_line', $command);
+    }
     $line = _start_empty_line_after_command($self, $line, $current, $command_e);
   }
   _register_global_command($self, $command_e, $source_info)
@@ -6024,18 +6338,13 @@ sub _handle_line_command($$$$$$)
   return ($current, $line, $retval, $command_e);
 }
 
-sub _handle_block_command($$$$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $command = shift;
-  my $line = shift;
-  my $source_info = shift;
+sub _handle_block_command($$$$$) {
+  my ($self, $current, $command, $line, $source_info) = @_;
 
   # a menu command closes a menu_comment, but not the other
   # block commands. This won't catch menu commands buried in
   # other formats (that are incorrect anyway).
-  if ($block_commands{$command} eq 'menu' and $current->{'type'}
+  if ($block_commands{$command} eq 'menu' and exists($current->{'type'})
       and ($current->{'type'} eq 'menu_comment'
            or $current->{'type'} eq 'menu_entry_description')) {
 
@@ -6044,10 +6353,10 @@ sub _handle_block_command($$$$$)
       $current = _close_container($self, $current, $source_info);
     } else { # menu_entry_description
       $current = _close_container($self, $current, $source_info);
-      if ($current->{'type'} and $current->{'type'} eq 'menu_entry') {
+      if (exists($current->{'type'}) and $current->{'type'} eq 'menu_entry') {
         $current = $current->{'parent'};
       } else {
-        $self->_bug_message("menu description parent not a menu_entry",
+        _bug_message($self, "menu description parent not a menu_entry",
                             $source_info, $current);
         die;
       }
@@ -6061,10 +6370,10 @@ sub _handle_block_command($$$$$)
   # definition line.  This allows to have a treatement similar
   # with def*x.
   if ($def_commands{$command}) {
-    $block = { 'parent' => $current,
-               'cmdname' => $command,
-               'contents' => [] };
-    my $def_line = {
+    $block = Texinfo::TreeElement::new({ 'parent' => $current,
+                                         'cmdname' => $command,
+                                         'contents' => [] });
+    my $def_line = Texinfo::TreeElement::new({
                      'type' => 'def_line',
                      'parent' => $block,
                      'source_info' => {%$source_info},
@@ -6072,46 +6381,46 @@ sub _handle_block_command($$$$$)
                        {'def_command' => $command,
                         'original_def_cmdname' => $command,
                        },
-                    };
+                    });
     if (defined($self->{'values'}->{'txidefnamenospace'})) {
       $def_line->{'extra'}->{'omit_def_name_space'} = 1;
     }
     push @{$block->{'contents'}}, $def_line;
     $block_line_e = $def_line;
-    $self->_push_context('ct_def', $command);
+    _push_context($self, 'ct_def', $command);
   } else {
-    $block = { 'cmdname' => $command,
-               'parent' => $current,
-             };
+    $block = Texinfo::TreeElement::new({ 'cmdname' => $command,
+                                         'parent' => $current,
+             });
 
     if ($preformatted_commands{$command}) {
-      $self->_push_context('ct_preformatted', $command);
+      _push_context($self, 'ct_preformatted', $command);
     } elsif ($math_commands{$command}) {
-      $self->_push_context('ct_math', $command);
+      _push_context($self, 'ct_math', $command);
     } elsif ($block_commands{$command} eq 'format_raw') {
-      $self->_push_context('ct_rawpreformatted', $command);
+      _push_context($self, 'ct_rawpreformatted', $command);
     } elsif ($block_commands{$command} eq 'region') {
       push @{$self->{'nesting_context'}->{'regions_stack'}}, $command;
     } elsif ($block_commands{$command} eq 'menu') {
-      $self->_push_context('ct_preformatted', $command);
+      _push_context($self, 'ct_preformatted', $command);
       push @{$self->{'document'}->{'commands_info'}->{'dircategory_direntry'}},
            $block if ($command eq 'direntry');
-      if ($self->{'current_node'}) {
+      if (exists($self->{'current_node'})) {
         if ($command eq 'direntry') {
-          if ($self->{'conf'}->{'FORMAT_MENU'} eq 'menu') {
-            $self->_line_warn(__("\@direntry after first node"),
+          my $format_menu = $self->{'conf'}->{'FORMAT_MENU'};
+          if ($format_menu eq 'menu' or $format_menu eq 'menu_no_detailmenu') {
+            _line_warn($self, __("\@direntry after first node"),
                       $source_info);
           }
         } elsif ($command eq 'menu') {
-          if (!(defined($current->{'cmdname'}))
+          if (!(exists($current->{'cmdname'}))
               or $root_commands{$current->{'cmdname'}}) {
-            $self->{'current_node'}->{'extra'} = {}
-              if (!defined($self->{'current_node'}->{'extra'}));
-            $self->{'current_node'}->{'extra'}->{'menus'} = []
-              if (!defined($self->{'current_node'}->{'extra'}->{'menus'}));
-            push @{$self->{'current_node'}->{'extra'}->{'menus'}}, $block;
+            my $node_relations = $self->{'current_node'};
+            $node_relations->{'menus'} = []
+              if (!exists($node_relations->{'menus'}));
+            push @{$node_relations->{'menus'}}, $block;
           } else {
-            $self->_line_warn(__("\@menu in invalid context"),
+            _line_warn($self, __("\@menu in invalid context"),
                               $source_info);
           }
         }
@@ -6121,25 +6430,16 @@ sub _handle_block_command($$$$$)
     # been initialized automatically.
       $block->{'items_count'} = 0;
     } elsif ($command eq 'nodedescriptionblock') {
-      if ($self->{'current_node'}) {
-        $block->{'extra'} = {} if (!defined($block->{'extra'}));
-        $block->{'extra'}->{'element_node'} = $self->{'current_node'};
-        if ($self->{'current_node'}->{'extra'}
-            and $self->{'current_node'}->{'extra'}->{'node_long_description'}) {
-          $self->_line_warn(__("multiple node \@nodedescriptionblock"),
+      if (exists($self->{'current_node'})) {
+        my $node_relations = $self->{'current_node'};
+        if (exists($node_relations->{'node_long_description'})) {
+          _line_warn($self, __("multiple node \@nodedescriptionblock"),
                             $source_info);
         } else {
-          $self->{'current_node'}->{'extra'} = {}
-            if (!$self->{'current_node'}->{'extra'});
-          $self->{'current_node'}->{'extra'}->{'node_long_description'}
-            = $block;
-          if (!$self->{'current_node'}->{'extra'}->{'node_description'}) {
-            $self->{'current_node'}->{'extra'}->{'node_description'}
-              = $block;
-          }
+          $node_relations->{'node_long_description'} = $block;
         }
       } else {
-        $self->_line_warn(__("\@nodedescriptionblock outside of any node"),
+        _line_warn($self, __("\@nodedescriptionblock outside of any node"),
                           $source_info);
       }
     }
@@ -6148,8 +6448,7 @@ sub _handle_block_command($$$$$)
     my $remaining_args = 0;
     if ($commands_args_number{$command}) {
       if ($commands_args_number{$command} - 1 > 0) {
-        $remaining_args
-          = $commands_args_number{$command} - 1;
+        $remaining_args = $commands_args_number{$command} - 1;
       }
     } elsif ($variadic_commands{$command}) {
       $remaining_args = -1; # unlimited args
@@ -6157,17 +6456,28 @@ sub _handle_block_command($$$$$)
     $block_line_e->{'remaining_args'} = $remaining_args
       if ($remaining_args);
 
-    $self->_push_context('ct_line', $command)
+    _push_context($self, 'ct_line', $command)
   }
   $block->{'source_info'} = {%$source_info};
   push @{$current->{'contents'}}, $block;
 
   # bla = block line argument
-  my $bla_element = {
-                 'type' => 'block_line_arg',
-                 'parent' => $block_line_e};
+  my $bla_element;
 
-  $block_line_e->{'args'} = [$bla_element];
+  if (!$def_commands{$command}) {
+    my $arguments
+      = Texinfo::TreeElement::new({'type' => 'arguments_line',
+                                   'parent' => $block_line_e});
+    $block_line_e->{'contents'} = [$arguments];
+    $bla_element = Texinfo::TreeElement::new({'type' => 'block_line_arg',
+                                               'parent' => $arguments});
+    $arguments->{'contents'} = [$bla_element];
+  } else {
+    $bla_element = Texinfo::TreeElement::new({'type' => 'block_line_arg',
+                                              'parent' => $block_line_e});
+
+    $block_line_e->{'contents'} = [$bla_element];
+  }
 
   if ($self->{'basic_inline_commands'}->{$command}) {
     push @{$self->{'nesting_context'}->{'basic_inline_stack_block'}},
@@ -6179,41 +6489,33 @@ sub _handle_block_command($$$$$)
   return ($bla_element, $line, $block);
 }
 
-sub _handle_brace_command($$$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $command = shift;
-  my $source_info = shift;
+sub _handle_brace_command($$$$) {
+  my ($self, $current, $command, $source_info) = @_;
 
   print STDERR "OPEN BRACE \@$command\n"
      if ($self->{'conf'}->{'DEBUG'});
 
-  my $command_e = { 'cmdname' => $command, 'parent' => $current,};
+  my $command_e = Texinfo::TreeElement::new({ 'cmdname' => $command,
+                                              'parent' => $current,});
   $command_e->{'source_info'} = {%{$source_info}};
   push @{$current->{'contents'}}, $command_e;
   # can only be sortas, which cannot be definfoenclose'd
   if ($in_index_commands{$command}
       and !_is_index_element($self, $current->{'parent'})) {
-    $self->_line_warn(
+    _line_warn($self,
       sprintf(__("\@%s should only appear in an index entry"),
               $command), $source_info);
-  } elsif ($command eq 'click') { # click cannot be definfoenclose'd
-    $command_e->{'extra'} = {} if (!$command_e->{'extra'});
-    $command_e->{'extra'}->{'clickstyle'} = $self->{'clickstyle'};
   } else {
     if ($self->{'definfoenclose'}->{$command}) {
       $command_e->{'type'} = 'definfoenclose_command';
-      $command_e->{'info'} = {} if (!$command_e->{'info'});
-      $command_e->{'info'}->{'command_name'} = $command;
-      $command_e->{'extra'} = {} if (!$command_e->{'extra'});
+      $command_e->{'extra'} = {} if (!exists($command_e->{'extra'}));
       $command_e->{'extra'}->{'begin'}
         = $self->{'definfoenclose'}->{$command}->[0];
       $command_e->{'extra'}->{'end'}
         = $self->{'definfoenclose'}->{$command}->[1];
     } elsif ($command eq 'kbd'
-           and _kbd_formatted_as_code($self, $command_e)) {
-      $command_e->{'extra'} = {} if (!$command_e->{'extra'});
+             and _kbd_formatted_as_code($self)) {
+      $command_e->{'extra'} = {} if (!exists($command_e->{'extra'}));
       $command_e->{'extra'}->{'code'} = 1;
     }
   }
@@ -6221,21 +6523,12 @@ sub _handle_brace_command($$$$)
   return ($current, $command_e);
 }
 
-sub _handle_open_brace($$$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $line = shift;
-  my $source_info = shift;
+sub _handle_open_brace($$$$) {
+  my ($self, $current, $line, $source_info) = @_;
 
-  if ($current->{'cmdname'}
+  if (exists($current->{'cmdname'})
        and defined($self->{'brace_commands'}->{$current->{'cmdname'}})) {
     my $command = $current->{'cmdname'};
-
-    # if there is already content it is for spaces_after_cmd_before_arg
-    if ($current->{'contents'}) {
-      _gather_spaces_after_cmd_before_arg($self, $current);
-    }
 
     if (defined($commands_args_number{$command})
         and $commands_args_number{$command} > 1) {
@@ -6243,22 +6536,28 @@ sub _handle_open_brace($$$$)
           = $commands_args_number{$command} - 1;
     }
 
-    my $arg = {'parent' => $current};
-    $current->{'args'} = [$arg];
+    my $arg = Texinfo::TreeElement::new({'parent' => $current});
+    $current->{'contents'} = [$arg];
     $current = $arg;
     push @{$self->{'nesting_context'}->{'basic_inline_stack'}}, $command
-      if ($self->{'basic_inline_commands'}
+      if (defined($self->{'basic_inline_commands'})
           and $self->{'basic_inline_commands'}->{$command});
     if ($command eq 'verb') {
       $current->{'type'} = 'brace_container';
-      $current->{'parent'}->{'info'} = {} if (!$current->{'parent'}->{'info'});
-      if ($line eq '') {
+      $current->{'parent'}->{'info'} = {}
+         if (!exists($current->{'parent'}->{'info'}));
+      while ($line eq '') {
         # the delimiter may be in macro expansion
-        ($line, $source_info) = _new_line($self, $current);
+        ($line, $source_info) = _next_text($self, $current);
+        # not sure that it may happen, but handle the case if it does
+        if (!defined($line)) {
+          $line = '';
+          last;
+        }
       }
       if ($line =~ /^$/) {
         $current->{'parent'}->{'info'}->{'delimiter'} = '';
-        $self->_line_error(
+        _line_error($self,
             __("\@verb without associated character"), $source_info);
       } else {
         $line =~ s/^(.)//;
@@ -6267,56 +6566,42 @@ sub _handle_open_brace($$$$)
     } elsif ($self->{'brace_commands'}->{$command} eq 'context') {
       $current->{'type'} = 'brace_command_context';
       if ($command eq 'caption' or $command eq 'shortcaption') {
-        my $float;
         $self->{'nesting_context'}->{'caption'} += 1;
-        if (!$current->{'parent'}->{'parent'}
-            or !$current->{'parent'}->{'parent'}->{'cmdname'}
+        if (!exists($current->{'parent'}->{'parent'})
+            or !exists($current->{'parent'}->{'parent'}->{'cmdname'})
             or $current->{'parent'}->{'parent'}->{'cmdname'} ne 'float') {
-          $float = $current->{'parent'};
-          while ($float->{'parent'} and !($float->{'cmdname'}
-                                          and $float->{'cmdname'} eq 'float')) {
-            $float = $float->{'parent'};
+          my $float_e = $current->{'parent'};
+          while (exists($float_e->{'parent'})
+                 and !(exists($float_e->{'cmdname'})
+                       and $float_e->{'cmdname'} eq 'float')) {
+            $float_e = $float_e->{'parent'};
           }
-          if (!($float->{'cmdname'} and $float->{'cmdname'} eq 'float')) {
-            $self->_line_error(sprintf(__(
+          if (!(exists($float_e->{'cmdname'})
+                and $float_e->{'cmdname'} eq 'float')) {
+            _line_error($self, sprintf(__(
                "\@%s is not meaningful outside `\@float' environment"),
                                        $command), $source_info);
-            $float = undef;
           } else {
-            $self->_line_warn(sprintf(__(
+            _line_warn($self, sprintf(__(
                                "\@%s should be right below `\@float'"),
                                        $command), $source_info);
-          }
-        } else {
-          $float = $current->{'parent'}->{'parent'};
-        }
-        if ($float) {
-          if ($float->{'extra'} and $float->{'extra'}->{$command}) {
-            $self->_line_warn(sprintf(__("ignoring multiple \@%s"),
-                                      $command), $source_info);
-          } else {
-            $current->{'parent'}->{'extra'} = {}
-                if (!$current->{'parent'}->{'extra'});
-            $current->{'parent'}->{'extra'}->{'float'} = $float;
-            $float->{'extra'} = {} if (!defined($float->{'extra'}));
-            $float->{'extra'}->{$command} = $current->{'parent'};
           }
         }
       } elsif ($command eq 'footnote') {
         $self->{'nesting_context'}->{'footnote'} += 1;
       }
 
-      my $spaces_e = {'parent' => $current};
+      my $spaces_e = Texinfo::TreeElement::new({});
       push @{$current->{'contents'}}, $spaces_e;
 
       if ($math_commands{$command}) {
         # internal_spaces_before_argument is a transient internal type,
         # which should end up in info spaces_before_argument.
         $spaces_e->{'type'} = 'internal_spaces_before_argument';
-        $self->_push_context('ct_math', $command);
+        _push_context($self, 'ct_math', $command);
       } else {
         $spaces_e->{'type'} = 'internal_spaces_before_context_argument';
-        $self->_push_context('ct_base', $command);
+        _push_context($self, 'ct_base', $command);
       }
       $self->{'internal_space_holder'} = $current->{'parent'};
       # based on whitespace_chars_except_newline in XS parser
@@ -6330,16 +6615,15 @@ sub _handle_open_brace($$$$)
         $current->{'type'} = 'brace_arg';
         # internal_spaces_before_argument is a transient internal type,
         # which should end up in info spaces_before_argument.
-        push @{$current->{'contents'}}, {
+        push @{$current->{'contents'}}, Texinfo::TreeElement::new({
                     'type' => 'internal_spaces_before_argument',
                     'text' => '',
-                    'parent' => $current,
-                  };
+                  });
         $self->{'internal_space_holder'} = $current;
       } else {
         $current->{'type'} = 'brace_container';
       }
-      $self->_push_context('ct_inlineraw', $command)
+      _push_context($self, 'ct_inlineraw', $command)
         if ($command eq 'inlineraw');
     }
     print STDERR "OPENED \@$current->{'parent'}->{'cmdname'}, remaining: "
@@ -6347,15 +6631,17 @@ sub _handle_open_brace($$$$)
           ? $current->{'parent'}->{'remaining_args'} : '0')
       .' '.Texinfo::Common::debug_print_element($current)."\n"
        if ($self->{'conf'}->{'DEBUG'});
-  } elsif ($current->{'parent'}
-            and (($current->{'parent'}->{'cmdname'}
-                  and $current->{'parent'}->{'cmdname'} eq 'multitable')
-                 or ($current->{'parent'}->{'extra'}
-                     and $current->{'parent'}->{'extra'}->{'def_command'}))) {
+  } elsif (exists($current->{'parent'})
+           and
+           ((exists($current->{'parent'}->{'parent'})
+             and exists($current->{'parent'}->{'parent'}->{'cmdname'})
+             and $current->{'parent'}->{'parent'}->{'cmdname'} eq 'multitable')
+            or (exists($current->{'parent'}->{'extra'})
+                and exists($current->{'parent'}->{'extra'}->{'def_command'})))) {
     _abort_empty_line($self, $current);
     push @{$current->{'contents'}},
-         { 'type' => 'bracketed_arg',
-           'parent' => $current };
+       Texinfo::TreeElement::new({ 'type' => 'bracketed_arg',
+                                   'parent' => $current });
     $current = $current->{'contents'}->[-1];
     # we need the line number here in case @ protects end of line
     # and also for misplaced { errors.
@@ -6363,16 +6649,16 @@ sub _handle_open_brace($$$$)
     # internal_spaces_before_argument is a transient internal type,
     # which should end up in info spaces_before_argument.
     push @{$current->{'contents'}},
+      Texinfo::TreeElement::new(
         {'type' => 'internal_spaces_before_argument',
          'text' => '',
-         'parent' => $current,
-       };
+       });
     $self->{'internal_space_holder'} = $current;
 
     print STDERR "BRACKETED in def/multitable\n"
                              if ($self->{'conf'}->{'DEBUG'});
   # lone braces accepted right in a rawpreformatted
-  } elsif ($current->{'type'}
+  } elsif (exists($current->{'type'})
            and $current->{'type'} eq 'rawpreformatted') {
     print STDERR "LONE OPEN BRACE in rawpreformatted\n"
        if ($self->{'conf'}->{'DEBUG'});
@@ -6381,37 +6667,36 @@ sub _handle_open_brace($$$$)
   # matching braces accepted in a rawpreformatted, inline raw or
   # math.  Note that for rawpreformatted, it can only happen
   # within an @-command as { is simply added as seen just above.
-  } elsif ($self->_top_context() eq 'ct_math'
-           or $self->_top_context() eq 'ct_rawpreformatted'
-           or $self->_top_context() eq 'ct_inlineraw') {
+  } elsif (_top_context($self) eq 'ct_math'
+           or _top_context($self) eq 'ct_rawpreformatted'
+           or _top_context($self) eq 'ct_inlineraw') {
     _abort_empty_line($self, $current);
-    my $balanced_braces = {'type' => 'balanced_braces',
-                           'contents' => [],
-                           'parent' => $current,
-                           'source_info' => {%{$source_info}}};
+    my $balanced_braces
+      = Texinfo::TreeElement::new({'type' => 'balanced_braces',
+                                   'contents' => [],
+                                   'parent' => $current,
+                                   'source_info' => {%{$source_info}}});
     push @{$current->{'contents'}}, $balanced_braces;
     $current = $balanced_braces;
-    my $open_brace = {'text' => '{', 'parent' => $current};
+    my $open_brace
+      = Texinfo::TreeElement::new({'text' => '{'});
     push @{$current->{'contents'}}, $open_brace;
     print STDERR "BALANCED BRACES in math/rawpreformatted/inlineraw\n"
        if ($self->{'conf'}->{'DEBUG'});
   } else {
-    $self->_line_error(sprintf(__("misplaced {")), $source_info); #}
+    _line_error($self, sprintf(__("misplaced {")), $source_info); #}
   }
 
   return ($current, $line);
 }
 
-sub _handle_close_brace($$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $source_info = shift;
+sub _handle_close_brace($$$) {
+  my ($self, $current, $source_info) = @_;
 
   print STDERR "CLOSE BRACE\n" if ($self->{'conf'}->{'DEBUG'});
   # For footnote and caption closing, when there is a paragraph inside.
   # This makes the brace command the parent element.
-  if ($current->{'parent'} and $current->{'parent'}->{'type'}
+  if (exists($current->{'parent'}) and exists($current->{'parent'}->{'type'})
       and $current->{'parent'}->{'type'} eq 'brace_command_context'
       and $current->{'type'} eq 'paragraph') {
     _abort_empty_line($self, $current);
@@ -6420,16 +6705,17 @@ sub _handle_close_brace($$$)
     $current = _close_container($self, $current, $source_info);
   }
 
-  if ($current->{'type'} and $current->{'type'} eq 'balanced_braces') {
+  if (exists($current->{'type'}) and $current->{'type'} eq 'balanced_braces') {
     # balanced_braces happens in non paragraph context only, so merge_text
     # should not change $current
     $current = _merge_text($self, $current, '}');
     $current = $current->{'parent'};
-  } elsif ($current->{'type'} and $current->{'type'} eq 'bracketed_arg') {
+  } elsif (exists($current->{'type'})
+           and $current->{'type'} eq 'bracketed_arg') {
     _abort_empty_line($self, $current);
     $current = $current->{'parent'};
-  } elsif ($current->{'parent'}
-           and $current->{'parent'}->{'cmdname'}
+  } elsif (exists($current->{'parent'})
+           and exists($current->{'parent'}->{'cmdname'})
            and exists($self->{'brace_commands'}
                                  ->{$current->{'parent'}->{'cmdname'}})) {
     _abort_empty_line($self, $current);
@@ -6445,29 +6731,29 @@ sub _handle_close_brace($$$)
     print STDERR "CLOSING(brace) \@$closed_cmdname\n"
       if ($self->{'conf'}->{'DEBUG'});
 
-    if ($closed_cmdname eq 'anchor') {
-      $brace_command->{'source_info'} = {%$source_info};
-      if (! $current->{'contents'}) {
-        $self->_line_error(sprintf(__("empty argument in \@%s"),
+    if ($closed_cmdname eq 'anchor'
+        or $closed_cmdname eq 'namedanchor') {
+      my $anchor_id_element = $brace_command->{'contents'}->[0];
+      if (! exists($anchor_id_element->{'contents'})) {
+        _line_error($self, sprintf(__("empty argument in \@%s"),
                                    $closed_cmdname), $source_info);
       } else {
-        _check_register_target_element_label($self, $current,
-                                             $brace_command,
-                                             $source_info);
+        _check_register_target_element_label($self, $anchor_id_element,
+                                             $brace_command, $source_info);
         # the @anchor element_region information is not used in converters
-        if ($self->{'nesting_context'}
+        if (exists($self->{'nesting_context'})
             and $self->{'nesting_context'}->{'regions_stack'}
-       and scalar(@{$self->{'nesting_context'}->{'regions_stack'}}) > 0) {
-          $current->{'extra'} = {} if (!$current->{'extra'});
-          $current->{'extra'}->{'element_region'}
+            and scalar(@{$self->{'nesting_context'}->{'regions_stack'}}) > 0) {
+          $anchor_id_element->{'extra'} = {} if (!$anchor_id_element->{'extra'});
+          $anchor_id_element->{'extra'}->{'element_region'}
             = $self->{'nesting_context'}->{'regions_stack'}->[-1];
         }
       }
     } elsif ($ref_commands{$closed_cmdname}) {
       my $ref = $brace_command;
       my @args;
-      for $a (@{$ref->{'args'}}) {
-        if ($a->{'contents'}) {
+      foreach my $a (@{$ref->{'contents'}}) {
+        if (exists($a->{'contents'})) {
           push @args, $a->{'contents'};
         } else {
           push @args, undef;
@@ -6481,22 +6767,22 @@ sub _handle_close_brace($$$)
           or (!$link_or_inforef
            and !defined($args[0]) and !defined($args[3])
            and !defined($args[4]))) {
-        $self->_line_warn(sprintf(__(
+        _line_warn($self, sprintf(__(
            "command \@%s missing a node or external manual argument"),
                               $closed_cmdname), $source_info);
       } else {
-        my $arg_label = $ref->{'args'}->[0];
+        my $arg_label = $ref->{'contents'}->[0];
         my $ref_label_info
           = Texinfo::Common::parse_node_manual($arg_label, 1);
         if (defined($ref_label_info)) {
           foreach my $label_info (keys(%$ref_label_info)) {
-            $arg_label->{'extra'} = {} if (!$arg_label->{'extra'});
+            $arg_label->{'extra'} = {} if (!exists($arg_label->{'extra'}));
             $arg_label->{'extra'}->{$label_info}
               = $ref_label_info->{$label_info};
           }
           if (!$link_or_inforef
                 and !defined($args[3]) and !defined($args[4])
-                and !$ref_label_info->{'manual_content'}
+                and !exists($ref_label_info->{'manual_content'})
               or $link_or_inforef and !defined($args[2])) {
             # we use the @*ref command here and not the label command
             # to have more information for messages
@@ -6506,43 +6792,43 @@ sub _handle_close_brace($$$)
       }
       if (defined($args[1])) {
         if (_check_empty_expansion($args[1])) {
-          $self->_line_warn(sprintf(__(
+          _line_warn($self, sprintf(__(
           "in \@%s empty cross reference name after expansion `%s'"),
                 $closed_cmdname,
                 Texinfo::Convert::Texinfo::convert_to_texinfo(
-                                          {'contents' => $args[1]})),
+                   Texinfo::TreeElement::new({'contents' => $args[1]}))),
                   $source_info);
         }
       }
       if (!$link_or_inforef and defined($args[2])) {
         if (_check_empty_expansion($args[2])) {
-          $self->_line_warn(sprintf(__(
+          _line_warn($self, sprintf(__(
            "in \@%s empty cross reference title after expansion `%s'"),
                 $closed_cmdname,
                 Texinfo::Convert::Texinfo::convert_to_texinfo(
-                                        {'contents' => $args[2]})),
+              Texinfo::TreeElement::new({'contents' => $args[2]}))),
                   $source_info);
         }
       }
     } elsif ($closed_cmdname eq 'image') {
       my $image = $brace_command;
-      if (!$image->{'args'}->[0]->{'contents'}) {
-        $self->_line_error(
+      if (!exists($image->{'contents'}->[0]->{'contents'})) {
+        _line_error($self,
            __("\@image missing filename argument"), $source_info);
       }
       my $document = $self->{'document'};
       if (defined($document->{'global_info'}->{'input_encoding_name'})) {
-        $image->{'extra'} = {} if (!$image->{'extra'});
+        $image->{'extra'} = {} if (!exists($image->{'extra'}));
         $image->{'extra'}->{'input_encoding_name'}
            = $document->{'global_info'}->{'input_encoding_name'};
       }
     } elsif ($closed_cmdname eq 'dotless') {
       my $dotless = $brace_command;
-      if ($current->{'contents'}) {
+      if (exists($current->{'contents'})) {
         my $text = $current->{'contents'}->[0]->{'text'};
         if (!defined($text)
           or ($text ne 'i' and $text ne 'j')) {
-          $self->_line_error(sprintf(
+          _line_error($self, sprintf(
                 __("\@dotless expects `i' or `j' as argument, not `%s'"),
                 Texinfo::Convert::Texinfo::convert_to_texinfo($current)),
               $source_info);
@@ -6551,32 +6837,32 @@ sub _handle_close_brace($$$)
     } elsif ($explained_commands{$closed_cmdname}
              or ($brace_commands{$closed_cmdname}
                  and $brace_commands{$closed_cmdname} eq 'inline')) {
-      if (!$brace_command->{'args'}->[0]->{'contents'}) {
-        $self->_line_warn(
+      if (!exists($brace_command->{'contents'}->[0]->{'contents'})) {
+        _line_warn($self,
            sprintf(__("\@%s missing first argument"),
                    $closed_cmdname), $source_info);
       }
     } elsif ($closed_cmdname eq 'errormsg') {
       my $arg_text = '';
-      if ($current->{'contents'}
-          and defined($current->{'contents'}->[0]->{'text'})) {
+      if (exists($current->{'contents'})
+          and exists($current->{'contents'}->[0]->{'text'})) {
         $arg_text = $current->{'contents'}->[0]->{'text'};
       }
-      $self->_line_error($arg_text, $source_info);
+      _line_error($self, $arg_text, $source_info);
     } elsif ($closed_cmdname eq 'U') {
       my $arg_text;
-      if ($current->{'contents'}) {
+      if (exists($current->{'contents'})) {
         $arg_text = $current->{'contents'}->[0]->{'text'};
       }
       if (!defined($arg_text) or $arg_text eq '') {
-        $self->_line_warn(__("no argument specified for \@U"), $source_info);
+        _line_warn($self, __("no argument specified for \@U"), $source_info);
       } elsif ($arg_text !~ /^[0-9A-Fa-f]+$/) {
-        $self->_line_error(sprintf(__(
+        _line_error($self, sprintf(__(
                     "non-hex digits in argument for \@U: %s"), $arg_text),
                            $source_info);
       } elsif (length($arg_text) < 4) {
         # Perl doesn't mind, but too much trouble to do in TeX.
-        $self->_line_warn(sprintf(__(
+        _line_warn($self, sprintf(__(
           "fewer than four hex digits in argument for \@U: %s"), $arg_text),
                           $source_info);
       } else {
@@ -6593,43 +6879,30 @@ sub _handle_close_brace($$$)
         }
         # ok, value can be given to hex(), so try it.
         if ($@ or hex($arg_text) > 0x10FFFF) {
-          $self->_line_error(sprintf(__(
+          _line_error($self, sprintf(__(
              "argument for \@U exceeds Unicode maximum 0x10FFFF: %s"),
              $arg_text),
                              $source_info);
         }
       }
     } elsif (_parent_of_command_as_argument($brace_command->{'parent'})
-             and !$current->{'contents'}) {
+             and !exists($current->{'contents'})) {
       _register_command_as_argument($self, $brace_command);
     } elsif ($brace_command_type eq 'noarg') {
-      if ($current->{'contents'}) {
-        $self->_line_warn(sprintf(__(
+      if (exists($current->{'contents'})) {
+        _line_warn($self, sprintf(__(
                           "command \@%s does not accept arguments"),
                                $closed_cmdname), $source_info);
       }
-    } elsif ($in_index_commands{$closed_cmdname}) {
-
+    } elsif ($closed_cmdname eq 'sortas') {
       my $subindex_element = $brace_command->{'parent'}->{'parent'};
-      if ($subindex_element
+      if (defined($subindex_element)
           and _is_index_element($self, $subindex_element)) {
-        if ($closed_cmdname eq 'sortas') {
-          my ($arg, $superfluous_arg) = _text_contents_to_plain_text($current);
-          if (defined($arg)) {
-            $subindex_element->{'extra'} = {}
-              if (!defined($subindex_element->{'extra'}));
-            $subindex_element->{'extra'}->{$closed_cmdname} = $arg;
-          }
-        } else {
-          my $index_element = $subindex_element;
-          while ($index_element->{'cmdname'} eq 'subentry'
-                 and $index_element->{'extra'}
-                 and $index_element->{'extra'}->{'subentry_parent'}) {
-            $index_element = $index_element->{'extra'}->{'subentry_parent'};
-          }
-          $index_element->{'extra'} = {}
-            if (!defined($index_element->{'extra'}));
-          $index_element->{'extra'}->{$closed_cmdname} = $brace_command;
+        my ($arg, $superfluous_arg) = _text_contents_to_plain_text($current);
+        if (defined($arg)) {
+          $subindex_element->{'extra'} = {}
+            if (!exists($subindex_element->{'extra'}));
+          $subindex_element->{'extra'}->{$closed_cmdname} = $arg;
         }
       }
     }
@@ -6642,30 +6915,24 @@ sub _handle_close_brace($$$)
 
     if ($command_ignore_space_after{$closed_cmdname}) {
       push @{$current->{'contents'}},
-         {'type' => 'spaces_after_close_brace',
-          'text' => '',
-          'parent' => $current
-         };
+         Texinfo::TreeElement::new({'type' => 'spaces_after_close_brace',
+                                    'text' => '',});
     }
 
     $current = _begin_preformatted($self, $current)
        if ($close_preformatted_commands{$closed_cmdname});
   # lone braces accepted right in a rawpreformatted
-  } elsif ($current->{'type'}
+  } elsif (exists($current->{'type'})
            and $current->{'type'} eq 'rawpreformatted') {
     $current = _merge_text($self, $current, '}');
   } else {
-    $self->_line_error(sprintf(__("misplaced }")), $source_info);
+    _line_error($self, sprintf(__("misplaced }")), $source_info);
   }
   return $current;
 }
 
-sub _handle_comma($$$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $line = shift;
-  my $source_info = shift;
+sub _handle_comma($$$$) {
+  my ($self, $current, $line, $source_info) = @_;
 
   _abort_empty_line($self, $current);
   _isolate_last_space($self, $current);
@@ -6676,19 +6943,26 @@ sub _handle_comma($$$$)
   #                          and $type ne 'brace_arg'
   #                          and $type ne 'block_line_arg'
   #                          and $type ne 'line_arg');
-  my $brace_command = $current->{'parent'};
+  my $command_element;
+  my $argument = $current->{'parent'};
+  if (exists($argument->{'type'})
+      and $argument->{'type'} eq 'arguments_line') {
+    $command_element = $argument->{'parent'};
+  } else {
+    $command_element = $current->{'parent'};
+  }
 
-  $brace_command->{'remaining_args'}--;
+  $command_element->{'remaining_args'}--;
 
-  if ($brace_commands{$brace_command->{'cmdname'}}
-      and $brace_commands{$brace_command->{'cmdname'}} eq 'inline') {
+  if ($brace_commands{$command_element->{'cmdname'}}
+      and $brace_commands{$command_element->{'cmdname'}} eq 'inline') {
     my $expandp = 0;
-    $brace_command->{'extra'} = {} if (!$brace_command->{'extra'});
-    if (! $brace_command->{'extra'}->{'format'}) {
+    $command_element->{'extra'} = {} if (!exists($command_element->{'extra'}));
+    if (! exists($command_element->{'extra'}->{'format'})) {
       my $inline_type;
       # get the first argument, which is also $current, which was before the comma
       # and put it in extra format
-      if ($current->{'contents'}) {
+      if (exists($current->{'contents'})) {
         $inline_type = $current->{'contents'}->[0]->{'text'};
       }
 
@@ -6698,35 +6972,38 @@ sub _handle_comma($$$$)
           if ($self->{'conf'}->{'DEBUG'});
       } else {
         print STDERR "INLINE: $inline_type\n" if ($self->{'conf'}->{'DEBUG'});
-        if ($inline_format_commands{$brace_command->{'cmdname'}}) {
+        if ($inline_format_commands{$command_element->{'cmdname'}}) {
           if ($self->{'expanded_formats_hash'}->{$inline_type}) {
             $expandp = 1;
-            $brace_command->{'extra'}->{'expand_index'} = 1;
+            $command_element->{'extra'}->{'expand_index'} = 1;
           } else {
             $expandp = 0;
           }
-        } elsif (($brace_command->{'cmdname'} eq 'inlineifset'
+        } elsif (($command_element->{'cmdname'} eq 'inlineifset'
                   and exists($self->{'values'}->{$inline_type}))
-                 or ($brace_command->{'cmdname'} eq 'inlineifclear'
+                 or ($command_element->{'cmdname'} eq 'inlineifclear'
                      and ! exists($self->{'values'}->{$inline_type}))) {
           $expandp = 1;
-          $brace_command->{'extra'}->{'expand_index'} = 1;
+          $command_element->{'extra'}->{'expand_index'} = 1;
         } else {
           $expandp = 0;
         }
       }
-      $brace_command->{'extra'}->{'format'} = $inline_type;
+      if (defined($inline_type)) {
+        $command_element->{'extra'}->{'format'} = $inline_type;
+      }
 
       # Skip first argument for a false @inlinefmtifelse
-      if (!$expandp and $brace_command->{'cmdname'} eq 'inlinefmtifelse') {
-        $brace_command->{'extra'}->{'expand_index'} = 2;
+      if (!$expandp and $command_element->{'cmdname'} eq 'inlinefmtifelse') {
+        $command_element->{'extra'}->{'expand_index'} = 2;
 
-        my $elided_arg_elt = {'type' => 'elided_brace_command_arg',
-                              'contents' => [],
-                              'parent' => $brace_command,};
-        push @{$brace_command->{'args'}}, $elided_arg_elt;
-        my $arg_text_e = {'type' => 'raw', 'text' => '',
-                          'parent' => $elided_arg_elt};
+        my $elided_arg_elt
+          = Texinfo::TreeElement::new({'type' => 'elided_brace_command_arg',
+                                       'contents' => [],
+                                       'parent' => $command_element,});
+        push @{$command_element->{'contents'}}, $elided_arg_elt;
+        my $arg_text_e
+          = Texinfo::TreeElement::new({'type' => 'raw', 'text' => '',});
         push @{$elided_arg_elt->{'contents'}}, $arg_text_e;
 
         # Scan forward to get the next argument.
@@ -6738,7 +7015,7 @@ sub _handle_comma($$$$)
             my $delimiter = $2;
             if ($delimiter eq ',') {
               if ($brace_count == 1) {
-                $brace_command->{'remaining_args'}--;
+                $command_element->{'remaining_args'}--;
                 last;
               }
               $arg_text_e->{'text'} .= $delimiter;
@@ -6773,7 +7050,7 @@ sub _handle_comma($$$$)
         # when condition is false.  Keep it.
         $expandp = 1;
       }
-    } elsif ($brace_command->{'cmdname'} eq 'inlinefmtifelse') {
+    } elsif ($command_element->{'cmdname'} eq 'inlinefmtifelse') {
       # Second part of @inlinefmtifelse (not counting the format) when
       # condition is true. Discard second part.
       $expandp = 0;
@@ -6781,12 +7058,13 @@ sub _handle_comma($$$$)
     # If this command is not being expanded, add an elided argument,
     # and scan forward to the closing brace.
     if (!$expandp) {
-      my $elided_arg_elt = {'type' => 'elided_brace_command_arg',
-                            'contents' => [],
-                            'parent' => $brace_command,};
-      push @{$brace_command->{'args'}}, $elided_arg_elt;
-      my $arg_text_e = {'type' => 'raw', 'text' => '',
-                        'parent' => $elided_arg_elt};
+      my $elided_arg_elt
+        = Texinfo::TreeElement::new({'type' => 'elided_brace_command_arg',
+                                     'contents' => [],
+                                     'parent' => $command_element,});
+      push @{$command_element->{'contents'}}, $elided_arg_elt;
+      my $arg_text_e
+        = Texinfo::TreeElement::new({'type' => 'raw', 'text' => '',});
       push @{$elided_arg_elt->{'contents'}}, $arg_text_e;
 
       my $brace_count = 1;
@@ -6822,46 +7100,45 @@ sub _handle_comma($$$$)
       # goto funexit;  # used in XS code
     }
   }
-  my $new_arg = {'type' => $type, 'parent' => $brace_command, 'contents' => []};
-  push @{$brace_command->{'args'}}, $new_arg;
+  my $new_arg
+    = Texinfo::TreeElement::new({'type' => $type, 'parent' => $argument,
+                                 'contents' => []});
+  push @{$argument->{'contents'}}, $new_arg;
+
   # internal_spaces_before_argument is a transient internal type,
   # which should end up in info spaces_before_argument.
-  my $space_before = {'type' => 'internal_spaces_before_argument',
-                      'text' => '', 'parent' => $new_arg,
-                     };
+  my $space_before
+    = Texinfo::TreeElement::new({'type' => 'internal_spaces_before_argument',
+                                 'text' => '',});
   $self->{'internal_space_holder'} = $new_arg;
   push @{$new_arg->{'contents'}}, $space_before;
 
   return ($new_arg, $line, $source_info);
 }
 
-sub _new_macro($$$)
-{
-  my $self = shift;
-  my $name = shift;
-  my $current = shift;
+sub _new_macro($$$) {
+  my ($self, $name, $current) = @_;
 
   return if $self->{'conf'}->{'NO_USER_COMMANDS'};
 
   my $macrobody;
-  if (defined($current->{'contents'})) {
+  if (exists($current->{'contents'})) {
     $macrobody =
        Texinfo::Convert::Texinfo::convert_to_texinfo(
-                    { 'contents' => $current->{'contents'} });
+         Texinfo::TreeElement::new({ 'contents' => $current->{'contents'} }));
   }
   $self->{'macros'}->{$name} = {
     'element' => $current,
     'macrobody' => $macrobody
   };
+  # FIXME warn replaced alias/..., like for macro/macro?
   delete $self->{'aliases'}->{$name};
   # could be cleaner to delete definfoenclose'd too, but macros
   # are expanded earlier
 }
 
-sub _process_macro_block_contents($$)
-{
-  my $self = shift;
-  my $current = shift;
+sub _process_macro_block_contents($$) {
+  my ($self, $current) = @_;
 
   my ($line, $source_info) = _next_text($self, $current);
 
@@ -6871,7 +7148,7 @@ sub _process_macro_block_contents($$)
       # Error for unclosed raw block commands (except for the first level)
       while (@{$self->{'macro_block_stack'}}) {
         my $end_macro_block = pop @{$self->{'macro_block_stack'}};
-        $self->_line_error(sprintf(__("expected \@end %s"), $end_macro_block),
+        _line_error($self, sprintf(__("expected \@end %s"), $end_macro_block),
                            $source_info);
       }
       return (undef, $source_info);
@@ -6889,29 +7166,29 @@ sub _process_macro_block_contents($$)
       if (scalar(@{$self->{'macro_block_stack'}}) == 0) {
         if ($line =~ s/^(\s+)//) {
           push @{$current->{'contents'}},
-            { 'text' => $1,
-              'type' => 'raw', 'parent' => $current };
-          $self->_line_warn(sprintf(
+            Texinfo::TreeElement::new({ 'text' => $1, 'type' => 'raw' });
+          _line_warn($self, sprintf(
                 __("\@end %s should only appear at the beginning of a line"),
                                    $current->{'cmdname'}), $source_info);
         }
-        if ($current->{'args'} and $current->{'args'}->[0]) {
-          my $name = $current->{'args'}->[0]->{'text'};
+        if (exists($current->{'extra'})
+            and defined($current->{'extra'}->{'macro_name'})) {
+          my $name = $current->{'extra'}->{'macro_name'};
           if (exists($self->{'macros'}->{$name})) {
-            $self->_line_warn(sprintf(__("macro `%s' previously defined"),
+            _line_warn($self, sprintf(__("macro `%s' previously defined"),
                                       $name), $current->{'source_info'});
-            $self->_line_warn(sprintf(__(
+            _line_warn($self, sprintf(__(
                                "here is the previous definition of `%s'"),
            $name), $self->{'macros'}->{$name}->{'element'}->{'source_info'});
           }
           if ($all_commands{$name}
               or ($name eq 'txiinternalvalue'
                   and $self->{'conf'}->{'accept_internalvalue'})) {
-            $self->_line_warn(sprintf(__(
+            _line_warn($self, sprintf(__(
                               "redefining Texinfo language command: \@%s"),
                                       $name), $current->{'source_info'});
           }
-          if (!($current->{'extra'}
+          if (!(exists($current->{'extra'})
                 and $current->{'extra'}->{'invalid_syntax'})) {
             _new_macro($self, $name, $current);
           }
@@ -6925,16 +7202,16 @@ sub _process_macro_block_contents($$)
         # an empty line will not appear in the output, but it is needed to
         # avoid a duplicate warning on @end not appearing at the beginning
         # of the line
-        push @{$current->{'contents'}}, { 'type' => 'empty_line',
-                                          'text' => '',
-                                          'parent' => $current };
+        push @{$current->{'contents'}},
+              Texinfo::TreeElement::new({ 'type' => 'empty_line',
+                                          'text' => '',});
         last;
       } else {
         my $closed_cmdname = pop @{$self->{'macro_block_stack'}};
       }
     }
     push @{$current->{'contents'}},
-      { 'text' => $line, 'type' => 'raw', 'parent' => $current };
+      Texinfo::TreeElement::new({ 'text' => $line, 'type' => 'raw',});
 
     ($line, $source_info) = _next_text($self, $current);
   }
@@ -6943,10 +7220,9 @@ sub _process_macro_block_contents($$)
 
 # get input text to until the @end of raw block command, return the
 # @end line.
-sub _process_raw_block_contents($$)
-{
-  my $self = shift;
-  my $current = shift;
+sub _process_raw_block_contents($$) {
+  my ($self, $current) = @_;
+
   my $cmdname = $current->{'cmdname'};
 
   print STDERR "BLOCK raw or ignored $cmdname\n"
@@ -6962,7 +7238,7 @@ sub _process_raw_block_contents($$)
       # no warning for the top-level @-command, there will be one
       # when closing the command
       while ($level > 1) {
-        $self->_line_error(sprintf(__("expected \@end %s"), $cmdname),
+        _line_error($self, sprintf(__("expected \@end %s"), $cmdname),
                            $source_info);
         $level--;
       }
@@ -6978,9 +7254,8 @@ sub _process_raw_block_contents($$)
       if ($level == 0) {
         if ($line =~ s/^(\s+)//) {
           push @{$current->{'contents'}},
-            { 'text' => $1,
-              'type' => 'raw', 'parent' => $current };
-          $self->_line_warn(sprintf(
+            Texinfo::TreeElement::new({ 'text' => $1, 'type' => 'raw',});
+          _line_warn($self, sprintf(
                 __("\@end %s should only appear at the beginning of a line"),
                                    $cmdname), $source_info);
         }
@@ -6993,24 +7268,22 @@ sub _process_raw_block_contents($$)
         # an empty line will not appear in the output, but it is needed to
         # avoid a duplicate warning on @end not appearing at the beginning
         # of the line
-        push @{$current->{'contents'}}, { 'type' => 'empty_line',
-                                          'text' => '',
-                                          'parent' => $current };
+        push @{$current->{'contents'}},
+              Texinfo::TreeElement::new({ 'type' => 'empty_line',
+                                          'text' => '',});
         last;
       }
     }
     push @{$current->{'contents'}},
-      { 'text' => $line, 'type' => 'raw', 'parent' => $current };
+      Texinfo::TreeElement::new({ 'text' => $line, 'type' => 'raw',});
 
     ($line, $source_info) = _next_text($self, $current);
   }
   return ($line, $source_info);
 }
 
-sub _process_ignored_raw_format_block_contents($$)
-{
-  my $self = shift;
-  my $current = shift;
+sub _process_ignored_raw_format_block_contents($$) {
+  my ($self, $current) = @_;
 
   # we proceed with an internal loop here as there cannot be any
   # expansion within an ignored format_raw.  We leave the @end line
@@ -7018,8 +7291,9 @@ sub _process_ignored_raw_format_block_contents($$)
   # by the following call to process_remaining_on_line
   my ($line, $source_info) = _next_text($self, $current);
 
-  my $e_elided_rawpreformatted = {'type' => 'elided_rawpreformatted',
-                                 'parent' => $current };
+  my $e_elided_rawpreformatted
+    = Texinfo::TreeElement::new({'type' => 'elided_rawpreformatted',
+                                 'parent' => $current });
   push @{$current->{'contents'}}, $e_elided_rawpreformatted;
   while (1) {
   # A source mark here is tested in t/*macro.t macro_end_call_in_ignored_raw
@@ -7031,29 +7305,25 @@ sub _process_ignored_raw_format_block_contents($$)
         if ($self->{'conf'}->{'DEBUG'});
       last;
     } else {
-      my $raw_text = {'type' => 'raw', 'text' => $line,
-                      'parent' => $e_elided_rawpreformatted};
+      my $raw_text
+        = Texinfo::TreeElement::new({'type' => 'raw', 'text' => $line,});
       push @{$e_elided_rawpreformatted->{'contents'}}, $raw_text;
     }
-    ($line, $source_info) = _new_line($self, $e_elided_rawpreformatted);
+    ($line, $source_info) = _next_text($self, $e_elided_rawpreformatted);
   }
   # start a new line for the @end line, this is normally done
   # at the beginning of a line, but not here, as we directly
   # got the line.
   # based on whitespace_chars_except_newline in XS parser
   $line =~ s/^([ \t\cK\f]*)//;
-  push @{$current->{'contents'}}, { 'type' => 'empty_line',
-                                    'text' => $1,
-                                    'parent' => $current };
+  push @{$current->{'contents'}},
+        Texinfo::TreeElement::new({ 'type' => 'empty_line',
+                                    'text' => $1,});
   return ($line, $source_info);
 }
 
-sub _process_remaining_on_line($$$$)
-{
-  my $self = shift;
-  my $current = shift;
-  my $line = shift;
-  my $source_info = shift;
+sub _process_remaining_on_line($$$$) {
+  my ($self, $current, $line, $source_info) = @_;
 
   my $retval = $STILL_MORE_TO_PROCESS;
 
@@ -7119,7 +7389,7 @@ sub _process_remaining_on_line($$$$)
       substr($line, 0, 1) = '';
       # @ was followed by gibberish or by nothing, for instance at the
       # very end of a string/file.
-      $self->_line_error(__("unexpected \@"), $source_info);
+      _line_error($self, __("unexpected \@"), $source_info);
       return ($current, $line, $source_info, $retval);
       # goto funexit;  # used in XS code
     }
@@ -7137,14 +7407,8 @@ sub _process_remaining_on_line($$$$)
         substr($arg_line, 0, $command_length) = '';
 
         ($macro_call_element, $arg_line, $source_info)
-          = _handle_macro($self, $current, $arg_line, $source_info, $command);
-        if ($macro_call_element) {
-          if ($from_alias) {
-            $macro_call_element->{'info'} = {}
-               if (!$macro_call_element->{'info'});
-            $macro_call_element->{'info'}->{'alias_of'} = $from_alias;
-          }
-        }
+          = _handle_macro($self, $current, $arg_line, $source_info, $command,
+                          $from_alias);
         $line = $arg_line;
         if ($macro_call_element) {
           # directly get the following input (macro expansion text) instead
@@ -7168,7 +7432,8 @@ sub _process_remaining_on_line($$$$)
         my $spaces_element;
         if ($self->{'conf'}->{'IGNORE_SPACE_AFTER_BRACED_COMMAND_NAME'}
             and $remaining_line =~ s/^(\s+)//) {
-          $spaces_element = {'text' => $1};
+          $spaces_element = Texinfo::TreeElement::new({'text' => $1,
+                                'type' => 'spaces_after_cmd_before_arg'});
         }
         # REVALUE
         if ($remaining_line =~ s/^{([\w\-][^\s{\\}~`\^+"<>|@]*)}//) {
@@ -7177,7 +7442,7 @@ sub _process_remaining_on_line($$$$)
             if ($self->{'conf'}->{'MAX_MACRO_CALL_NESTING'}
                 and $self->{'value_expansion_nr'}
                          >= $self->{'conf'}->{'MAX_MACRO_CALL_NESTING'}) {
-              $self->_line_warn(sprintf(__(
+              _line_warn($self, sprintf(__(
  "value call nested too deeply (set MAX_MACRO_CALL_NESTING to override; current value %d)"),
                        $self->{'conf'}->{'MAX_MACRO_CALL_NESTING'}), $source_info);
               $line = $remaining_line;
@@ -7212,7 +7477,7 @@ sub _process_remaining_on_line($$$$)
   #
   # Need to be done as early as possible such that no other condition
   # prevail and lead to a missed command
-  if ($current->{'cmdname'}
+  if (exists($current->{'cmdname'})
       and defined($self->{'brace_commands'}->{$current->{'cmdname'}})
       and not $self->{'brace_commands'}->{$current->{'cmdname'}} eq 'accent'
       and !$open_brace
@@ -7227,21 +7492,17 @@ sub _process_remaining_on_line($$$$)
   # argument (an opening brace, or a character after spaces for
   # accent commands) was not found and there is already a new command.
   #
-  # NOTE the last element in the current command contents is an element that
-  # is transiently in the tree, and is put in the info hash by
-  # _gather_spaces_after_cmd_before_arg.  It could therefore be possible
-  # to accept an @comment here and put it in this element.  It would not
-  # necessarily be a good idea, as it would mean having an element
-  # in the info hash that holds something more complex than text and source
-  # marks.
+  # NOTE the ->{'info'}->{'spaces_after_cmd_before_arg'} element
+  # in the current command holds the spaces before the opening brace.
+  # It could be possible to accept an @comment here and put it in this
+  # element.  It would not necessarily be a good idea, as it would mean
+  # having an element in info that holds something more complex
+  # than text and source marks.
   if ($command
-      and $current->{'cmdname'}
+      and exists($current->{'cmdname'})
       and defined($self->{'brace_commands'}->{$current->{'cmdname'}})) {
-    $self->_line_error(sprintf(__("\@%s expected braces"),
+    _line_error($self, sprintf(__("\@%s expected braces"),
                        $current->{'cmdname'}), $source_info);
-    if ($current->{'contents'}) {
-      _gather_spaces_after_cmd_before_arg($self, $current);
-    }
     $current = $current->{'parent'};
   }
 
@@ -7253,7 +7514,7 @@ sub _process_remaining_on_line($$$$)
       and !($command eq 'txiinternalvalue'
             and $self->{'conf'}->{'accept_internalvalue'})
       and !$macro_call_element) {
-    $self->_line_error(sprintf(__("unknown command `%s'"),
+    _line_error($self, sprintf(__("unknown command `%s'"),
                                   $command), $source_info);
     substr($line, 0, $command_length) = '';
     return ($current, $line, $source_info, $retval);
@@ -7270,11 +7531,11 @@ sub _process_remaining_on_line($$$$)
   # commands.
 
   # This condition can only happen immediately after the command opening,
-  # otherwise the current element is in the 'args' and not right in the
+  # otherwise the current element is in the 'contents' and not right in the
   # command container.
-  if ($current->{'cmdname'}
-        and defined($self->{'brace_commands'}->{$current->{'cmdname'}})
-        and !$open_brace) {
+  if (exists($current->{'cmdname'})
+      and defined($self->{'brace_commands'}->{$current->{'cmdname'}})
+      and !$open_brace) {
 
     print STDERR "BRACE CMD: no brace after \@$current->{'cmdname'}"
        ."||| "._debug_protect_eol($line)."\n"
@@ -7287,24 +7548,16 @@ sub _process_remaining_on_line($$$$)
       my $added_space = $1;
       my $additional_newline;
       if ($added_space =~ /\n/) {
-        $self->_line_warn(sprintf(
+        _line_warn($self, sprintf(
            __("command `\@%s' must not be followed by new line"),
            $current->{'cmdname'}), $source_info);
-        my $top_context = $self->_top_context();
+        my $top_context = _top_context($self);
         if (($top_context eq 'ct_line'
              and defined($self->{'context_command_stack'}->[-1]))
             or $top_context eq 'ct_def') {
           # do not consider the end of line to be possibly between
-          # the @-command and the argument if at the end of a
+          # the @-command and the opening brace if at the end of a
           # line or block @-command.
-          if ($current->{'contents'}) {
-            # this can only happen if the spaces gathered after the command
-            # before the braces were interrupted before the end of line, which
-            # can happen if there is a macro expansion that ends before the end
-            # of line.
-            # Tested in macro line_end_accent_command_macro_call
-            _gather_spaces_after_cmd_before_arg($self, $current);
-          }
           $current = $current->{'parent'};
           $current = _merge_text($self, $current, $added_space);
           _isolate_last_space($self, $current);
@@ -7314,22 +7567,14 @@ sub _process_remaining_on_line($$$$)
         }
         $additional_newline = 1;
       }
-      if (!$current->{'contents'}) {
+      if (!exists($current->{'info'})
+          or !exists($current->{'info'}->{'spaces_after_cmd_before_arg'})) {
         $line =~ s/^(\s+)//;
         my $spaces_after_command = $1;
-        # The added element is only transiently present, it is removed
-        # by calls of gather_spaces_after_cmd_before_arg, which transfer
-        # the element to the info hash.  The contents allow to have source
-        # marks easily associated.
-        # The type name is not used anywhere but can be useful for
-        # debugging, in particular to check that the element does not
-        # appear anywhere in the tree.
-        # Note that contents is transiently set for brace commands, which in
-        # general only have args.
-        my $e_spaces_after_cmd_before_arg
-           = {'type' => 'internal_spaces_after_cmd_before_arg',
-              'text' => $spaces_after_command, 'parent' => $current};
-        $current->{'contents'} = [$e_spaces_after_cmd_before_arg];
+        $current->{'info'} = {} if (!exists($current->{'info'}));
+        $current->{'info'}->{'spaces_after_cmd_before_arg'}
+          = Texinfo::TreeElement::new({'text' => $spaces_after_command,
+                                  'type' => 'spaces_after_cmd_before_arg'});
         if ($self->{'conf'}->{'DEBUG'}) {
           my $spaces_after_command_str = $spaces_after_command;
           $spaces_after_command_str =~ s/\n/\\n/g;
@@ -7339,18 +7584,19 @@ sub _process_remaining_on_line($$$$)
       } else {
         # contents, at this point can only be for spaces_after_cmd_before_arg
         if ($additional_newline
-            and $current->{'contents'}->[0]->{'text'} =~ /\n/) {
+            and $current->{'info'}
+                  ->{'spaces_after_cmd_before_arg'}->{'text'} =~ /\n/) {
           # only ignore spaces and one newline, two newlines lead to
           # an empty line before the brace or argument which is incorrect.
           print STDERR "BRACE CMD before brace second newline stops spaces\n"
             if $self->{'conf'}->{'DEBUG'};
-          $self->_line_error(sprintf(__("\@%s expected braces"),
+          _line_error($self, sprintf(__("\@%s expected braces"),
                              $current->{'cmdname'}), $source_info);
-          _gather_spaces_after_cmd_before_arg($self, $current);
           $current = $current->{'parent'};
         } else {
           $line =~ s/^(\s+)//;
-          $current->{'contents'}->[0]->{'text'} .= $added_space;
+          $current->{'info'}->{'spaces_after_cmd_before_arg'}->{'text'}
+               .= $added_space;
           print STDERR "BRACE CMD before brace add spaces '$added_space'\n"
             if $self->{'conf'}->{'DEBUG'};
         }
@@ -7364,29 +7610,25 @@ sub _process_remaining_on_line($$$$)
       my $arg_char = $1;
       print STDERR "ACCENT \@$current->{'cmdname'} following_arg: $arg_char\n"
         if ($self->{'conf'}->{'DEBUG'});
-      if ($current->{'contents'}) {
-        _gather_spaces_after_cmd_before_arg($self, $current);
-      }
-      my $following_arg = {'type' => 'following_arg',
-                           'parent' => $current};
-      $current->{'args'} = [ $following_arg ];
-      my $accent_arg = { 'text' => $arg_char, 'parent' => $following_arg };
+      my $following_arg
+        = Texinfo::TreeElement::new({'type' => 'following_arg',
+                                     'parent' => $current});
+      $current->{'contents'} = [ $following_arg ];
+      my $accent_arg
+        = Texinfo::TreeElement::new({ 'text' => $arg_char,});
       $following_arg->{'contents'} = [ $accent_arg ];
 
       if ($current->{'cmdname'} eq 'dotless'
           and $arg_char ne 'i' and $arg_char ne 'j') {
-        $self->_line_error(sprintf(
+        _line_error($self, sprintf(
                   __("\@dotless expects `i' or `j' as argument, not `%s'"),
                                    $arg_char),
                            $source_info);
       }
       $current = $current->{'parent'};
     } else {
-      $self->_line_error(sprintf(__("\@%s expected braces"),
+      _line_error($self, sprintf(__("\@%s expected braces"),
                          $current->{'cmdname'}), $source_info);
-      if ($current->{'contents'}) {
-        _gather_spaces_after_cmd_before_arg($self, $current);
-      }
       $current = $current->{'parent'};
     }
   } elsif (_handle_menu_entry_separators($self, \@current_array_for_ref,
@@ -7405,7 +7647,8 @@ sub _process_remaining_on_line($$$$)
       my $spaces_element;
       if ($self->{'conf'}->{'IGNORE_SPACE_AFTER_BRACED_COMMAND_NAME'}
           and $line =~ s/^(\s+)//) {
-        $spaces_element = {'text' => $1};
+        $spaces_element = Texinfo::TreeElement::new({'text' => $1,
+                                  'type' => 'spaces_after_cmd_before_arg'});
       }
       # REVALUE
       if ($line =~ s/^{([\w\-][^\s{\\}~`\^+"<>|@]*)}//) {
@@ -7414,7 +7657,7 @@ sub _process_remaining_on_line($$$$)
           if (not exists($self->{'values'}->{$value})) {
             _abort_empty_line($self, $current);
 
-            $self->_line_warn(
+            _line_warn($self,
                sprintf(__("undefined flag: %s"), $value), $source_info);
 
             # caller should expand something along
@@ -7434,7 +7677,7 @@ sub _process_remaining_on_line($$$$)
           push @{$current->{'contents'}}, $new_element;
         }
       } else {
-        $self->_line_error(sprintf(__("bad syntax for \@%s"),
+        _line_error($self, sprintf(__("bad syntax for \@%s"),
                              $command), $source_info);
       }
       return ($current, $line, $source_info, $retval);
@@ -7442,13 +7685,13 @@ sub _process_remaining_on_line($$$$)
     }
 
     if (defined($deprecated_commands{$command})) {
-      $self->_line_warn(sprintf(__("\@%s is obsolete"),
+      _line_warn($self, sprintf(__("\@%s is obsolete"),
                                 $command), $source_info);
     }
 
     # special case with @ followed by a newline protecting end of lines
     # in @def*
-    if ($self->_top_context() eq 'ct_def' and $command eq "\n") {
+    if (_top_context($self) eq 'ct_def' and $command eq "\n") {
       my $line_continuation_source_mark
         = { 'sourcemark_type' => 'defline_continuation' };
       _register_source_mark($self, $current, $line_continuation_source_mark);
@@ -7459,13 +7702,13 @@ sub _process_remaining_on_line($$$$)
     # warn on not appearing at line beginning.  Need to do before closing
     # paragraph as it also closes the empty line
     my $last_element;
-    if ($current->{'contents'}) {
+    if (exists($current->{'contents'})) {
       $last_element = $current->{'contents'}->[-1];
     }
-    if ((!$last_element or !$last_element->{'type'}
+    if ((!defined($last_element) or !exists($last_element->{'type'})
          or $last_element->{'type'} ne 'empty_line')
         and $begin_line_commands{$command}) {
-      $self->_line_warn(
+      _line_warn($self,
           sprintf(__("\@%s should only appear at the beginning of a line"),
                   $command), $source_info);
     }
@@ -7485,8 +7728,8 @@ sub _process_remaining_on_line($$$$)
     $data_cmdname = 'item_LINE'
       if ($command eq 'item' and _item_line_parent($current));
 
-    _check_valid_nesting ($self, $current, $command, $source_info);
-    _check_valid_nesting_context ($self, $command, $source_info);
+    _check_valid_nesting($self, $current, $command, $source_info);
+    _check_valid_nesting_context($self, $command, $source_info);
 
     if ($in_index_commands{$command}
         # it is important to check if in an index command, as otherwise
@@ -7494,7 +7737,7 @@ sub _process_remaining_on_line($$$$)
         # the final tree.
         and _is_index_element($self, $current->{'parent'})) {
       if ($command eq 'subentry') {
-        _isolate_trailing_space($current, 'spaces_at_end');
+        _isolate_trailing_space($current, 'ignorable_spaces_before_command');
       } else {
         # an internal and temporary space type that is converted to
         # a normal space without type if followed by text or a
@@ -7526,7 +7769,7 @@ sub _process_remaining_on_line($$$$)
       # we can only be in an ignored format_raw if we are directly in
       # the command, as a rawpreformatted container is immediatly added in a non
       # ignored format_raw.  Followed by a comment
-      if ($current->{'cmdname'}
+      if (exists($current->{'cmdname'})
           and $block_commands{$current->{'cmdname'}}
           and $block_commands{$current->{'cmdname'}} eq 'format_raw') {
         ($line, $source_info)
@@ -7535,7 +7778,7 @@ sub _process_remaining_on_line($$$$)
       # in a 'raw' verbatim or ignore or ignored conditional followed by
       # a comment
       } elsif ($retval == $GET_A_NEW_LINE
-          and $current->{'cmdname'}
+          and exists($current->{'cmdname'})
           and $block_commands{$current->{'cmdname'}}
           and ($block_commands{$current->{'cmdname'}} eq 'raw'
                or $block_commands{$current->{'cmdname'}} eq 'conditional')) {
@@ -7543,7 +7786,8 @@ sub _process_remaining_on_line($$$$)
         $retval = $STILL_MORE_TO_PROCESS;
       }
     } elsif (exists($block_commands{$data_cmdname})) {
-      if ($command eq 'macro' or $command eq 'rmacro' or $command eq 'linemacro') {
+      if ($command eq 'macro' or $command eq 'rmacro'
+          or $command eq 'linemacro') {
         $command_element = _parse_macro_command_line($self, $command, $line,
                                                      $current, $source_info);
         push @{$current->{'contents'}}, $command_element;
@@ -7561,7 +7805,7 @@ sub _process_remaining_on_line($$$$)
     }
 
     if (defined($from_alias) and $command_element) {
-      $command_element->{'info'} = {} if (!$command_element->{'info'});
+      $command_element->{'info'} = {} if (!exists($command_element->{'info'}));
       $command_element->{'info'}->{'alias_of'} = $from_alias;
     }
   } elsif ($open_brace) {
@@ -7569,19 +7813,20 @@ sub _process_remaining_on_line($$$$)
     ($current, $line)
        = _handle_open_brace($self, $current, $line, $source_info);
     # in @verb. type should be 'brace_container'
-    if ($current->{'parent'} and $current->{'parent'}->{'cmdname'}
+    if (exists($current->{'parent'})
+        and exists($current->{'parent'}->{'cmdname'})
         and $current->{'parent'}->{'cmdname'} eq 'verb') {
       my $char = quotemeta($current->{'parent'}->{'info'}->{'delimiter'});
       while (1) {
         if ($line =~ s/^(.*?)$char\}/\}/) {
           push @{$current->{'contents'}},
-             { 'text' => $1, 'type' => 'raw', 'parent' => $current }
+            Texinfo::TreeElement::new({ 'text' => $1, 'type' => 'raw'})
               if ($1 ne '');
           print STDERR "END VERB\n" if ($self->{'conf'}->{'DEBUG'});
           last;
         }
         push @{$current->{'contents'}},
-          { 'text' => $line, 'type' => 'raw', 'parent' => $current };
+          Texinfo::TreeElement::new({ 'text' => $line, 'type' => 'raw'});
         print STDERR "LINE VERB: $line" if ($self->{'conf'}->{'DEBUG'});
         ($line, $source_info) = _next_text($self, $current);
         if (!defined($line)) {
@@ -7594,16 +7839,26 @@ sub _process_remaining_on_line($$$$)
     $current = _handle_close_brace($self, $current, $source_info);
 
   } elsif ($comma) {
-    substr($line, 0, 1) = '';
-    if ($current->{'parent'}
-        and $current->{'parent'}->{'remaining_args'}) {
+    substr ($line, 0, 1) = '';
+    if ((exists($current->{'parent'})
+         and $current->{'parent'}->{'remaining_args'})
+        or (exists($current->{'parent'})
+            and exists($current->{'parent'}->{'parent'})
+            and $current->{'parent'}->{'parent'}->{'remaining_args'})) {
       ($current, $line, $source_info)
          = _handle_comma($self, $current, $line, $source_info);
-    } elsif ($current->{'type'}
+    } elsif (exists($current->{'type'})
              and $current->{'type'} eq 'line_arg'
-             and $current->{'parent'}->{'cmdname'}
-             and $current->{'parent'}->{'cmdname'} eq 'node') {
-      $self->_line_warn(__("superfluous arguments for node"), $source_info);
+             # this avoids detecting the comma in @cindex as being on the
+             # node line in the following case:
+             # @node some node
+             #
+             # @cindex a, b
+             and !exists($current->{'parent'}->{'cmdname'})
+             and exists($current->{'parent'}->{'parent'})
+             and exists($current->{'parent'}->{'parent'}->{'cmdname'})
+             and $current->{'parent'}->{'parent'}->{'cmdname'} eq 'node') {
+      _line_warn($self, __("superfluous arguments for node"), $source_info);
     } else {
       $current = _merge_text($self, $current, $comma);
     }
@@ -7613,15 +7868,16 @@ sub _process_remaining_on_line($$$$)
           .Texinfo::Common::debug_print_element($current, 1).": "
            ._debug_protect_eol($line)."\n"
       if ($self->{'conf'}->{'DEBUG'});
-    if ($current->{'type'}
+    if (exists($current->{'type'})
         and $current->{'type'} eq 'paragraph') {
       # A form feed stops and restart a paragraph.
       $current = _close_container($self, $current, $source_info);
-      my $line_feed = {'type' => 'empty_line', 'text' => $form_feed,
-                       'parent' => $current };
+      my $line_feed
+        = Texinfo::TreeElement::new({'type' => 'empty_line',
+                                     'text' => $form_feed,});
       push @{$current->{'contents'}}, $line_feed;
-      my $empty_line = { 'type' => 'empty_line', 'text' => '',
-                         'parent' => $current };
+      my $empty_line
+        = Texinfo::TreeElement::new({ 'type' => 'empty_line', 'text' => '',});
       push @{$current->{'contents'}}, $empty_line;
     } else {
       $current = _merge_text($self, $current, $form_feed);
@@ -7652,7 +7908,7 @@ sub _process_remaining_on_line($$$$)
       # something different with NUL.
       return ($current, $line, $source_info, $retval);
     } else {
-      $self->_bug_message("Should be at end of line but have `$line'",
+      _bug_message($self, "Should be at end of line but have `$line'",
                           $source_info, $current);
       die;
     }
@@ -7661,14 +7917,14 @@ sub _process_remaining_on_line($$$$)
     # we can only be in an ignored format_raw if we are directly in
     # the command, as a rawpreformatted container is immediatly added in a non
     # ignored format_raw
-    if ($current->{'cmdname'}
+    if (exists($current->{'cmdname'})
         and $block_commands{$current->{'cmdname'}}
         and $block_commands{$current->{'cmdname'}} eq 'format_raw') {
       ($line, $source_info)
          = _process_ignored_raw_format_block_contents($self, $current);
     # in a 'raw' verbatim or ignore or ignored conditional followed by an
     # end of line
-    } elsif ($current->{'cmdname'}
+    } elsif (exists($current->{'cmdname'})
              and $block_commands{$current->{'cmdname'}}
              and ($block_commands{$current->{'cmdname'}} eq 'raw'
                   or $block_commands{$current->{'cmdname'}} eq 'conditional')) {
@@ -7683,9 +7939,8 @@ sub _process_remaining_on_line($$$$)
 }
 
 # the main subroutine
-sub _parse_texi($$$)
-{
-  my ($self, $root, $current) = @_;
+sub _parse_texi($$) {
+  my ($self, $current) = @_;
 
   my $source_info;
   my $status;
@@ -7714,7 +7969,7 @@ sub _parse_texi($$$)
         $source_info_text = "$source_info->{'line_nr'}.$macro_name"
           if ($source_info);
         my @cond_commands = map {$_->[0]} @{$self->{'conditional_stack'}};
-        $additional_debug = '('.join('|', $self->_get_context_stack())
+        $additional_debug = '('.join('|', _get_context_stack($self))
           .":@cond_commands:$source_info_text)";
       }
       print STDERR "NEW LINE${additional_debug} $line";
@@ -7730,13 +7985,14 @@ sub _parse_texi($$$)
     #  next;
     #}
 
-    next NEXT_LINE if _check_line_directive ($self, $line, $source_info);
+    next NEXT_LINE if _check_line_directive($self, $current, $line,
+                                            $source_info);
 
     # based on whitespace_chars_except_newline in XS parser
     $line =~ s/^([ \t\cK\f]*)//;
-    push @{$current->{'contents'}}, { 'type' => 'empty_line',
-                                      'text' => $1,
-                                      'parent' => $current };
+    push @{$current->{'contents'}},
+          Texinfo::TreeElement::new({ 'type' => 'empty_line',
+                                      'text' => $1,});
     while (1) {
       ($current, $line, $source_info, $status)
          = _process_remaining_on_line($self, $current, $line, $source_info);
@@ -7756,8 +8012,8 @@ sub _parse_texi($$$)
         # If we are after an opening brace or comma or after an empty
         # string, there won't be any more output to abort those unfinished
         # constructs, so we call abort_empty_line here
-        if (not ($current->{'contents'}
-                 and $current->{'contents'}->[-1]->{'type'}
+        if (not (exists($current->{'contents'})
+                 and exists($current->{'contents'}->[-1]->{'type'})
                  and $current->{'contents'}->[-1]->{'type'} eq 'empty_line'
                  and $current->{'contents'}->[-1]->{'text'} ne '')) {
           _abort_empty_line($self, $current);
@@ -7776,33 +8032,45 @@ sub _parse_texi($$$)
     }
   }
  finished_totally:
+
+  delete $self->{'internal_space_holder'};
+
   while (@{$self->{'conditional_stack'}}) {
     my $cond_info = pop @{$self->{'conditional_stack'}};
     my ($cond_command, $cond_source_mark) = @$cond_info;
-    $self->_line_error(sprintf(__("expected \@end %s"), $cond_command),
+    _line_error($self, sprintf(__("expected \@end %s"), $cond_command),
                       $source_info);
   }
   $current = _close_commands($self, $current, $source_info);
 
+  # Make sure we are at the very top - we could have stopped at a root
+  # command element (@node, @top, @section), with "document_root" still
+  # to go.  (This happens if the file didn't end with "@bye".)
+  while (exists($current->{'parent'})) {
+    $current = $current->{'parent'};
+  }
+
   _pop_context($self, ['ct_base', 'ct_line'], $source_info, $current);
-  my @context_stack = $self->_get_context_stack();
+  my @context_stack = _get_context_stack($self);
   if (scalar(@context_stack) != 0) {
-    die($self->_bug_message("CONTEXT_STACK not empty at _parse_texi end: "
+    die(_bug_message($self, "CONTEXT_STACK not empty at _parse_texi end: "
            .join('|', @context_stack)));
   }
 
   # Gather text after @bye
   if (defined($line) and $status == $FINISHED_TOTALLY) {
     print STDERR "GATHER AFTER BYE\n" if ($self->{'conf'}->{'DEBUG'});
-    my $element_after_bye = {'type' => 'postamble_after_end', 'contents' => [],
-                             'parent' => $current};
+    my $element_after_bye
+      = Texinfo::TreeElement::new({'type' => 'postamble_after_end',
+                                   'contents' => [],
+                                   'parent' => $current});
     while (1) {
       my $line;
       ($line, $source_info) = _next_text($self, $element_after_bye);
       last if (!defined($line));
       push @{$element_after_bye->{'contents'}},
-             {'text' => $line, 'type' => 'text_after_end',
-              'parent' => $element_after_bye};
+        Texinfo::TreeElement::new(
+             {'text' => $line, 'type' => 'text_after_end',});
     }
     if (scalar(@{$element_after_bye->{'contents'}})) {
       push @{$current->{'contents'}}, $element_after_bye;
@@ -7812,24 +8080,29 @@ sub _parse_texi($$$)
   # check that there is only one empty input remaining and remove
   # it such that it is not re-used by following parser calls.
   my $empty_last_input = shift(@{$self->{'input'}});
-  if ($empty_last_input->{'th'} or $empty_last_input->{'fh'}
-      or $empty_last_input->{'source_mark'}
+  if (exists($empty_last_input->{'th'}) or exists($empty_last_input->{'fh'})
+      or exists($empty_last_input->{'source_mark'})
       or scalar(@{$self->{'input'}})) {
     my $msg = '';
-    $msg .= 'th set, ' if ($empty_last_input->{'th'});
-    $msg .= 'fh set, ' if ($empty_last_input->{'fh'});
-    $msg .= 'mark, ' if ($empty_last_input->{'source_mark'});
+    $msg .= 'th set, ' if (exists($empty_last_input->{'th'}));
+    $msg .= 'fh set, ' if (exists($empty_last_input->{'fh'}));
+    $msg .= 'mark, ' if (exists($empty_last_input->{'source_mark'}));
     $msg .= scalar(@{$self->{'input'}}).' input, '
       if (scalar(@{$self->{'input'}}));
 
-    $self->_bug_message("Non empty last input at the end: $msg\n");
+    _bug_message($self, "Non empty last input at the end: $msg\n");
     die;
   }
 
+  # TODO if the parser can be reused, could avoid doing that or transfer
+  delete $self->{'current_node'};
+  delete $self->{'current_section'};
+  delete $self->{'current_part'};
+
   # update merged_in for merging hapening after first index merge
-  foreach my $index_name (keys (%{$document->{'indices'}})) {
+  foreach my $index_name (keys(%{$document->{'indices'}})) {
     my $index_info = $document->{'indices'}->{$index_name};
-    if ($index_info->{'merged_in'}) {
+    if (exists($index_info->{'merged_in'})) {
       my $ultimate_idx
            = Texinfo::Common::ultimate_index($document->{'indices'},
                                                          $index_info);
@@ -7839,31 +8112,30 @@ sub _parse_texi($$$)
 
   # Setup identifier target elements based on 'labels_list'
   Texinfo::Document::set_labels_identifiers_target($document,
-           $document->{'parser_registrar'}, $self->{'conf'}->{'DEBUG'});
+           $document->{'parser_error_messages'}, $self->{'conf'}->{'DEBUG'});
   Texinfo::Translations::complete_indices($document->{'indices'},
+                                   $self->{'conf'}->{'COMMAND_LINE_ENCODING'},
                                           $self->{'conf'}->{'DEBUG'});
 
-  $document->register_tree($root);
+  $document->register_tree($current);
 
   return $document;
 }
 
 # parse special rawline @-commands, unmacro, set, clear, clickstyle
 # and simply set the line as argument for other commands.
-sub _parse_rawline_command($$$$)
-{
+sub _parse_rawline_command($$$$) {
   my ($self, $line, $command, $source_info) = @_;
 
-  my $args = [];
+  my $args;
 
-  my $special_arg = 1;
-  my $has_comment = 0;
+  my $comment_text;
 
   if ($command eq 'set') {
     # REVALUE
     if ($line =~ /^\s+([\w\-][^\s{\\}~`\^+"<>|@]*)(\@(comment|c)((\@|\s+).*)?|\s+(.*?))?\s*$/) {
-      if ($line =~ s/\@(comment|c)((\@|\s+).*)?$//) {
-        $has_comment = 1;
+      if ($line =~ s/(\@(comment|c)((\@|\s+).*)?)$//) {
+        $comment_text = $1;
       }
       $line =~ /^\s+([\w\-][^\s{\\}~`\^+"<>|@]*)(\s+(.*?))?\s*$/;
       my $name = $1;
@@ -7872,104 +8144,101 @@ sub _parse_rawline_command($$$$)
       $args = [$name, $arg];
       $self->{'values'}->{$name} = $arg;
     } elsif ($line !~ /\S/) {
-      $self->_line_error(__("\@set requires a name"), $source_info);
+      _line_error($self, __("\@set requires a name"), $source_info);
     } else {
-      $self->_line_error(sprintf(
+      _line_error($self, sprintf(
                     __("bad name for \@%s"), $command), $source_info);
     }
   } elsif ($command eq 'clear') {
     # REVALUE
     if ($line =~ /^\s+([\w\-][^\s{\\}~`\^+"<>|@]*)\s*(\@(comment|c)((\@|\s+).*)?)?$/) {
-      $args = [$1];
-      delete $self->{'values'}->{$1};
-      $has_comment = 1 if (defined($3));
+      my $arg = $1;
+      $args = [$arg];
+      delete $self->{'values'}->{$arg};
+      $comment_text = $2 if (defined($3));
     } elsif ($line !~ /\S/) {
-      $self->_line_error(__("\@clear requires a name"), $source_info);
+      _line_error($self, __("\@clear requires a name"), $source_info);
     } else {
-      $self->_line_error(sprintf(
+      _line_error($self, sprintf(
                     __("bad name for \@%s"), $command), $source_info);
     }
   } elsif ($command eq 'unmacro') {
     # REMACRO
     if ($line =~ /^\s+([[:alnum:]][[:alnum:]\-]*)\s*(\@(comment|c)((\@|\s+).*)?)?$/) {
-      $args = [$1];
-      delete $self->{'macros'}->{$1};
-      $has_comment = 1 if (defined($3));
-      print STDERR "UNMACRO $1\n" if ($self->{'conf'}->{'DEBUG'});
+      my $arg = $1;
+      $args = [$arg];
+      delete $self->{'macros'}->{$arg};
+      $comment_text = $2 if (defined($3));
+      print STDERR "UNMACRO $arg\n" if ($self->{'conf'}->{'DEBUG'});
     } elsif ($line !~ /\S/) {
-      $self->_line_error(__("\@unmacro requires a name"), $source_info);
+      _line_error($self, __("\@unmacro requires a name"), $source_info);
     } else {
-      $self->_line_error(sprintf(
+      _line_error($self, sprintf(
                     __("bad name for \@%s"), $command), $source_info);
     }
   } elsif ($command eq 'clickstyle') {
     # REMACRO
     if ($line =~ /^\s*@([[:alnum:]][[:alnum:]\-]*)(\{\})?\s*/) {
       $args = ['@'.$1];
-      $self->{'clickstyle'} = $1;
+      my $as_existing_command = $1;
+      # handle as if @alias click=$1 had been given
+      if (exists($self->{'aliases'}->{$as_existing_command})
+          and $self->{'aliases'}->{$as_existing_command} ne 'click') {
+        $as_existing_command = $self->{'aliases'}->{$as_existing_command};
+      }
+      $self->{'aliases'}->{'click'} = $as_existing_command;
       my $remaining = $line;
       $remaining =~ s/^\s*@([[:alnum:]][[:alnum:]\-]*)(\{\})?\s*(\@(comment|c)((\@|\s+).*)?)?//;
-      $has_comment = 1 if (defined($4));
+      $comment_text = $3 if (defined($4));
       if (defined($remaining)) {
         chomp($remaining);
         if ($remaining ne '') {
-          $self->_line_warn(sprintf(__(
+          _line_warn($self, sprintf(__(
                          "remaining argument on \@%s line: %s"),
                            $command, $remaining), $source_info);
         }
       }
     } else {
-      $self->_line_error(sprintf(__(
+      _line_error($self, sprintf(__(
       "\@clickstyle should only accept an \@-command as argument, not `%s'"),
                                  $line), $source_info);
     }
-  } else {
-    $args = [ $line ];
-    $special_arg = 0;
   }
-  return ($args, $has_comment, $special_arg);
+  return ($args, $comment_text);
 }
 
 # at the end of an @-command line with arguments, parse the resulting
 # text, to collect aliases, definfoenclose and collect errors on
 # wrong arguments.
-sub _parse_line_command_args($$$)
-{
+sub _parse_line_command_args($$$) {
   my ($self, $line_command, $source_info) = @_;
 
   my $args;
 
   my $command = $line_command->{'cmdname'};
-  my $arg = $line_command->{'args'}->[0];
+  my $line_arg;
+  if ($root_commands{$command}) {
+    # arguments_line type element
+    my $arguments_line = $line_command->{'contents'}->[0];
+    $line_arg = $arguments_line->{'contents'}->[0];
+  } else {
+    $line_arg = $line_command->{'contents'}->[0];
+  }
 
-  # Not in XS parser.  Could be added if deemded interesting, but
-  # arguments are already checked below.
-  #if ($self->{'conf'}->{'DEBUG'}) {
-  #  print STDERR "MISC ARGS \@$command\n";
-  #  if ($arg->{'contents'}) {
-  #    my $idx = 0;
-  #    foreach my $content (@{$arg->{'contents'}}) {
-  #      print STDERR "   -> $idx "
-  #         .Texinfo::Common::debug_print_element($content, 0)."\n";
-  #      $idx++;
-  #    }
-  #  }
-  #}
-
-  if (!$arg->{'contents'}) {
-    $self->_command_error($line_command,
+  if (!$line_arg->{'contents'}) {
+    _command_error($self, $line_command,
                __("\@%s missing argument"), $command);
     return undef;
   }
 
-  if (scalar(@{$arg->{'contents'}}) > 1
-         or (!defined($arg->{'contents'}->[0]->{'text'}))) {
-    $self->_line_error(sprintf(__("superfluous argument to \@%s"),
+  if (scalar(@{$line_arg->{'contents'}}) > 1
+         or (!defined($line_arg->{'contents'}->[0]->{'text'}))) {
+    _line_error($self, sprintf(__("superfluous argument to \@%s"),
        $command), $source_info);
   }
-  return undef if (!defined($arg->{'contents'}->[0]->{'text'}));
+  return undef if (!defined($line_arg->{'contents'}->[0]->{'text'}));
 
-  my $line = $arg->{'contents'}->[0]->{'text'};
+  my $line = $line_arg->{'contents'}->[0]->{'text'};
 
   if ($command eq 'alias') {
     # REMACRO
@@ -7980,7 +8249,7 @@ sub _parse_line_command_args($$$)
       my $existing_command = $3;
       $args = [$1, $3];
       if (exists($block_commands{$existing_command})) {
-        $self->_line_warn(sprintf(
+        _line_warn($self, sprintf(
                            __("environment command %s as argument to \@alias"),
                            $existing_command), $source_info);
       }
@@ -7989,24 +8258,25 @@ sub _parse_line_command_args($$$)
         if ($self->{'aliases'}->{$existing_command} ne $new_command) {
           $existing_command = $self->{'aliases'}->{$existing_command};
         } else {
-          $self->_line_warn(sprintf(
+          _line_warn($self, sprintf(
                 __("recursive alias definition of %s through %s ignored"),
                       $new_command, $existing_command), $source_info);
         }
       }
       $self->{'aliases'}->{$new_command} = $existing_command;
+      # FIXME warn replaced macro/definfoenclose..., like for macro/macro?
       # could be cleaner to unset macro and definfoenclosed, but
       # not needed in practice as alias are substituted the earliest.
     } else {
-      $self->_line_error(sprintf(
+      _line_error($self, sprintf(
                           __("bad argument to \@%s"), $command), $source_info);
     }
 
   } elsif ($command eq 'definfoenclose') {
     # REMACRO
-    # FIXME how to handle non ascii space?  As space or in argument?
     if ($self->{'conf'}->{'NO_USER_COMMANDS'}) {
       # do nothing
+    # NOTE Non-ascii space is considered as argument here
     } elsif ($line =~ s/^([[:alnum:]][[:alnum:]\-]*)\s*,\s*([^\s,]*)\s*,\s*([^\s,]*)$//) {
       $args = [$1, $2, $3 ];
       my ($cmd_name, $begin, $end) = ($1, $2, $3);
@@ -8015,13 +8285,14 @@ sub _parse_line_command_args($$$)
                or ($brace_commands{$cmd_name} ne 'style_code'
                    and $brace_commands{$cmd_name} ne 'style_no_code'
                    and $brace_commands{$cmd_name} ne 'style_other'))) {
-        $self->_line_error(sprintf(
+        _line_error($self, sprintf(
                     __("cannot redefine with \@definfoenclose: %s"),
                                    $cmd_name), $source_info);
       } else {
         $self->{'definfoenclose'}->{$cmd_name} = [ $begin, $end ];
         print STDERR "DEFINFOENCLOSE \@$cmd_name: $begin, $end\n"
                if ($self->{'conf'}->{'DEBUG'});
+        # FIXME warn replaced alias/macro/..., like for macro/macro?
         delete $self->{'macros'}->{$cmd_name};
         delete $self->{'aliases'}->{$cmd_name};
         # unset @def*index effect
@@ -8039,20 +8310,20 @@ sub _parse_line_command_args($$$)
         # @-command otherwise will remain there, possibly having specific effects.
       }
     } else {
-      $self->_line_error(sprintf(__("bad argument to \@definfoenclose")),
+      _line_error($self, sprintf(__("bad argument to \@definfoenclose")),
                          $source_info);
     }
   } elsif ($command eq 'columnfractions') {
     my @possible_fractions = split (/\s+/, $line);
     if (!@possible_fractions) {
-      $self->_line_error(__("empty \@columnfractions"),
+      _line_error($self, __("empty \@columnfractions"),
                          $source_info);
     } else {
       foreach my $fraction (@possible_fractions) {
         if ($fraction =~ /^\d*\.\d+$|^\d+\.?$/) {
           push @$args, $fraction;
         } else {
-          $self->_line_error(sprintf(
+          _line_error($self, sprintf(
                               __("column fraction not a number: %s"),
                               $fraction), $source_info);
         }
@@ -8062,7 +8333,7 @@ sub _parse_line_command_args($$$)
     if ($line =~ /^(\d+)$/) {
       $args = [$1];
     } else {
-      $self->_line_error(sprintf(__("\@sp arg must be numeric, not `%s'"),
+      _line_error($self, sprintf(__("\@sp arg must be numeric, not `%s'"),
                                  $line), $source_info);
     }
   } elsif ($command eq 'defindex' || $command eq 'defcodeindex') {
@@ -8073,7 +8344,7 @@ sub _parse_line_command_args($$$)
     } elsif ($line =~ /^([[:alnum:]][[:alnum:]\-]*)$/) {
       my $name = $1;
       if ($forbidden_index_name{$name}) {
-        $self->_line_error(sprintf(
+        _line_error($self, sprintf(
                              __("reserved index name %s"), $name), $source_info);
       } else {
         my $document = $self->{'document'};
@@ -8087,6 +8358,7 @@ sub _parse_line_command_args($$$)
           $document->{'indices'}->{$name}->{'name'} = $name;
         }
         my $index_cmdname = $name.'index';
+        # FIXME warn replaced alias/macro/..., like for macro/macro?
         delete $self->{'macros'}->{$index_cmdname};
         delete $self->{'aliases'}->{$index_cmdname};
         # unset definfoenclose effect
@@ -8100,7 +8372,7 @@ sub _parse_line_command_args($$$)
         $self->{'command_index'}->{$index_cmdname} = $name;
       }
     } else {
-      $self->_line_error(sprintf(
+      _line_error($self, sprintf(
                 __("bad argument to \@%s: %s"), $command, $line), $source_info);
     }
   } elsif ($command eq 'synindex' || $command eq 'syncodeindex') {
@@ -8114,13 +8386,13 @@ sub _parse_line_command_args($$$)
         my $index_name_to = $2;
         my $index_from = $document->{'indices'}->{$index_name_from};
         my $index_to = $document->{'indices'}->{$index_name_to};
-        $self->_line_error(sprintf(__("unknown source index in \@%s: %s"),
+        _line_error($self, sprintf(__("unknown source index in \@%s: %s"),
                                    $command, $index_name_from), $source_info)
-          unless $index_from;
-        $self->_line_error(sprintf(__("unknown destination index in \@%s: %s"),
+          unless (defined($index_from));
+        _line_error($self, sprintf(__("unknown destination index in \@%s: %s"),
                                    $command, $index_name_to), $source_info)
-          unless $index_to;
-        if ($index_from and $index_to) {
+          unless (defined($index_to));
+        if (defined($index_from) and defined($index_to)) {
           my $current_to
                = Texinfo::Common::ultimate_index($document->{'indices'},
                                                          $index_to);
@@ -8132,14 +8404,14 @@ sub _parse_line_command_args($$$)
             $index_from->{'merged_in'} = $current_to->{'name'};
             $args = [$index_name_from, $index_name_to];
           } else {
-            $self->_line_warn(sprintf(__(
+            _line_warn($self, sprintf(__(
                            "\@%s leads to a merging of %s in itself, ignoring"),
                                $command, $index_name_from), $source_info);
           }
         }
       }
     } else {
-      $self->_line_error(sprintf(__("bad argument to \@%s: %s"),
+      _line_error($self, sprintf(__("bad argument to \@%s: %s"),
                                 $command, $line), $source_info);
     }
   } elsif ($command eq 'printindex') {
@@ -8150,36 +8422,36 @@ sub _parse_line_command_args($$$)
       my $document = $self->{'document'};
       my $name = $1;
       if (!exists($document->{'indices'}->{$name})) {
-        $self->_line_error(sprintf(__("unknown index `%s' in \@printindex"),
+        _line_error($self, sprintf(__("unknown index `%s' in \@printindex"),
                                     $name), $source_info);
       } else {
         my $idx = $document->{'indices'}->{$name};
-        if ($idx->{'merged_in'}) {
+        if (exists($idx->{'merged_in'})) {
           my $ultimate_idx
             = Texinfo::Common::ultimate_index($document->{'indices'}, $idx);
-          $self->_line_warn(sprintf(__(
+          _line_warn($self, sprintf(__(
                        "printing an index `%s' merged in another one, `%s'"),
                                    $name, $ultimate_idx->{'name'}),
                            $source_info);
         }
-        if (!defined($self->{'current_node'})
-            and !defined($self->{'current_section'})
+        if (!exists($self->{'current_node'})
+            and !exists($self->{'current_section'})
             and !scalar(@{$self->{'nesting_context'}->{'regions_stack'}})) {
-          $self->_line_warn(sprintf(__(
+          _line_warn($self, sprintf(__(
                      "printindex before document beginning: \@printindex %s"),
                                     $name), $source_info);
         }
         $args = [$name];
       }
     } else {
-      $self->_line_error(sprintf(
+      _line_error($self, sprintf(
                __("bad argument to \@%s: %s"), $command, $line), $source_info);
     }
   } elsif ($command eq 'fonttextsize') {
     if ($line eq '10' or $line eq '11') {
       $args = [$line];
     } else {
-      $self->_line_error(sprintf(__(
+      _line_error($self, sprintf(__(
                         "Only \@fonttextsize 10 or 11 is supported, not `%s'"),
                                  $line), $source_info);
     }
@@ -8187,7 +8459,7 @@ sub _parse_line_command_args($$$)
     if ($line eq 'separate' or $line eq 'end') {
       $args = [$line];
     } else {
-      $self->_line_error(sprintf(__(
+      _line_error($self, sprintf(__(
                    "\@footnotestyle arg must be `separate' or `end', not `%s'"),
                                  $line), $source_info);
     }
@@ -8195,7 +8467,7 @@ sub _parse_line_command_args($$$)
     if ($line eq 'on' or $line eq 'off' or $line eq 'odd') {
       $args = [$line];
     } else {
-      $self->_line_error(sprintf(__(
+      _line_error($self, sprintf(__(
               "\@setchapternewpage arg must be `on', `off' or `odd', not `%s'"),
                                  $line), $source_info);
     }
@@ -8204,7 +8476,7 @@ sub _parse_line_command_args($$$)
              ($line =~ /^(\.\d+)$/)) {
       $args = [$1];
     } else {
-      $self->_line_error(sprintf(__("bad argument to \@need: %s"),
+      _line_error($self, sprintf(__("bad argument to \@need: %s"),
                                  $line), $source_info);
     }
   } elsif ($command eq 'paragraphindent') {
@@ -8213,12 +8485,12 @@ sub _parse_line_command_args($$$)
       if ($value =~ /^(\d+)$/ or $value eq 'none' or $value eq 'asis') {
         $args = [$1];
       } else {
-        $self->_line_error(sprintf(__(
+        _line_error($self, sprintf(__(
            "\@paragraphindent arg must be numeric/`none'/`asis', not `%s'"),
                                              $value), $source_info);
       }
     } else {
-      $self->_line_error(sprintf(__(
+      _line_error($self, sprintf(__(
              "\@paragraphindent arg must be numeric/`none'/`asis', not `%s'"),
                                            $line), $source_info);
     }
@@ -8226,7 +8498,7 @@ sub _parse_line_command_args($$$)
     if ($line eq 'none' or $line eq 'insert') {
       $args = [$line];
     } else {
-      $self->_line_error(sprintf(__(
+      _line_error($self, sprintf(__(
          "\@firstparagraphindent arg must be `none' or `insert', not `%s'"),
                                            $line), $source_info);
     }
@@ -8236,7 +8508,7 @@ sub _parse_line_command_args($$$)
     } elsif ($line =~ /^(asis)$/) {
       $args = [$1];
     } else {
-      $self->_line_error(sprintf(__(
+      _line_error($self, sprintf(__(
            "\@exampleindent arg must be numeric/`asis', not `%s'"),
                                          $line), $source_info);
     }
@@ -8249,7 +8521,7 @@ sub _parse_line_command_args($$$)
     if ($line eq 'on' or $line eq 'off') {
       $args = [$line];
     } else {
-      $self->_line_error(sprintf(__("expected \@%s on or off, not `%s'"),
+      _line_error($self, sprintf(__("expected \@%s on or off, not `%s'"),
                                          $command, $line), $source_info);
     }
   } elsif ($command eq 'kbdinputstyle') {
@@ -8257,7 +8529,7 @@ sub _parse_line_command_args($$$)
       $self->{'kbdinputstyle'} = $line;
       $args = [$line];
     } else {
-      $self->_line_error(sprintf(__(
+      _line_error($self, sprintf(__(
       "\@kbdinputstyle arg must be `code'/`example'/`distinct', not `%s'"),
                                            $line), $source_info);
     }
@@ -8265,7 +8537,7 @@ sub _parse_line_command_args($$$)
     if ($line eq 'true' or $line eq 'false') {
       $args = [$line];
     } else {
-      $self->_line_error(sprintf(__(
+      _line_error($self, sprintf(__(
                "\@allowcodebreaks arg must be `true' or `false', not `%s'"),
                                            $line), $source_info);
     }
@@ -8273,7 +8545,7 @@ sub _parse_line_command_args($$$)
     if ($line eq 'after' or $line eq 'before' or $line eq 'none') {
       $args = [$line];
     } else {
-      $self->_line_error(sprintf(__(
+      _line_error($self, sprintf(__(
          "\@urefbreakstyle arg must be `after'/`before'/`none', not `%s'"),
                                            $line), $source_info);
     }
@@ -8282,7 +8554,7 @@ sub _parse_line_command_args($$$)
        or $line eq 'double' or  $line eq 'singleafter' or $line eq 'doubleafter') {
       $args = [$line];
     } else {
-      $self->_line_error(sprintf(__("bad argument to \@%s: %s"),
+      _line_error($self, sprintf(__("bad argument to \@%s: %s"),
                                  $command, $line), $source_info);
     }
   } elsif (grep {$_ eq $command} ('everyheadingmarks', 'everyfootingmarks',
@@ -8291,7 +8563,7 @@ sub _parse_line_command_args($$$)
     if ($line eq 'top' or $line eq 'bottom') {
       $args = [$line];
     } else {
-      $self->_line_error(sprintf(__(
+      _line_error($self, sprintf(__(
                       "\@%s arg must be `top' or `bottom', not `%s'"),
                                 $command, $line), $source_info);
     }
@@ -8312,7 +8584,7 @@ Texinfo::Parser - Parse Texinfo code into a Perl tree
   my $parser = Texinfo::Parser::parser();
   my $document = $parser->parse_texi_file("somefile.texi");
 
-  my ($errors, $errors_count) = $document->parser_errors();
+  my $errors = $document->parser_errors();
   foreach my $error_message (@$errors) {
     warn $error_message->{'error_line'};
   }
@@ -8327,9 +8599,8 @@ Texinfo to other formats.  There is no promise of API stability.
 C<Texinfo::Parser> will parse Texinfo text into a Perl tree.  In one pass
 it expands user-defined @-commands, conditionals (C<@ifset>, C<@ifinfo>...)
 and C<@value> and constructs the tree.  Some extra information is gathered
-while doing the tree: for example, the C<@quotation> associated to an C<@author>
-command, the number of columns in a multitable, or the node associated with a
-section.
+while doing the tree: for example the number of columns in a multitable,
+or the node associated with a section.
 
 =head1 METHODS
 
@@ -8364,8 +8635,9 @@ conditional blocks should be expanded.  Default is empty.
 
 =item FORMAT_MENU
 
-Possible values are C<nomenu>, C<menu> and C<sectiontoc>.  Only report
-menu-related errors for C<menu>.
+Possible values are C<nomenu>, C<menu>, C<menu_no_detailmenu> and
+C<sectiontoc>.  Only report menu-related errors for C<menu> and
+C<menu_no_detailmenu>.
 
 =item INCLUDE_DIRECTORIES
 
@@ -8442,18 +8714,17 @@ is parsed into a tree.  I<$file_name> should be a binary string.
 =back
 
 The errors collected during the tree parsing are available with
-the resulting document C<parser_errors>.  These errors are internally
-registered in a C<Texinfo::Report> object.
+the resulting document C<parser_errors>.
 
 =over
 
-=item ($error_warnings_list, $error_count) = $document->parser_errors()
+=item $error_warnings_list = $document->parser_errors()
 X<C<parser_errors>>
 
-This function returns as I<$error_count> the count of parsing errors.
-The I<$error_warnings_list> is an array of hash references
-one for each error, warning or error line continuation.
-They are described in detail in L<Texinfo::Report::errors|Texinfo::Report/($error_warnings_list, $error_count) = errors($registrar)>.
+This function returns the I<$error_warnings_list> as an array of hash
+references one for each error, warning or error line continuation.  They are
+described in detail in
+L<Texinfo::Report::count_errors|Texinfo::Report/$error_count  = count_errors ($error_messages)>.
 
 =back
 
@@ -8470,16 +8741,207 @@ Finally, the last category is other elements, which in most cases have
 a C<type> key holding their name.  Text fragments and @-command elements
 may also have an associated type when such information is needed.
 
-The children of an @-command or of other container element are in the array
-referred to with the C<args> key or with the C<contents> key.  The C<args> key
-is for arguments of @-commands, either in braces or on the rest of the line
-after the command, depending on the type of command.  The C<contents> key array
-holds the contents of the texinfo code appearing within a block @-command,
-within a container, or within a C<@node> or sectioning @-command.
+The C<contents> key holds an array reference for the children of @-command
+tree elements and containers.  In particular for arguments of an @-command,
+either in braces or on the rest of the line after the command, depending on
+the type of command. Also for content appearing within a block @-command,
+within a container, or within a C<@node> or sectioning @-command.  Text
+fragments do not have children.
 
-Another important key for the elements is the C<extra> key which is
-associated to a hash reference and holds all kinds of information that
-is gathered during the parsing and may help with the conversion.
+The C<extra> and C<info> keys are associated to hash references and hold
+information gathered during the parsing.
+
+=head2 Texinfo tree structure
+
+=head3 Root and first level elements
+
+A full Texinfo tree is rooted at a I<document_root> type element.
+I<document_root> first element in C<contents> should be a
+I<before_node_section> container for content appearing before the first node or
+sectioning command.  Nodes and sections @-commands elements follow.  The node
+or sectioning command elements C<contents> hold all the elements corresponding
+to Texinfo code before the next node or sectioning command element or C<@bye>.
+If present in the Texinfo document, the C<@bye> element is next.  If there is
+content after C<@bye>, it is last in the I<postamble_after_end> container
+element.
+
+The content of I<before_node_section> depend on the presence of
+C<@setfilename> in the document before the first node or sectioning element:
+
+=over
+
+=item with C<@setfilename>
+
+The first container in I<before_node_section> is
+I<preamble_before_setfilename>.  The first element in
+I<preamble_before_setfilename> is I<preamble_before_beginning>, which
+holds everything appearing before the first content, including
+the \input texinfo.tex line and following blank lines.  It may be
+followed by paragraphs and block commands elements, if any, although it is
+not recommended to have such content before C<@setfilename>.
+
+The second container in I<before_node_section> is
+I<preamble_before_content>, which begins with C<@setfilename>
+and contains everything appearing before the first formatted content,
+corresponding to the I<preamble> in the Texinfo documentation.
+
+The paragraphs and other contents follow up in I<before_node_section>
+C<contents> until the first node or section.
+
+=item without C<@setfilename>
+
+The first container in I<before_node_section> is I<preamble_before_beginning>,
+which holds everything appearing before the first content, including
+the \input texinfo.tex line and following blank lines.
+
+It is followed by I<preamble_before_content>, which contains everything
+appearing before the first formatted content, corresponding to the I<preamble>
+in the Texinfo documentation.
+
+The paragraphs and other contents follow up in I<before_node_section>
+C<contents> until the first node or section.
+
+=back
+
+I<preamble_before_content> contains empty lines text elements,
+elements corresponding to line commands such as C<@documentlanguage> or
+C<@frenchspacing>, block commands such as C<@copying> that are not immediately
+output but also raw output block commands such as C<@html>.
+
+The first element of a node or sectioning command C<contents>
+is an I<arguments_line> container holding the command arguments
+appearing on the @-command line.  The I<arguments_line> in turn contains
+I<line_arg> containers for each of the node arguments separated by
+commas, or the unique sectioning command argument.  The node or
+sectioning command contents follow, including paragraphs, empty line
+text elements, all kind of block commands and line commands such as
+C<@center> or index commands such as C<@cindex> as well as C<@image>
+command elements out of paragraphs.
+
+=head3 Line command tree element
+
+There are three main types of line commands, regular line commands,
+I<lineraw> line commands and definition line commands.  All the line commands
+hold I<line_arg> containers for their arguments.
+
+=over
+
+=item I<lineraw> line commands
+
+I<lineraw> line commands arguments are not subject to the
+usual macro expansion.  I<lineraw> line commands with
+arguments are, for example, C<@set>, C<@unmacro>
+and C<@comment>.  C<@raisesections>, C<@contents> and C<@novalidate>
+are examples of I<lineraw> line commands without arguments.
+They only have one I<line_arg> container, which should only contain
+one I<rawline_text> text element.
+
+=item regular line commands
+
+Most line commands with arguments that are not node or sectioning commands are
+regular line commands.  Regular line command C<contents> holds I<line_arg>
+containers for each of the line arguments separated by commas.  I<line_arg>
+containers contain in turn text elements, elements of @-commands without
+arguments, with empty braces, such as C<@equiv> and with braces such as
+C<@code> or C<@ref>.
+
+=item definition line commands
+
+Definition line commands elements are elements associated to commands like
+C<@deffnx> or C<@defline>.  They contain a I<line_arg> container, which, in
+turn contains the specific definition line containers such as I<def_category>,
+I<def_arg> and some special text elements such as I<space>.
+
+=back
+
+=head3 Block command tree element
+
+The first element of block command C<contents> is an I<arguments_line>
+container holding the command arguments appearing on the @-command line,
+similar to node and sectioning command elements.  The I<arguments_line> holds
+I<block_line_arg> containers for each of the arguments separated by commas,
+similar to line commands.  Definition block commands such as C<@deffn> do not
+follow the same rule and do not have an I<arguments_line> container.
+C<@defblock> command element, however, is like regular block commands, with an
+I<arguments_line> container as first C<contents> element.
+
+The remaining elements in C<contents> depend on the block command.  Block
+commands like C<@float>, C<@quotation> or C<@flushleft> remaining C<contents>
+are paragraphs, empty line text elements, line commands and nested block
+commands, much like node and sectioning elements, appearing before the matching
+C<@end> commmand element.
+
+Block commands like C<@example> or C<@display> are similar except that they
+contain I<preformatted> containers instead of paragraphs and so do
+other block commands nested in those @-commands.
+
+Other block commands contain specific containers depending on the block
+command.  Block commands with C<@item> may contain a I<before_item> container
+for contents before the first C<@item>.  C<@itemize> and C<@enumerate> block
+commands following contents are C<@item> commands holding the Texinfo
+code elements until the next C<@item> or C<@end>.  C<@table> and similar block
+commands elements in C<contents> are I<table_entry> containers for each table
+line, that contain themselves specific containers.  C<@multitable> contains
+I<multitable_head> and I<multitable_body> containers.  C<@menu> C<contents>
+hold I<menu_entry> and I<menu_comments> container elements.
+
+The definition commands such as C<@deffn> contain a I<def_line> container
+as first C<contents>, may contain an I<inter_def_item> container, also contains
+C<@deffnx> line commands, and ends with a I<def_item> container for the main
+contents of the definition command.  The C<@defblock> commands C<contents> may
+hold a I<before_defline> element after the line arguments, also contains
+line @-commands such as C<@defline> and a I<def_item> container.  The
+I<def_line> container contains a I<block_line_arg> container,
+which, in turn contains the specific definition line containers such as
+I<def_category>, I<def_arg> and some special text elements such as I<space>.
+
+Raw block commands such as C<@verbatim>, C<@ignore> or C<@macro>
+contain directly I<raw> text elements.
+
+Lastly, raw output commands such as C<@html> element in C<contents> after the
+I<arguments_line> is either an I<elided_rawpreformatted> element container
+containing I<raw> text elements if ignored, or a I<rawpreformatted> container
+containing directly text and @-command elements if output.
+
+The C<@end> command element is a regular line command element and is the last
+element of all the block commands C<contents>.
+
+=head3 Paragraphs and preformatted
+
+I<paragraph> and I<preformatted> container C<contents> are
+text elements, elements of @-commands without arguments, such as C<@}>, with
+empty braces, such as C<@equiv> and with braces such as C<@code> or C<@ref>.
+They may also contain elements corresponding to the few line commands that do
+not stop a paragraph, such as index command elements.  I<preformatted>
+container may contain empty line text elements, while I<paragraph> containers
+do not.
+
+=head3 Brace commands
+
+C<@footnote> and C<@caption> @-command elements that start a new context and
+contain paragraphs and block commands contain a I<brace_command_context>
+container.  The I<brace_command_context> container contains I<paragraph>,
+line command and block command elements, much like node, sectioning and block
+command elements.  C<@math> also contains a I<brace_command_context> container,
+which contains directly text and brace commands more similar to the
+I<preformatted> container.
+
+For commands taking arguments surrounded by braces when the whole text in the
+braces is in the argument, such as C<@u> or C<@code> the first and only
+C<contents> element is a I<brace_container>.
+Other brace commands, in particular brace commands with arguments separated
+by commas contain I<brace_arg> containers, one for each of the arguments.
+The I<brace_container> and I<brace_arg> containers contain directly text
+elements some @-commands without arguments and other @-commands with braces,
+similar to I<line_arg> or I<paragraph> containers.
+
+=head3 Texinfo line tree
+
+When parsing Texinfo line fragments using C<parse_texi_line>, a I<root_line>
+type element is the root element.  It should typically contain elements
+that appear in I<paragraph>, I<preformatted> or containers like I<line_arg>.
+
+=head3 Showing the tree structure
 
 You can see examples of the tree structure by running makeinfo like
 this:
@@ -8499,7 +8961,7 @@ X<Texinfo tree element structure>
 
 =item cmdname
 
-The command name of @-command elements.
+The command name of @-command and user-defined macro call elements.
 
 =item text
 
@@ -8517,18 +8979,13 @@ I<spaces_before_paragraph> is associated to spaces appearing
 before a paragraph beginning.  Most @-commands elements do not have
 a type associated.
 
-=item args
-
-Arguments in braces or on @-command line.  An array reference.
-
 =item contents
 
-The Texinfo appearing in the element.  For block commands, other
-containers, C<@node> and sectioning commands. An array reference.
+An array reference holding the list of children of the element.
 
 =item parent
 
-The parent element.
+The parent element.  Not set for text elements.
 
 =item source_info
 
@@ -8573,11 +9030,12 @@ See L</Information available in the C<extra> key>.
 
 =head2 Element types
 
-=head3 Types for command elements
+=head3 Types for command and user-defined macro call elements
 
 Some types can be associated with @-commands (in addition to C<cmdname>),
-although usually there will be no type at all.  The following are the
-possible values of C<type> for tree elements for @-commands.
+although usually there will be no type at all.  The following are the possible
+values of C<type> for tree elements for @-commands and user-defined macro call
+elements.
 
 =over
 
@@ -8586,8 +9044,6 @@ possible values of C<type> for tree elements for @-commands.
 This type is set for an @-command that is redefined by C<@definfoenclose>.
 The beginning is in C<< {'extra'}->{'begin'} >> and the end in
 C<< {'extra'}->{'end'} >>.
-
-The command name is the info I<command_name> value.
 
 =item index_entry_command
 
@@ -8603,7 +9059,20 @@ is:
 the C<@fooindex> @-command element will have the I<index_entry_command>
 type.
 
-The command name is the info I<command_name> value.
+=item macro_call
+
+=item macro_call_line
+
+=item rmacro_call
+
+=item rmacro_call_line
+
+=item linemacro_call
+
+Container holding the arguments of user-defined macro, linemacro
+or rmacro.  It should not appear directly in the tree as the user defined
+call is expanded.  The I<macro_call_line> or I<rmacro_call_line> elements
+are used when there are no braces and the whole line is the argument.
 
 =back
 
@@ -8636,14 +9105,61 @@ An empty line (possibly containing whitespace characters only).
 
 =item ignorable_spaces_after_command
 
-spaces appearing after an @-command without braces that does not
+Spaces appearing after an @-command without braces that does not
 take argument on the line, but which is followed by ignorable
 spaces, such as C<@item> in C<@itemize> or C<@multitable>, or C<@noindent>.
+
+=item ignorable_spaces_before_command
+
+Spaces appearing before an @-command that are ignorable.  For example
+spaces appearing before a C<@subentry> on an index command line.
+
+=item bracketed_linemacro_arg
+
+Text of the argument of a user defined linemacro call in bracket.  It does not
+contain the braces.  It should not appear directly in the tree as the user
+defined linemacro call is replaced by the linemacro body.
+
+=item macro_call_arg_text
+
+Macro call arguments texts.  Linemacro call arguments when the
+arguments are not bracketed.  These elements should not
+appear directly in the tree, as the macro calls are replaced by the
+expansion of the macro bodies.
+
+=item macro_line
+
+Text appearing on a C<@macro>, C<@linemacro> or C<@rmacro> line after
+the @-command, including the leading space and the newline.  In the
+I<arguments_line> container @-command.
+
+=item other_text
+
+Text elements that are not in the Texinfo tree elements.  It could be part
+of informative out of tree elements, added for separators or used for
+other specific purposes.
 
 =item spaces_after_close_brace
 
 Spaces appearing after a closing brace, for some rare commands for which
 this space should be ignorable (like C<@caption> or C<@sortas>).
+
+=item spaces_after_argument text
+
+Spaces after @-command arguments before a comma, a closing brace or at end of
+line.  Not directly in the tree.
+
+=item spaces_after_cmd_before_arg text
+
+Spaces following an @-command before that argument (for accent commands)
+or before the opening brace.  Not directly in the tree.
+
+=item spaces_before_argument text
+
+Spaces following the opening brace of some @-commands with braces and
+bracketed content type, spaces following @-commands for line commands and block
+command taking Texinfo as argument, and spaces following comma delimited
+arguments.  Not directly in the tree.
 
 =item spaces_before_paragraph
 
@@ -8654,17 +9170,17 @@ Space appearing before a paragraph beginning.
 Text in an environment where it should be kept as is (in C<@verbatim>,
 C<@verb>, C<@macro> body).
 
-=item rawline_arg
+=item rawline_text
 
-Used for the arguments to some special line commands whose arguments
+Used for the text in arguments to some special line commands whose arguments
 aren't subject to the usual macro expansion.  For example C<@set>,
-C<@clickstyle>, C<@unmacro>, C<@comment>.  The argument is associated to
-the I<text> key.
+C<@unmacro>, C<@comment>.
 
 =item spaces_at_end
 
 Space within an index @-command before an @-command interrupting the
-index command.
+index command, when there are only spaces after the interrupting
+@-command.
 
 =item text_after_end
 
@@ -8770,7 +9286,7 @@ with items (C<@table>, C<@multitable>, C<@enumerate>...).
 
 =item following_arg
 
-Those containers occur within the C<args> array of @-commands taking an
+Those containers occur within the C<contents> array of @-commands taking an
 argument.  I<brace_container> is used for the argument to commands
 taking arguments surrounded by braces when the whole text in the braces
 is in the argument.  I<brace_arg> is used for the arguments to commands taking
@@ -8780,9 +9296,10 @@ commas.  I<brace_command_context> is used for @-commands with braces that start
 a new context (C<@footnote>, C<@caption>, C<@math>).
 
 I<line_arg> is used for commands that take the texinfo code on the rest of the
-line as their argument, such as C<@settitle>, C<@node>, C<@section>.
-I<block_line_arg> is similar but is used for commands that start a new block
-(which is to be ended with C<@end>).
+line as their argument, such as C<@settitle>, or for C<@node>, C<@section>
+I<arguments_line> container.  I<block_line_arg> is similar but is used for
+I<arguments_line> container of commands that start a new block (which is to be
+ended with C<@end>).
 
 I<following_arg> is used for the accent @-commands argument that did not use
 braces but instead followed the @-command, possibly after a space, as
@@ -8797,19 +9314,12 @@ For example
 leads to
 
  {'cmdname' => 'code',
-  'args' => [{'type' => 'brace_container',
-              'contents' => [{'text' => 'in code'}]}]}
+  'contents' => [{'type' => 'brace_container',
+                  'contents' => [{'text' => 'in code'}]}]}
 
 =item bracketed_arg
 
 Bracketed argument.  On definition command and on C<@multitable> line.
-
-=item bracketed_linemacro_arg
-
-Argument of a user defined linemacro call in bracket.  It holds directly the
-argument text (which does not contain the braces) and does not contain other
-elements.  It should not appear directly in the tree as the user defined
-linemacro call is replaced by the linemacro body.
 
 =item def_category
 
@@ -8865,31 +9375,6 @@ I<untranslated_def_line_arg> is special, as, in general, it should not be
 recursed into, as the text within is untranslated, but the untranslated text
 should be gathered when converting the I<untranslated_def_line_arg> type
 container.
-
-=item macro_call
-
-=item macro_call_line
-
-=item rmacro_call
-
-=item rmacro_call_line
-
-=item linemacro_call
-
-Container holding the arguments of a user defined macro, linemacro
-or rmacro.  It should not appear directly in the tree as the user defined
-call is expanded.  The name of the macro, rmacro or linemacro is the the info
-I<command_name> value.  The I<macro_call_line> or I<rmacro_call_line> elements
-are used when there are no braces and the whole line is the argument.
-
-=item macro_name
-
-=item macro_arg
-
-Taken from C<@macro> definition and put in the C<args> key array of
-the macro, I<macro_name> is the type of the text fragment corresponding
-to the macro name, I<macro_arg> is the type of the text fragments
-corresponding to macro formal arguments.
 
 =item menu_comment
 
@@ -8995,21 +9480,6 @@ and C<@itemx>, in a I<table_term>.
 
 =over
 
-=item arg_line
-
-The string correspond to the line after the @-command
-for @-commands that have special arguments on their line,
-and for C<@macro> line.
-
-=item command_name
-
-Name of commands that can be defined dynamically.
-The name of index command or definfoenclose defined command (also
-available in I<cmdname> for those commands).
-The name of user defined macro, rmacro or linemacro called
-associated with the element holding the arguments of the user defined command
-call.
-
 =item delimiter
 
 C<@verb> delimiter is in I<delimiter>.
@@ -9062,11 +9532,16 @@ X<Texinfo tree element extra key>
 
 =over
 
+=item input_encoding_name
+
+Normalized argument of C<@documentencoding>.  For C<@documentencoding>
+itself, and also for @-command arguments that name a file, which could make
+use of the document encoding at the localtion they are defined.
+
 =item element_node
 
-The node element in the parsed tree containing the element.
-Set for @-commands elements that have an associated
-index entry and for C<@nodedescription>.
+The node element identifier in the parsed tree containing the element.
+Set for @-commands elements that have an associated index entry.
 
 =item element_region
 
@@ -9136,19 +9611,6 @@ the normalized label, built as specified in the Texinfo documentation in the
 I<HTML Xref> node.  There is also a I<node_content> key for an element holding
 the corresponding content.
 
-=item C<@author>
-
-If in a C<@titlepage>, the titlepage is in I<titlepage>, if in
-C<@quotation> or C<@smallquotation>, the corresponding tree element
-is in I<quotation>.
-
-The author tree element is in the I<authors> array of the C<@titlepage>
-or the C<@quotation> or C<@smallquotation> it is associated with.
-
-=item C<@click>
-
-In I<clickstyle> there is the current clickstyle command.
-
 =item C<def_line>
 
 =item line definition command
@@ -9180,24 +9642,12 @@ definition name and arguments should be omitted.
 I<begin> holds the string beginning the C<@definfoenclose>,
 I<end> holds the string ending the C<@definfoenclose>.
 
-=item C<@documentencoding>
-
-The argument, normalized is in I<input_encoding_name>.
-
-=item C<@enumerate>
-
-The I<enumerate_specification> C<extra> key contains the enumerate argument.
-
 =item C<@float>
 
 =item C<@listoffloats>
 
 If C<@float> has a first argument, and for C<@listoffloats> argument there
 is a I<float_type> key with the normalized float type.
-
-I<caption> and I<shortcaption> hold the corresponding tree elements
-associated to a C<@float>.  The C<@caption> or C<@shortcaption> have the
-float tree element stored in I<float>.
 
 =item index entry @-command
 
@@ -9206,12 +9656,6 @@ float tree element stored in I<float>.
 If an index entry @-command, such as C<@cindex>, or a C<@subentry> contains
 a C<@sortas> command, I<sortas> holds the C<@sortas> command content
 formatted as plain text.
-
-I<subentry> links to the next level C<@subentry> element.  I<subentry_parent>
-links to the previous level element.
-
-Index entry @-command (but not C<@subentry>) can also have I<seentry>
-and I<seealso> keys that link to the corresponding @-commands elements.
 
 =item C<@inlinefmt>
 
@@ -9238,16 +9682,11 @@ The I<item_number> C<extra> key holds the number of this item.
 The I<cell_number> index key holds the index of the column of
 the cell.
 
-=item C<@itemize>
-
 =item C<@table>
 
 =item C<@vtable>
 
 =item C<@ftable>
-
-The I<command_as_argument> C<extra> key points to the @-command
-as argument on the @-command line.
 
 If the command in argument for C<@table>, C<@vtable> or C<@ftable>
 is C<@kbd> and the context and C<@kbdinputstyle> is such that C<@kbd>
@@ -9260,8 +9699,9 @@ I<code> is set depending on the context and C<@kbdinputstyle>.
 
 =item C<@macro>
 
+I<macro_name> holds the macro name.
 I<invalid_syntax> is set if there was an error on the C<@macro>
-line.  C<info> key hash I<arg_line> holds the line after C<@macro>.
+line.
 
 =item C<menu_entry_node>
 
@@ -9271,34 +9711,38 @@ C<extra> hash labels information.
 
 =item C<@multitable>
 
-The key I<max_columns> holds the maximal number of columns.  If there is a
-C<@columnfractions> as argument, then the I<columnfractions> key is associated
-with the element for the @columnfractions command.
+The key I<max_columns> holds the maximal number of columns.
 
 =item C<@node>
 
-Explicit directions labels information are available in the I<line_arg>
-node directions arguments of C<@node>.  Each I<line_arg> argument element
-C<extra> hash I<node_content> key value is an element holding the
-contents corresponding to the node name.  There is also a I<manual_content> key
-if there is an associated external manual name, and a I<normalized> key for the
-normalized label, built as specified in the I<HTML Xref> Texinfo documentation
-node.
+Node name and explicit directions labels information are available
+as I<line_arg> tree element arguments of the C<@node> line.
+Each I<line_arg> argument element C<extra> hash I<node_content> key value is an
+element holding the contents corresponding to the node name.  There is also a
+I<manual_content> key if there is an associated external manual name, and a
+I<normalized> key for the normalized label, built as specified in the I<HTML
+Xref> Texinfo documentation node.
 
-If you called L<Texinfo::Structuring::nodes_tree|Texinfo::Structuring/$nodes_list = nodes_tree($document)>,
-the I<node_directions> hash in the C<@node> element C<extra> associates
-I<up>, I<next> and I<prev> keys to the elements corresponding to the node
-line directions.
+=begin comment
 
-An I<associated_section> key holds the tree element of the
-sectioning command that follows the node.  An I<node_preceding_part>
-key holds the tree element of the C<@part> that precedes the node,
+FIXME relations are separate.
+
+If you called L<Texinfo::Structuring::construct_nodes_tree|Texinfo::Structuring/construct_nodes_tree($document)>,
+the I<node_directions> hash in the nodes relations associates I<up>,
+I<next> and I<prev> keys to the node relations corresponding to the node line
+directions.
+
+An I<associated_section> key holds the sectioning command relations
+object that follows the node.  An I<node_preceding_part>
+key holds the relations of the C<@part> that precedes the node,
 if there is no sectioning command between the C<@part> and the node.
 A I<node_description> key holds the first C<@nodedescription> associated
 to the node.
 
 A node containing a menu have a I<menus> key which refers to an array of
 references to menu elements occuring in the node.
+
+=end comment
 
 The first node containing a C<@printindex> @-command has the I<isindex>
 key set.
@@ -9308,11 +9752,17 @@ key set.
 The I<indent> or I<noindent> key value is set if the corresponding
 @-commands are associated with that paragraph.
 
+=begin comment
+
+FIXME relations are separate.
+
 =item C<@part>
 
-The next sectioning command tree element is in I<part_associated_section>.
-The following node tree element is in I<part_following_node> if there is
+The next sectioning command section relations is in I<part_associated_section>.
+The following node relations is in I<part_following_node> if there is
 no sectioning command between the C<@part> and the node.
+
+=end comment
 
 =item C<@ref>
 
@@ -9333,12 +9783,24 @@ the C<@multitable>.
 
 =item sectioning command
 
-The node preceding the command is in I<associated_node>.
-The part preceding the command is in I<associated_part>.
 If the level of the document was modified by C<@raisections>
 or C<@lowersections>, the differential level is in I<level_modifier>.
 
-Other C<extra> keys are set when you call L<Texinfo::Structuring::sectioning_structure|Texinfo::Structuring/$sections_list = sectioning_structure($document)>.
+The section level, taking into account C<@raisections> and
+C<@lowersections> is in I<section_level>.  Level 0 corresponds to C<@top>
+or C<@part> and level 1 to C<@chapter>.
+The sectioning command formatted number is in I<section_heading_number>.
+This information is only present if the sectioning structure has been
+determined by L<< C<Texinfo::Structuring::sectioning_structure>|Texinfo::Structuring/sectioning_structure($document) >>.
+
+=begin comment
+
+FIXME relations are separate.
+
+The node preceding the command is in I<associated_node>.
+The part preceding the command is in I<associated_part>.
+
+=end comment
 
 =item C<untranslated_def_line_arg>
 
@@ -9353,7 +9815,7 @@ L<Texinfo manual|https://www.gnu.org/software/texinfo/manual/texinfo/>.
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 COPYRIGHT AND LICENSE
 

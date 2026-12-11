@@ -1,6 +1,6 @@
 # OutputUnits.pm: setup and manage Texinfo document output units
 #
-# Copyright 2010-2024 Free Software Foundation, Inc.
+# Copyright 2010-2026 Free Software Foundation, Inc.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -13,9 +13,11 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # Original author: Patrice Dumas <pertusus@free.fr>
+#
+# ALTIMP perl/XSTexinfo/parser_document/StructuringTransfoXS.xs
 
 package Texinfo::OutputUnits;
 
@@ -35,13 +37,23 @@ use strict;
 
 use Carp qw(cluck confess);
 
+# for fileparse
+use File::Basename;
+
+eval { require Devel::Refcount; Devel::Refcount->import(); };
+eval { require Devel::FindRef; Devel::FindRef->import(); };
+
 use Texinfo::StructTransfXS;
 
 use Texinfo::XSLoader;
 
 use Texinfo::Commands;
-use Texinfo::Common;
 use Texinfo::HTMLData;
+
+use Texinfo::TreeElement;
+
+use Texinfo::Common;
+
 use Texinfo::ManipulateTree;
 
 require Exporter;
@@ -55,22 +67,26 @@ our @EXPORT_OK = qw(
   split_pages
 );
 
-our $VERSION = '7.2';
+our $VERSION = '7.3';
 
 my $XS_structuring = Texinfo::XSLoader::XS_structuring_enabled();
 
 my %XS_overrides = (
-  "Texinfo::OutputUnits::rebuild_output_units"
-    => "Texinfo::StructTransfXS::rebuild_output_units",
-  "Texinfo::OutputUnits::_XS_unsplit"
+  "Texinfo::OutputUnits::unsplit"
     => "Texinfo::StructTransfXS::unsplit",
+  "Texinfo::OutputUnits::do_units_directions_pages"
+    => "Texinfo::StructTransfXS::do_units_directions_pages",
+  "Texinfo::OutputUnits::print_output_units_tree_details"
+    => "Texinfo::StructTransfXS::print_output_units_tree_details",
 );
 
 # used in conversion only, and should only be loaded with XS converters
 my %XS_convert_overrides = (
   # Not useful for HTML as functions, as the calling functions are
-  # already overriden
-  # Could be readded when other converters than HTML are done in C
+  # already overriden.
+  # Could be readded for other converters than HTML with C implementation.
+  # It should be avoided, though, it is preferrable to avoid mixing Perl and C
+  # and to override the functions calling those functions instead.
   #  "Texinfo::OutputUnits::split_by_node"
   #    => "Texinfo::StructTransfXS::split_by_node");
   #  "Texinfo::OutputUnits::split_by_section"
@@ -102,10 +118,11 @@ sub import {
 # first content (except possibly the first one).  It is important that this
 # function reassociates all the root commands such that the result does not
 # depend on the previous association (if any).
-sub split_by_node($)
-{
+sub split_by_node($) {
   my $document = shift;
+
   my $root = $document->tree();
+  my $nodes_list = $document->nodes_list();
 
   my $output_units;
 
@@ -113,20 +130,29 @@ sub split_by_node($)
   push @$output_units, $current;
   my @pending_parts = ();
   foreach my $content (@{$root->{'contents'}}) {
-    if ($content->{'cmdname'} and $content->{'cmdname'} eq 'part') {
+    if (exists($content->{'cmdname'}) and $content->{'cmdname'} eq 'part') {
       push @pending_parts, $content;
       next;
     }
-    if ($content->{'cmdname'} and $content->{'cmdname'} eq 'node') {
-      if (not $current->{'unit_command'}) {
+    if (exists($content->{'cmdname'}) and $content->{'cmdname'} eq 'node'
+        and exists($content->{'extra'})
+        and exists($content->{'extra'}->{'normalized'})) {
+      my $node_relations
+        = $nodes_list->[$content->{'extra'}->{'node_number'} -1];
+      if (not exists($current->{'unit_command'})) {
         $current->{'unit_command'} = $content;
+        $current->{'unit_node'} = $node_relations;
       } else {
         $current = { 'unit_type' => 'unit', 'unit_command' => $content,
+                     'unit_node' => $node_relations,
                     'tree_unit_directions' => {'prev' => $output_units->[-1]}};
         $output_units->[-1]->{'tree_unit_directions'} = {}
-            if (! $output_units->[-1]->{'tree_unit_directions'});
+            if (! exists($output_units->[-1]->{'tree_unit_directions'}));
         $output_units->[-1]->{'tree_unit_directions'}->{'next'} = $current;
         push @$output_units, $current;
+      }
+      if (exists($node_relations->{'associated_section'})) {
+        $current->{'unit_section'} = $node_relations->{'associated_section'};
       }
     }
     if (@pending_parts) {
@@ -137,7 +163,7 @@ sub split_by_node($)
       @pending_parts = ();
     }
     push @{$current->{'unit_contents'}}, $content;
-    #if (defined($content->{'associated_unit'})) {
+    #if (exists($content->{'associated_unit'})) {
     #  print STDERR "Resetting node associated_unit for $content\n";
     #}
     $content->{'associated_unit'} = $current;
@@ -158,38 +184,67 @@ sub split_by_node($)
 # is no associated node.  It is important that this function reassociates all
 # the root commands such that the result does not depend on the previous
 # association (if any).
-sub split_by_section($)
-{
+sub split_by_section($) {
   my $document = shift;
+
   my $root = $document->tree();
+  my $nodes_list = $document->nodes_list();
+  my $sections_list = $document->sections_list();
 
   my $output_units;
 
   my $current = { 'unit_type' => 'unit' };
   push @$output_units, $current;
   foreach my $content (@{$root->{'contents'}}) {
-    my $new_section;
-    if ($content->{'cmdname'} and $content->{'cmdname'} eq 'node'
-        and $content->{'extra'}
-        and $content->{'extra'}->{'associated_section'}) {
-      $new_section = $content->{'extra'}->{'associated_section'};
-    } elsif ($content->{'cmdname'} and $content->{'cmdname'} eq 'part'
-             and $content->{'extra'}
-             and $content->{'extra'}->{'part_associated_section'}) {
-      $new_section = $content->{'extra'}->{'part_associated_section'};
-    } elsif ($content->{'cmdname'} and $content->{'cmdname'} ne 'node'
-             and $Texinfo::Commands::root_commands{$content->{'cmdname'}}) {
-      $new_section = $content;
+    my $new_section_relations;
+    my $node_relations;
+    if (exists($content->{'cmdname'})) {
+      if ($content->{'cmdname'} eq 'node') {
+        if (exists($content->{'extra'})
+            and $content->{'extra'}->{'node_number'}) {
+          $node_relations
+            = $nodes_list->[$content->{'extra'}->{'node_number'} -1];
+          if (exists($node_relations->{'associated_section'})) {
+            $new_section_relations
+              = $node_relations->{'associated_section'};
+          }
+        }
+      } elsif ($Texinfo::Commands::root_commands{$content->{'cmdname'}}) {
+        if ($content->{'cmdname'} eq 'part') {
+          my $part_relations
+            = $sections_list->[$content->{'extra'}->{'section_number'} -1];
+          if (exists($part_relations->{'part_associated_section'})) {
+            $new_section_relations
+              = $part_relations->{'part_associated_section'};
+          }
+        }
+        if (not $new_section_relations) {
+          $new_section_relations
+            = $sections_list->[$content->{'extra'}->{'section_number'} -1];
+        }
+
+        if ($new_section_relations->{'associated_node'}) {
+          $node_relations = $new_section_relations->{'associated_node'};
+        }
+      }
     }
-    if ($new_section) {
-      if (not defined($current->{'unit_command'})) {
-        $current->{'unit_command'} = $new_section;
-      } elsif ($new_section ne $current->{'unit_command'}) {
+    if ($new_section_relations) {
+      if (not exists($current->{'unit_command'})) {
+        $current->{'unit_command'} = $new_section_relations->{'element'};
+        $current->{'unit_section'} = $new_section_relations;
+        if ($node_relations) {
+          $current->{'unit_node'} = $node_relations;
+        }
+      } elsif ($new_section_relations ne $current->{'unit_section'}) {
         $current = { 'unit_type' => 'unit',
-                     'unit_command' => $new_section,
+                     'unit_command' => $new_section_relations->{'element'},
+                     'unit_section' => $new_section_relations,
                      'tree_unit_directions' => {'prev' => $output_units->[-1]}};
+        if ($node_relations) {
+          $current->{'unit_node'} = $node_relations;
+        }
         $output_units->[-1]->{'tree_unit_directions'} = {}
-            if (! $output_units->[-1]->{'tree_unit_directions'});
+            if (! exists($output_units->[-1]->{'tree_unit_directions'}));
         $output_units->[-1]->{'tree_unit_directions'}->{'next'} = $current;
         push @$output_units, $current;
       }
@@ -203,33 +258,20 @@ sub split_by_section($)
   return $output_units;
 }
 
-sub _XS_unsplit($)
-{
-  my $document = shift;
-  return -3;
-}
-
 # remove the association with document units
 # NOTE not documented, but is internally used for tests only.
-# In the situation where unsplit is called, in the test suite, it is
-# always better to do it both for XS and perl.
-sub unsplit($)
-{
+sub unsplit($) {
   my $document = shift;
 
-  my $unsplit_needed = 0;
-  my $XS_unsplit_needed = _XS_unsplit($document);
-  if ($XS_unsplit_needed > 0) {
-    $unsplit_needed = 1;
-  }
-
   my $root = $document->tree();
-  if (!$root->{'type'} or $root->{'type'} ne 'document_root'
-      or !$root->{'contents'}) {
+  if (!exists($root->{'type'}) or $root->{'type'} ne 'document_root'
+      or !exists($root->{'contents'})) {
     return 0;
   }
+
+  my $unsplit_needed = 0;
   foreach my $content (@{$root->{'contents'}}) {
-    if ($content->{'associated_unit'}) {
+    if (exists($content->{'associated_unit'})) {
       delete $content->{'associated_unit'};
       $unsplit_needed = 1;
     }
@@ -237,22 +279,81 @@ sub unsplit($)
   return $unsplit_needed;
 }
 
-# does nothing in perl, the XS version reexports the output units
-sub rebuild_output_units($$)
-{
-  my $document = shift;
-  my $output_units = shift;
+# Remove cycles, such that Perl can remove the remaining data,
+# and also remove references to output units.
+# This involves removing references to Texinfo tree elements.
+# Implementation in C for XS in get_perl_info.c: release_output_units_list_built
+sub release_output_units_list($) {
+  my $output_units_list = shift;
+
+  foreach my $output_unit (@$output_units_list) {
+    delete $output_unit->{'first_in_page'};
+    # only deleting one of next or prev is needed to remove cycles
+    delete $output_unit->{'tree_unit_directions'};
+
+    if (exists($output_unit->{'directions'})) {
+      %{$output_unit->{'directions'}} = ();
+      delete $output_unit->{'directions'};
+    }
+
+    # Some elements may not be in the tree, in practice HTML special units
+    # elements, this removes the reference to them.  Also useful to avoid
+    # cycles with tree elements back through associated_unit (when
+    # associated_unit have not been removed).
+    # Also to hide cycles within tree elements that hinder cycles detection.
+    delete $output_unit->{'unit_command'};
+    # to remove cycles going through tree elements
+    delete $output_unit->{'unit_node'};
+    delete $output_unit->{'unit_section'};
+
+    if (0) {
+      # With $remove_references not set.
+      # As the other output units go through this loop, the references
+      # associated to directions to the $output_unit are removed.  Therefore,
+      # these references are fully removed for the last output unit.
+      #
+      # At the end of the loop, the output units are still referred to
+      # by prev tree output units directions,
+      # by converter global directions (in HTML and without XS), by elements
+      # 'associated_unit', and, depending on the converter and the use of XS,
+      # possibly by the converter list of output units lists and/or the
+      # converter document_units array.
+      print STDERR " $output_unit ["
+             .(exists($output_unit->{'unit_contents'}) ?
+                scalar(@{$output_unit->{'unit_contents'}}) : '-')."]: ".
+       " HV: ".Devel::Refcount::refcount($output_unit)."\n"
+        .Devel::FindRef::track($output_unit)."\n";
+    }
+
+    # it is not needed to remove elements associated units to remove
+    # cycles, as long as 'unit_contents' are removed.  But it is
+    # better to do it to remove references to output units from
+    # elements when the output units are released.
+    if (exists($output_unit->{'unit_contents'})) {
+      foreach my $element (@{$output_unit->{'unit_contents'}}) {
+        delete $element->{'associated_unit'};
+      }
+      # this would have been needed to remove cycles going through
+      # tree elements back through associated_unit if associated_unit
+      # had been left.  Also to hide cycles within tree elements that
+      # hinder cycles detection.
+      delete $output_unit->{'unit_contents'};
+    }
+
+    # not needed to remove cycles, but needed to remove all references
+    # to output units
+    delete $output_unit->{'associated_document_unit'};
+
+  }
 }
 
 # Associate top-level units with pages according to the splitting
 # specification.  Set 'first_in_page' on each unit to the unit
 # that is the first in the output page.
-sub split_pages($$)
-{
-  my $output_units = shift;
-  my $split = shift;
+sub split_pages($$$) {
+  my ($output_units, $nodes_list, $split) = @_;
 
-  return if (!$output_units or !scalar(@$output_units));
+  return if (!defined($output_units) or !scalar(@$output_units));
 
   my $split_level;
   if (!$split) {
@@ -271,9 +372,9 @@ sub split_pages($$)
   my $current_first_in_page;
   foreach my $output_unit (@$output_units) {
     my $level;
-    my $section = _output_unit_section($output_unit);
-    if (defined($section)) {
-      $level = $section->{'extra'}->{'section_level'};
+    if (exists($output_unit->{'unit_section'})) {
+      $level = $output_unit->{'unit_section'}
+                  ->{'element'}->{'extra'}->{'section_level'};
     }
     #print STDERR "level($split_level) $level "
     #       .output_unit_texi($output_unit)."\n";
@@ -289,256 +390,235 @@ sub split_pages($$)
 # to the label.  If the target is an external node, create the output unit here,
 # if it is a node return the output unit that is supposed to be the
 # target for links to the node.  Otherwise there is no such element (yet),
-# for floats and anchor, return undef.
-sub _label_target_unit_element($)
-{
+# for floats and *anchor, return undef.
+sub _label_target_unit_element($) {
   my $label = shift;
-  if ($label->{'extra'} and $label->{'extra'}->{'manual_content'}) {
+
+  if (exists($label->{'extra'})
+      and exists($label->{'extra'}->{'manual_content'})) {
     # setup an output_unit for consistency with regular output units
     my $external_node_unit = { 'unit_type' => 'external_node_unit',
                                'unit_command' => $label };
     return $external_node_unit;
-  } elsif ($label->{'cmdname'} and $label->{'cmdname'} eq 'node') {
+  } elsif (exists($label->{'cmdname'}) and $label->{'cmdname'} eq 'node') {
     return $label->{'associated_unit'};
   } else {
-    # case of a @float or an @anchor, no target element defined at this stage
+    # case of a @float or an @*anchor, no target element defined at this stage
     return undef;
-  }
-}
-
-sub _output_unit_section($)
-{
-  my $output_unit = shift;
-  if (not defined($output_unit->{'unit_command'})) {
-    return undef;
-  }
-  my $element = $output_unit->{'unit_command'};
-  if ($element->{'cmdname'} eq 'node') {
-    if ($element->{'extra'}
-        and $element->{'extra'}->{'associated_section'}) {
-      return $element->{'extra'}->{'associated_section'};
-    } else {
-      return undef;
-    }
-  } else {
-    return $element;
-  }
-}
-
-sub _output_unit_node($)
-{
-  my $output_unit = shift;
-  if (not defined($output_unit->{'unit_command'})) {
-    return undef;
-  }
-  my $element = $output_unit->{'unit_command'};
-  if ($element->{'cmdname'} eq 'node') {
-    return $element;
-  } else {
-    if ($element->{'extra'}
-        and $element->{'extra'}->{'associated_node'}) {
-      return $element->{'extra'}->{'associated_node'}
-    } else {
-      return undef;
-    }
   }
 }
 
 # Do output units directions and store them in 'directions'.
 # The directions are only created if pointing to other output units.
-sub units_directions($$;$)
-{
-  my $identifier_target = shift;
-  my $output_units = shift;
-  my $print_debug = shift;
+sub units_directions($$$;$) {
+  my ($identifier_target, $nodes_list, $output_units, $print_debug) = @_;
 
-  return if (!$output_units or !scalar(@$output_units));
+  return if (!defined($output_units) or !scalar(@$output_units));
 
   my $node_top = $identifier_target->{'Top'};
   foreach my $output_unit (@$output_units) {
     my $directions = {};
     $directions->{'This'} = $output_unit;
     $directions->{'Forward'} = $output_unit->{'tree_unit_directions'}->{'next'}
-      if ($output_unit->{'tree_unit_directions'}
-          and $output_unit->{'tree_unit_directions'}->{'next'}
-          and defined($output_unit->{'tree_unit_directions'}->{'next'}
+      if (exists($output_unit->{'tree_unit_directions'})
+          and exists($output_unit->{'tree_unit_directions'}->{'next'})
+          and exists($output_unit->{'tree_unit_directions'}->{'next'}
                                                                ->{'unit_type'})
           and $output_unit->{'tree_unit_directions'}->{'next'}
                                                   ->{'unit_type'} eq 'unit');
     $directions->{'Back'} = $output_unit->{'tree_unit_directions'}->{'prev'}
-      if ($output_unit->{'tree_unit_directions'}
-          and $output_unit->{'tree_unit_directions'}->{'prev'}
-          and defined($output_unit->{'tree_unit_directions'}->{'prev'}
+      if (exists($output_unit->{'tree_unit_directions'})
+          and exists($output_unit->{'tree_unit_directions'}->{'prev'})
+          and exists($output_unit->{'tree_unit_directions'}->{'prev'}
                                                                ->{'unit_type'})
           and $output_unit->{'tree_unit_directions'}->{'prev'}
                                                      ->{'unit_type'} eq 'unit');
-    my $node = _output_unit_node($output_unit);
-    if (defined($node)) {
+    my $node;
+    if (exists($output_unit->{'unit_node'})
+        and exists($output_unit->{'unit_node'}->{'node_directions'})) {
+      my $node_relations = $output_unit->{'unit_node'};
+      my $node = $node_relations->{'element'};
       foreach my $direction(['NodeUp', 'up'], ['NodeNext', 'next'],
                             ['NodePrev', 'prev']) {
-        $directions->{$direction->[0]}
-           = _label_target_unit_element(
-               $node->{'extra'}->{'node_directions'}->{$direction->[1]})
-            if ($node->{'extra'}->{'node_directions'}
-                and $node->{'extra'}->{'node_directions'}->{$direction->[1]});
+        if (exists($node_relations->{'node_directions'}->{$direction->[1]})) {
+          my $target_unit = _label_target_unit_element(
+               $node_relations->{'node_directions'}->{$direction->[1]});
+          if (defined($target_unit)) {
+            $directions->{$direction->[0]} = $target_unit;
+          }
+        }
       }
       # Now do NodeForward which is something like the following node.
-      my $associated_section;
+      my $associated_relations;
+      my $argument = $node->{'contents'}->[0];
       my $automatic_directions
-        = (not ($node->{'args'} and scalar(@{$node->{'args'}}) > 1));
-      if ($automatic_directions and $node->{'extra'}
-          and $node->{'extra'}->{'associated_section'}) {
-        $associated_section = $node->{'extra'}->{'associated_section'};
+        = (scalar(@{$argument->{'contents'}}) <= 1);
+      if ($automatic_directions
+          and exists($node_relations->{'associated_section'})) {
+        $associated_relations = $node_relations->{'associated_section'};
       }
-      my $menu_child = Texinfo::ManipulateTree::first_menu_node($node,
+      my $menu_child
+         = Texinfo::ManipulateTree::first_menu_node($node_relations,
                                                     $identifier_target);
       if ($menu_child) {
+        my $target_unit = _label_target_unit_element($menu_child);
+        if (defined($target_unit)) {
+          $directions->{'NodeForward'} = $target_unit;
+        }
+      } elsif (defined($associated_relations)
+               and exists($associated_relations->{'section_children'})
+               and scalar(@{$associated_relations->{'section_children'}})) {
         $directions->{'NodeForward'}
-          = _label_target_unit_element($menu_child);
-      } elsif ($associated_section
-               and $associated_section->{'extra'}->{'section_childs'}
-               and $associated_section->{'extra'}->{'section_childs'}->[0]) {
-        $directions->{'NodeForward'}
-          = $associated_section->{'extra'}
-                  ->{'section_childs'}->[0]->{'associated_unit'};
-      } elsif ($node->{'extra'}->{'node_directions'}
-               and $node->{'extra'}->{'node_directions'}->{'next'}) {
-        $directions->{'NodeForward'}
-            = _label_target_unit_element(
-                  $node->{'extra'}->{'node_directions'}->{'next'});
-      } elsif ($node->{'extra'}->{'node_directions'}
-               and $node->{'extra'}->{'node_directions'}->{'up'}) {
-        my $up = $node->{'extra'}->{'node_directions'}->{'up'};
+          = $associated_relations
+               ->{'section_children'}->[0]->{'element'}->{'associated_unit'};
+      } elsif (exists($node_relations->{'node_directions'})
+               and exists($node_relations->{'node_directions'}->{'next'})) {
+        my $target_unit = _label_target_unit_element(
+                  $node_relations->{'node_directions'}->{'next'});
+        if (defined($target_unit)) {
+          $directions->{'NodeForward'} = $target_unit;
+        }
+      } elsif (exists($node_relations->{'node_directions'})
+               and exists($node_relations->{'node_directions'}->{'up'})) {
+        my $up = $node_relations->{'node_directions'}->{'up'};
         my @up_list = ($node);
         # the condition with the up_list avoids infinite loops
         # the last condition stops when the Top node is reached.
         while (not (grep {$up eq $_} @up_list
                     or ($node_top and $up eq $node_top))) {
-          if ($up->{'extra'}->{'node_directions'}
-              and defined($up->{'extra'}->{'node_directions'}->{'next'})) {
-            $directions->{'NodeForward'}
-              = _label_target_unit_element(
-                           $up->{'extra'}->{'node_directions'}->{'next'});
-            last;
+          my $up_node_relations;
+          if (exists($up->{'cmdname'}) and $up->{'cmdname'} eq 'node') {
+            $up_node_relations
+              = $nodes_list->[$up->{'extra'}->{'node_number'} -1];
+            if (exists($up_node_relations->{'node_directions'})
+                and exists($up_node_relations->{'node_directions'}->{'next'})) {
+              my $target_unit = _label_target_unit_element(
+                     $up_node_relations->{'node_directions'}->{'next'});
+              if (defined($target_unit)) {
+                $directions->{'NodeForward'} = $target_unit;
+              }
+              last;
+            }
           }
           push @up_list, $up;
-          last if (not $up->{'extra'}->{'node_directions'}
-                   or not $up->{'extra'}->{'node_directions'}->{'up'});
-          $up = $up->{'extra'}->{'node_directions'}->{'up'};
+          last if (not defined($up_node_relations)
+                   or not exists($up_node_relations->{'node_directions'})
+                or not exists($up_node_relations->{'node_directions'}->{'up'}));
+          $up = $up_node_relations->{'node_directions'}->{'up'};
         }
       }
 
-      if ($directions->{'NodeForward'}
+      if (exists($directions->{'NodeForward'})
           and $directions->{'NodeForward'}->{'unit_type'} eq 'unit'
-          and (!$directions->{'NodeForward'}->{'directions'}
-               or !$directions->{'NodeForward'}->{'directions'}
-                                                  ->{'NodeBack'})) {
+          and (!exists($directions->{'NodeForward'}->{'directions'})
+               or !exists($directions->{'NodeForward'}->{'directions'}
+                                                  ->{'NodeBack'}))) {
         $directions->{'NodeForward'}->{'directions'} = {}
-            if (! $directions->{'NodeForward'}->{'directions'});
+            if (! exists($directions->{'NodeForward'}->{'directions'}));
         $directions->{'NodeForward'}->{'directions'}
                                        ->{'NodeBack'} = $output_unit;
       }
     }
-    my $section = _output_unit_section($output_unit);
-    if (not defined($section)) {
+    if (not exists($output_unit->{'unit_section'})) {
       # If there is no associated section, find the previous element section.
       # Use the FastForward of this element.
       # Use it as FastBack if the section is top level, or use the FastBack.
       my $section_output_unit;
       my $current_unit = $output_unit;
-      while ($current_unit->{'tree_unit_directions'}
-             and $current_unit->{'tree_unit_directions'}->{'prev'}) {
+      while (exists($current_unit->{'tree_unit_directions'})
+             and exists($current_unit->{'tree_unit_directions'}->{'prev'})) {
         $current_unit = $current_unit->{'tree_unit_directions'}->{'prev'};
-        $section = _output_unit_section($current_unit);
-        if (defined($section)) {
+        if ($current_unit->{'unit_section'}) {
           $section_output_unit = $current_unit;
           last;
         }
       }
-      if ($section_output_unit) {
-        if ($section_output_unit->{'directions'}->{'FastForward'}) {
+      if (defined($section_output_unit)) {
+        my $section = $current_unit->{'unit_section'}->{'element'};
+        if (exists($section_output_unit->{'directions'}->{'FastForward'})) {
           $directions->{'FastForward'}
             = $section_output_unit->{'directions'}->{'FastForward'};
         }
         if ($section->{'extra'}->{'section_level'} <= 1) {
           $directions->{'FastBack'} = $section_output_unit;
-        } elsif ($section_output_unit->{'directions'}->{'FastBack'}) {
+        } elsif (exists($section_output_unit->{'directions'}->{'FastBack'})) {
           $directions->{'FastBack'}
             = $section_output_unit->{'directions'}->{'FastBack'};
         }
       }
     } else {
-      foreach my $direction(['Up', 'up'], ['Next', 'next'],
-                            ['Prev', 'prev']) {
-        # in most cases $section->{'extra'}->{'section_directions'}
-        #          ->{$direction->[1]}
-        #                 ->{'associated_unit'} is defined
-        # but it may not be the case for the up of @top.
-        # The section may be its own up in cases like
-        #  @part part
-        #  @chapter chapter
-        # in that cas the direction is not set up
-        $directions->{$direction->[0]}
-         = $section->{'extra'}->{'section_directions'}->{$direction->[1]}
-             ->{'associated_unit'}
-          if ($section->{'extra'}->{'section_directions'}
-           and $section->{'extra'}->{'section_directions'}->{$direction->[1]}
-           and $section->{'extra'}->{'section_directions'}->{$direction->[1]}
-                                           ->{'associated_unit'}
-           and (!$section->{'associated_unit'}
-                or $section->{'extra'}->{'section_directions'}->{$direction->[1]}
-                    ->{'associated_unit'}
-                       ne $section->{'associated_unit'}));
+      my $section_relations = $output_unit->{'unit_section'};
+      my $section = $section_relations->{'element'};
+      my $section_directions = $section_relations->{'section_directions'};
+      if (exists($section_relations->{'section_directions'})) {
+        foreach my $direction(['Up', 'up'], ['Next', 'next'],
+                              ['Prev', 'prev']) {
+          if (exists($section_relations->{'section_directions'}
+                                                 ->{$direction->[1]})) {
+            my $direction_relation = $section_relations->{'section_directions'}
+                                                   ->{$direction->[1]};
+
+            $directions->{$direction->[0]}
+              = $direction_relation->{'element'}->{'associated_unit'}
+               if (exists($direction_relation->{'element'}->{'associated_unit'})
+                   and (!exists($section->{'associated_unit'})
+                        or $direction_relation->{'element'}->{'associated_unit'}
+                           ne $section->{'associated_unit'}));
+          }
+        }
       }
 
       # fastforward is the next element on same level than the upper parent
       # element.
       my $up = $section;
-      while ($up->{'extra'}
-             and defined($up->{'extra'}->{'section_level'})
+      my $up_relations = $section_relations;
+      while (exists($up->{'extra'})
+             and exists($up->{'extra'}->{'section_level'})
              and $up->{'extra'}->{'section_level'} > 1
-             and $up->{'extra'}->{'section_directions'}
-             and $up->{'extra'}->{'section_directions'}->{'up'}) {
-        $up = $up->{'extra'}->{'section_directions'}->{'up'};
+             and exists($up_relations->{'section_directions'})
+             and exists($up_relations->{'section_directions'}->{'up'})) {
+        $up_relations = $up_relations->{'section_directions'}->{'up'};
+        $up = $up_relations->{'element'};
       }
 
-      if ($up->{'extra'}
-          and defined($up->{'extra'}->{'section_level'})
+      if (exists($up->{'extra'})
+          and exists($up->{'extra'}->{'section_level'})
           and $up->{'extra'}->{'section_level'} < 1
-          and $up->{'cmdname'} and $up->{'cmdname'} eq 'top'
-          and $up->{'extra'}->{'section_childs'}
-          and @{$up->{'extra'}->{'section_childs'}}) {
+          and exists($up->{'cmdname'}) and $up->{'cmdname'} eq 'top'
+          and exists($up_relations->{'section_children'})
+          and scalar(@{$up_relations->{'section_children'}})) {
         $directions->{'FastForward'}
-           = $up->{'extra'}->{'section_childs'}->[0]->{'associated_unit'};
-      } elsif ($up->{'extra'}->{'toplevel_directions'}
-               and $up->{'extra'}->{'toplevel_directions'}->{'next'}) {
+           = $up_relations->{'section_children'}->[0]
+                                     ->{'element'}->{'associated_unit'};
+      } elsif (exists($up_relations->{'toplevel_directions'})
+               and exists($up_relations->{'toplevel_directions'}->{'next'})) {
         $directions->{'FastForward'}
-          = $up->{'extra'}->{'toplevel_directions'}->{'next'}
-                                 ->{'associated_unit'};
-      } elsif ($up->{'extra'}->{'section_directions'}
-               and $up->{'extra'}->{'section_directions'}->{'next'}) {
+          = $up_relations->{'toplevel_directions'}->{'next'}
+                              ->{'element'}->{'associated_unit'};
+      } elsif (exists($up_relations->{'section_directions'})
+               and exists($up_relations->{'section_directions'}->{'next'})) {
         $directions->{'FastForward'}
-          = $up->{'extra'}->{'section_directions'}->{'next'}
-                              ->{'associated_unit'};
+          = $up_relations->{'section_directions'}->{'next'}
+                              ->{'element'}->{'associated_unit'};
       }
       # if the element isn't at the highest level, fastback is the
       # highest parent element
-      if ($up and $up ne $section
-          and $up->{'associated_unit'}) {
+      if ($up ne $section
+          and exists($up->{'associated_unit'})) {
         $directions->{'FastBack'} = $up->{'associated_unit'};
-      } elsif ($section->{'extra'}
-               and defined($section->{'extra'}->{'section_level'})
+      } elsif (exists($section->{'extra'})
+               and exists($section->{'extra'}->{'section_level'})
                and $section->{'extra'}->{'section_level'} <= 1
-               and $directions->{'FastForward'}) {
+               and exists($directions->{'FastForward'})) {
         # the element is a top level element, we adjust the next
         # toplevel element fastback
         $directions->{'FastForward'}->{'directions'} = {}
-           if (! $directions->{'FastForward'}->{'directions'});
+           if (! exists($directions->{'FastForward'}->{'directions'}));
         $directions->{'FastForward'}->{'directions'}->{'FastBack'}
           = $output_unit;
       }
     }
-    if ($output_unit->{'directions'}) {
+    if (exists($output_unit->{'directions'})) {
       %{$output_unit->{'directions'}}
         = (%{$output_unit->{'directions'}}, %$directions);
     } else {
@@ -555,10 +635,10 @@ sub units_directions($$;$)
   }
 }
 
-sub units_file_directions($)
-{
+sub units_file_directions($) {
   my $output_units = shift;
-  return if (!$output_units or !@$output_units);
+
+  return if (!defined($output_units) or !scalar(@$output_units));
 
   my $current_filename;
   my $first_unit_in_file;
@@ -566,7 +646,7 @@ sub units_file_directions($)
   # are added to the first element in the file.
   my @first_unit_in_file_directions;
   foreach my $output_unit (@$output_units) {
-    if (defined($output_unit->{'unit_filename'})) {
+    if (exists($output_unit->{'unit_filename'})) {
       my $filename = $output_unit->{'unit_filename'};
       my $current_output_unit = $output_unit;
       if (not defined($current_filename)
@@ -576,11 +656,12 @@ sub units_file_directions($)
             = keys %{$output_unit->{'directions'}};
         $current_filename = $filename;
       }
-      while ($current_output_unit->{'tree_unit_directions'}
-             and $current_output_unit->{'tree_unit_directions'}->{'prev'}) {
+      while (exists($current_output_unit->{'tree_unit_directions'})
+             and exists(
+                  $current_output_unit->{'tree_unit_directions'}->{'prev'})) {
         $current_output_unit
           = $current_output_unit->{'tree_unit_directions'}->{'prev'};
-        if (defined($current_output_unit->{'unit_filename'})) {
+        if (exists($current_output_unit->{'unit_filename'})) {
           if ($current_output_unit->{'unit_filename'} ne $filename) {
             $output_unit->{'directions'}->{'PrevFile'}
                  = $current_output_unit;
@@ -591,11 +672,12 @@ sub units_file_directions($)
         }
       }
       $current_output_unit = $output_unit;
-      while ($current_output_unit->{'tree_unit_directions'}
-             and $current_output_unit->{'tree_unit_directions'}->{'next'}) {
+      while (exists($current_output_unit->{'tree_unit_directions'})
+             and exists(
+                $current_output_unit->{'tree_unit_directions'}->{'next'})) {
         $current_output_unit
           = $current_output_unit->{'tree_unit_directions'}->{'next'};
-        if (defined($current_output_unit->{'unit_filename'})) {
+        if (exists($current_output_unit->{'unit_filename'})) {
           if ($current_output_unit->{'unit_filename'} ne $filename) {
             $output_unit->{'directions'}->{'NextFile'}
                = $current_output_unit;
@@ -620,14 +702,47 @@ sub units_file_directions($)
   }
 }
 
+
+
+# used in tests, not documented on purpose, mainly to allow for overriding
+# with XS.
+# $UNITS_SPLIT_TYPE: 1 if units are split at node, 0 if units are split
+#                    at sectioning commands.  No output units if undef.
+sub do_units_directions_pages($$;$$) {
+  my ($document, $units_split_type, $split_pages, $debug) = @_;
+
+  return undef if (!defined($document) or !defined($units_split_type));
+
+  my $output_units;
+  if ($units_split_type == 1) {
+    $output_units = split_by_node($document);
+  } elsif ($units_split_type == 0) {
+    $output_units = split_by_section($document);
+  }
+  my $nodes_list = $document->nodes_list();
+  if (defined($output_units)) {
+    my $identifier_target = $document->labels_information();
+    units_directions($identifier_target, $nodes_list,
+                     $output_units, $debug);
+  }
+  if (defined($split_pages)) {
+    split_pages($output_units, $nodes_list, $split_pages);
+  }
+
+  return $output_units;
+}
+
+
+
 # used in debug messages
-sub output_unit_texi($)
-{
+sub output_unit_texi($) {
   my $output_unit = shift;
-  if (!$output_unit) {
+
+  if (!defined($output_unit)) {
     return "UNDEF OUTPUT UNIT";
   }
-  if (!defined($output_unit->{'unit_type'})) {
+
+  if (!exists($output_unit->{'unit_type'})) {
     # show the output_unit as element, as a possible bug is that
     # an element was passed in argument instead of an output unit
     return "unit $output_unit without type: ".
@@ -639,7 +754,7 @@ sub output_unit_texi($)
 
   if ($output_unit->{'unit_type'} eq 'external_node_unit') {
     return "_EXT_NODE: ".Texinfo::Convert::Texinfo::convert_to_texinfo(
-                            {'contents' => $unit_command->{'contents'}});
+      Texinfo::TreeElement::new({'contents' => $unit_command->{'contents'}}));
   } elsif ($output_unit->{'unit_type'} eq 'special_unit') {
     return "_SPECIAL_UNIT: $output_unit->{'special_unit_variety'}";
   }
@@ -649,7 +764,25 @@ sub output_unit_texi($)
     return "No associated command (type $output_unit->{'unit_type'})";
   }
   return Texinfo::Convert::Texinfo::root_heading_command_to_texinfo(
-                                                          $unit_command);
+                                                         $unit_command);
+}
+
+sub _output_unit_name_string($) {
+  my $output_unit = shift;
+
+  if ($output_unit->{'unit_type'} eq 'unit') {
+    return "[U$output_unit->{'_index'}]";
+  } elsif ($output_unit->{'unit_type'} eq 'external_node_unit') {
+    my $output_unit_name
+      = Texinfo::Convert::Texinfo::convert_to_texinfo(
+          Texinfo::TreeElement::new(
+           {'contents' => $output_unit->{'unit_command'}->{'contents'}}));
+    return $output_unit_name;
+  } elsif ($output_unit->{'unit_type'} eq 'special_unit') {
+    return "[S:$output_unit->{'special_unit_variety'}]";
+  } else {
+    return "";
+  }
 }
 
 my $direction_orders = Texinfo::HTMLData::get_directions_order();
@@ -660,18 +793,162 @@ my @all_directions_order
     = (@relative_directions_order, @file_directions_order,
        map {'FirstInFile'.$_} @relative_directions_order);
 
+sub print_output_units_details($$;$$) {
+  my ($output_units, $current_nr, $fname_encoding, $use_filename) = @_;
+
+  my $result = '';
+
+  for (my $i = 0; $i < scalar(@$output_units); $i++) {
+    my $output_unit = $output_units->[$i];
+    $output_unit->{'_index'} = $i;
+  }
+
+  foreach my $output_unit (@$output_units) {
+    $result .= "U$output_unit->{'_index'} $output_unit->{'unit_type'}";
+    if (exists($output_unit->{'special_unit_variety'})) {
+      $result .= "-$output_unit->{'special_unit_variety'}";
+    }
+
+    if ($output_unit->{'unit_type'} ne 'special_unit'
+        and exists($output_unit->{'unit_command'})) {
+
+      my $additional_info = '';
+
+      my $node_or_section_indicator = '?';
+
+      my $root_command_texi
+        = Texinfo::ManipulateTree::root_command_element_string(
+                                    $output_unit->{'unit_command'});
+      $root_command_texi = '' if (!defined($root_command_texi));
+
+      # determine the kind of command by comparing with
+      # unit node or unit section.  Also show the texinfo code
+      # of the node or section not associated to unit_command.
+      if (exists($output_unit->{'unit_node'})) {
+        if ($output_unit->{'unit_node'}->{'element'}
+                     eq $output_unit->{'unit_command'}) {
+          $node_or_section_indicator = 'N';
+        } else {
+          my $node_texi
+            = Texinfo::ManipulateTree::root_command_element_string(
+                                  $output_unit->{'unit_node'}->{'element'});
+          $node_texi = '' if (!defined($node_texi));
+          $additional_info .= "{n:$node_texi}";
+        }
+      }
+      if (exists($output_unit->{'unit_section'})) {
+        if ($output_unit->{'unit_section'}->{'element'}
+                     eq $output_unit->{'unit_command'}) {
+          $node_or_section_indicator = 'S';
+        } else {
+          my $section_texi
+            = Texinfo::ManipulateTree::root_command_element_string(
+                               $output_unit->{'unit_section'}->{'element'});
+          $section_texi = '' if (!defined($section_texi));
+          $additional_info .= "{s:$section_texi}";
+        }
+      }
+      $result .= "{$node_or_section_indicator:$root_command_texi}";
+      $result .= $additional_info;
+    }
+
+    if (exists($output_unit->{'unit_filename'})) {
+      my $file_name = $output_unit->{'unit_filename'};
+      if ($use_filename) {
+        my ($directories, $suffix);
+         ($file_name, $directories, $suffix) = fileparse($file_name);
+      }
+      $result .= " $file_name";
+    }
+
+    $result .= "\n";
+
+    my @ou_directions_text;
+    if (exists($output_unit->{'tree_unit_directions'})) {
+      # order should match @node_directions_names
+      foreach my $d_name ('next', 'prev') {
+        if (exists($output_unit->{'tree_unit_directions'}->{$d_name})) {
+          my $direction_output_unit
+            = $output_unit->{'tree_unit_directions'}->{$d_name};
+          push @ou_directions_text, "${d_name}->"
+                         . _output_unit_name_string($direction_output_unit);
+        }
+      }
+    }
+
+    if (exists($output_unit->{'first_in_page'})) {
+      push @ou_directions_text, 'page' . '->'
+         ._output_unit_name_string($output_unit->{'first_in_page'});
+    }
+
+    if ($output_unit->{'associated_document_unit'}) {
+      push @ou_directions_text, 'doc unit' . '->'
+      ._output_unit_name_string($output_unit->{'associated_document_unit'});
+    }
+
+    if (scalar(@ou_directions_text)) {
+      $result .= 'unit_directions:D['.join('|', @ou_directions_text)."]\n";
+    }
+
+    if (exists($output_unit->{'directions'})) {
+      $result .= "UNIT_DIRECTIONS\n";
+      foreach my $direction (@all_directions_order) {
+        if (exists($output_unit->{'directions'}->{$direction})) {
+          my $direction_output_unit
+            = $output_unit->{'directions'}->{$direction};
+          $result .= "${direction}: "
+            . _output_unit_name_string($direction_output_unit) . "\n";
+        }
+      }
+    }
+
+    if (exists($output_unit->{'unit_contents'})) {
+      foreach my $element (@{$output_unit->{'unit_contents'}}) {
+        my $element_result;
+        ($current_nr, $element_result)
+          = Texinfo::ManipulateTree::print_tree_details($element,
+                 1, undef, $current_nr, $fname_encoding, $use_filename);
+        $result .= $element_result;
+      }
+    }
+  }
+
+  foreach my $output_unit (@$output_units) {
+    delete $output_unit->{'_index'};
+  }
+
+  return ($current_nr, $result);
+}
+
+sub print_output_units_tree_details($$;$$) {
+  my ($output_units, $tree, $fname_encoding, $use_filename) = @_;
+
+  my $current_nr = 0;
+  #$current_nr
+  #  = Texinfo::ManipulateTree::set_element_tree_numbers($tree, $current_nr);
+
+  my $output_unit_result;
+  ($current_nr, $output_unit_result)
+    = print_output_units_details($output_units, $current_nr,
+                                 $fname_encoding, $use_filename);
+
+  #Texinfo::ManipulateTree::remove_element_tree_numbers($tree);
+
+  return $output_unit_result;
+}
+
 # Used for debugging and in test suite, but not generally useful. Not
 # documented in pod section and not exportable as it should not, in
 # general, be used.
-sub print_output_unit_directions($)
-{
+sub print_output_unit_directions($) {
   my $output_unit = shift;
+
   my $result = 'output unit: '.output_unit_texi($output_unit)."\n";
 
-  if ($output_unit->{'directions'}) {
+  if (exists($output_unit->{'directions'})) {
     #foreach my $direction (sort(keys(%{$output_unit->{'directions'}}))) {
     foreach my $direction (@all_directions_order) {
-      if (defined($output_unit->{'directions'}->{$direction})) {
+      if (exists($output_unit->{'directions'}->{$direction})) {
         $result .= "  $direction: ".
          output_unit_texi($output_unit->{'directions'}->{$direction})."\n";
       }
@@ -705,9 +982,10 @@ Texinfo::OutputUnits - setup and manage Texinfo document output units
   } else {
     $output_units = split_by_section($document);
   }
-  split_pages($output_units, $split);
+  my $nodes_list = $document->nodes_list();
+  split_pages($output_units, $nodes_list, $split);
   units_directions($identifier_target, $output_units,
-                   $document->get_conf('DEBUG'));
+                   $nodes_list, $document->get_conf('DEBUG'));
   units_file_directions($output_units);
 
 =head1 NOTES
@@ -760,7 +1038,7 @@ Output units are hash references created with the following keys:
 
 =over
 
-=item C<type>
+=item C<unit_type>
 
 The type of the output unit.  Set to C<unit> for output units associated
 with nodes and sectioning commands.
@@ -817,11 +1095,12 @@ You can call C<split_pages> to group together output units:
 
 =over
 
-=item split_pages($output_units, $split)
+=item split_pages($output_units, $nodes_list, $split)
 X<C<split_pages>>
 
 Add the I<first_in_page> key to each output unit in the array
 reference argument I<$output_units>, set to the first output unit in the group.
+I<$nodes_list> is the nodes relations list.
 
 The first output unit in the group is based on the value of I<$split>:
 
@@ -853,12 +1132,14 @@ You can call the following methods to set output units directions:
 
 =over
 
-=item units_directions($identifier_target, $output_units, $print_debug)
+=item units_directions($identifier_target, $nodes_list, $output_units, $print_debug)
 X<C<units_directions>>
 
 The I<$identifier_target> argument associates identifiers with target elements
 and is generally obtained from a parsed document,
 L<< C<Texinfo::Document::labels_information>|Texinfo::Document/$identifier_target = labels_information($document) >>.
+The I<$nodes_list> argument holds nodes relations, and is also
+generally obtained from a parsed document.
 Directions are set up for the output units in the array reference
 I<$output_units> given in argument. The corresponding hash is associated
 with the I<directions> key. In this hash, keys correspond to directions
@@ -943,7 +1224,7 @@ L<Texinfo::Document>, L<Texinfo::Convert::Converter>.
 
 =head1 AUTHOR
 
-Patrice Dumas, E<lt>pertusus@free.frE<gt>
+Patrice Dumas, E<lt>bug-texinfo@gnu.orgE<gt>
 
 =head1 COPYRIGHT AND LICENSE
 
