@@ -220,7 +220,7 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # 
 # jq 1.7.1
 # 
-# gawk 5.3.2
+# gawk 5.4.2
 # grep 3.12
 # gsed 4.9
 # diff 3.11
@@ -734,4 +734,5 @@ History
     updated dust to version 1.2.8
     updated ripgrep to version 16.0.0
     updated texinfo to version 7.3
+    updated gawk to version 5.4.2
 
