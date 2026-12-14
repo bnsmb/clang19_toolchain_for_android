@@ -284,8 +284,8 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # rustcan 2.3.0 (https://github.com/RustScan/RustScan, a port scanner )
 # miniserv 0.35.0 (https://github.com/svenstaro/miniserve, a minimal http server)
 # pging 1.21.0 (https://github.com/orf/gping, a graphical ping)
-# added rgpr 0.17.1 (https://github.com/acheronfail/repgrep, an interactive to search and replace using ripgrep)
-#
+# rgr 0.17.1 (https://github.com/acheronfail/repgrep, an interactive to search and replace using ripgrep)
+# pik-v1.0.1-android ((https://github.com/jacek-kurlit/pik; an interactive pid kill program for shells; the source code modified for Android: https://github.com/bnsmb/Tools-for-Android)
 #
 
 
@@ -740,5 +740,6 @@ History
     updated gawk to version 5.4.2
     updated flex to version 2.7.20
     added pging 1.21.0 (https://github.com/orf/gping)
-    added rgpr 0.17.1 (https://github.com/acheronfail/repgrep)
+    added rgr 0.17.1 (https://github.com/acheronfail/repgrep)
+    added pik-v1.0.1-android (https://github.com/jacek-kurlit/pik; source code modified for Android: https://github.com/bnsmb/Tools-for-Android)
 
