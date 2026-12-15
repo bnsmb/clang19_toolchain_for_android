@@ -742,4 +742,5 @@ History
     added pging 1.21.0 (https://github.com/orf/gping)
     added rgr 0.17.1 (https://github.com/acheronfail/repgrep)
     added pik-v1.0.1-android (https://github.com/jacek-kurlit/pik; source code modified for Android: https://github.com/bnsmb/Tools-for-Android)
+    updated the statically linked tmux binary to version 3.8a
 
