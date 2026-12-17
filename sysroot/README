@@ -743,4 +743,7 @@ History
     added rgr 0.17.1 (https://github.com/acheronfail/repgrep)
     added pik-v1.0.1-android (https://github.com/jacek-kurlit/pik; source code modified for Android: https://github.com/bnsmb/Tools-for-Android)
     updated the statically linked tmux binary to version 3.8a
+    links now uses defaults for the mandatory environment variables
+    updated lynx to version 2.9.3 ;lynx now uses  defaults for the mandatory environment variables
+    updated bmon to version 5.0 ;bmon now uses  defaults for the mandatory environment variables
 
