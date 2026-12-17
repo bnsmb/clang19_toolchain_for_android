@@ -5,14 +5,30 @@
 #  04.12.2026 1.0.0 /bs
 #   initial version
 #
-#  05.12.2026 1.0.1 /bs
-#    the script nowß ignores directories in the current directory
+#  15.12.2026 1.1.0 /bs
+#    if the file binary in the PATH is /system/bin/file the script now uses /data/local/tmp/sysroot/usr/bin/file or /system/usr/bin/file if one of these file binaries exists
+#    the script prints the name of the file binary used if the environment variable VERBOSE is set to a non-empty value
 #
-
 if [ $# -eq 0 -o  "$1"x = "-h"x  -o "$1"x = "--help"x ] ; then
   echo "Usage $0 [binary] [...]"
   exit 1
 fi
+
+FILE="$( which file )"
+if [ "${FILE}"x = "/system/bin/file"x ] ; then
+  if [ -x /data/local/tmp/sysroot/usr/bin/file ] ; then
+     FILE="/data/local/tmp/sysroot/usr/bin/file"
+  elif [ -x /system/usr/bin/file ] ; then
+     FILE="/system/usr/bin/file"
+  fi
+fi
+
+if [ "${FILE}"x = ""x ] ; then
+   echo "ERROR: No executable \"file\" found" 
+   exit 126
+fi
+
+[ "${VERBOSE}"x != ""x ] && echo "# Using the file binary \"${FILE}\" "
 
 while [ $# -ne 0 ] ;  do
   echo ""	
@@ -20,7 +36,7 @@ while [ $# -ne 0 ] ;  do
   shift
   if [[ "${CUR_FILE}" = /* ]] ; then
      :
-  elif [ -r "${PWD}/${CUR_FILE}" -a ! -d "${PWD}/${CUR_FILE}"  ] ; then
+  elif [ -r "${PWD}/${CUR_FILE}" ] ; then
     CUR_FILE="${PWD}/${CUR_FILE}"
   elif [[ ${CUR_FILE} != */* ]] ; then
     if [[ "$( which ${CUR_FILE} )"  != "" ]] ; then
@@ -35,7 +51,7 @@ while [ $# -ne 0 ] ;  do
   fi
   
   echo "# Executing 'file \"${CUR_FILE}\" '"
-  file "${CUR_FILE}"
+  ${FILE} "${CUR_FILE}"
 
 done
 
