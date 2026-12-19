@@ -1,7 +1,8 @@
 /* 
-* code to set the environment variables 
+* C code to set the environment variables 
 *
 *   TERMINFO 
+*   TERM
 *   HOME 
 *   SSL_CERT_FILE
 *
@@ -9,11 +10,12 @@
 *
 */
 
-#include <curses.h>
 #include <stdlib.h>
 #include <stdio.h>
-#include <sys/stat.h>
+#include <string.h>
+#include <unistd.h>
 #include <pwd.h>
+#include <sys/stat.h>
 
 
 static int dir_exists(const char *path) {
@@ -21,18 +23,19 @@ static int dir_exists(const char *path) {
     return (stat(path, &st) == 0 && S_ISDIR(st.st_mode));
 }
 
+
 static int file_exists(const char *path) {
     struct stat st;
     return (stat(path, &st) == 0 && S_ISREG(st.st_mode));
 }
 
 static int setup_terminfo(void) {
-    /* Wenn TERMINFO schon gesetzt ist, nichts tun (Benutzer respektieren) */
+    /* do nothing if TERMINFO is already set */
     if (getenv("TERMINFO") != NULL)
         return 0;
 
     static const char *candidates[] = {
-		"/data/local/tmp/usr/share/terminfo",
+        "/data/local/tmp/usr/share/terminfo",
         "/data/local/tmp/sysroot/etc/terminfo",
         "/system/etc/terminfo",
         "/system_ext/etc/terminfo",
@@ -43,16 +46,25 @@ static int setup_terminfo(void) {
     for (int i = 0; candidates[i] != NULL; i++) {
         if (dir_exists(candidates[i])) {
             setenv("TERMINFO", candidates[i], 0);
-            break;
+            return 0;
         }
     }
+    return 1 ;
 }
 
+static void setup_term(void) {
+    /* do nothing if TERM is already set */
+    if (getenv("TERM") != NULL)
+        return;
+
+    setenv("TERM", "xterm-256color", 0);
+            return;
+}
 
 static void setup_home(void) {
     const char *home = getenv("HOME");
 
-    /* Nichts tun, wenn HOME gesetzt ist und nicht "/" ist */
+    /* do nothing if HOME is already set to any value other then "/" */
     if (home != NULL && home[0] != '\0' && strcmp(home, "/") != 0)
         return;
 
@@ -72,11 +84,12 @@ static void setup_home(void) {
         }
     }
 
+    /* Fallback: no user name defined or the home directory for the user does not exist */
     setenv("HOME", "/data/local/tmp", 1);
 }
 
 static void setup_ssl_cert_file(void) {
-    /* Nichts tun, wenn SSL_CERT_FILE bereits gesetzt ist */
+    /* do nothing if SSL_CERT_FILE is already set */
     if (getenv("SSL_CERT_FILE") != NULL)
         return;
 
@@ -93,7 +106,7 @@ static void setup_ssl_cert_file(void) {
             return;
         }
     }
-    /* nof file found -> SSL_CERT_FILE is not set */
+    /* no file found -> SSL_CERT_FILE is not set */
 }
 
 
@@ -108,9 +121,11 @@ static void dump_env_if_verbose(void) {
 
     const char *home = getenv("HOME");
     const char *terminfo = getenv("TERMINFO");
+    const char *term = getenv("TERM");
     const char *ssl_cert_file = getenv("SSL_CERT_FILE");
 
     fprintf(stderr, "HOME=%s\n",     home     ? home     : "(unset)");
+    fprintf(stderr, "TERM=%s\n",     term     ? term     : "(unset)");
     fprintf(stderr, "TERMINFO=%s\n", terminfo ? terminfo : "(unset)");
     fprintf(stderr, "SSL_CERT_FILE=%s\n", ssl_cert_file ? ssl_cert_file : "(unset)");
     
@@ -124,16 +139,17 @@ static void dump_env_if_verbose(void) {
     fprintf(stderr, "DEBUG: candidate is %s, \n", candidate );
 */
     
-#  add this code in the function main to set the missing environment variables
+ add this code in the function main to set the missing environment variables
 
 /*
 
     setup_home();
 
     setup_ssl_cert_file();
+
+    setup_term() ;
     
     int terminfo_status;
-
     terminfo_status = setup_terminfo();
 
     if (terminfo_status != 0) {
