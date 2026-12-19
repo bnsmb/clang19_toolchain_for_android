@@ -181,7 +181,7 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # rsync 3.4.4
 # 
 # wget 2.3.0
-# curl 8.23.0
+# curl 8.24.0
 # 
 # perl 5.44
 # python 3.15
@@ -746,4 +746,5 @@ History
     links now uses defaults for the mandatory environment variables
     updated lynx to version 2.9.3 ;lynx now uses  defaults for the mandatory environment variables
     updated bmon to version 5.0 ;bmon now uses  defaults for the mandatory environment variables
+    updated curl to version 8.24.0
 
