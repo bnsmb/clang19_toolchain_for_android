@@ -261,7 +261,7 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # uncompress 5.0
 # zstd 1.6.0
 # pigz 2.8
-# xz 5.8.3
+# xz 5.8.5
 # gunzip 1.14
 # gzip 1.15
 # unrar 7.23
@@ -747,4 +747,5 @@ History
     updated lynx to version 2.9.3 ;lynx now uses  defaults for the mandatory environment variables
     updated bmon to version 5.0 ;bmon now uses  defaults for the mandatory environment variables
     updated curl to version 8.24.0
+    updated xz to version 5.8.5
 
