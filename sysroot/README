@@ -253,6 +253,7 @@ cmake -DCMAKE_TOOLCHAIN_FILE=/data/local/tmp/sysroot/usr/lib/android-gcc-cross/b
 # 
 # 7zz 26.06
 # bzip2 1.0.8
+# bzip3 1.5.5
 # zip 3.0
 # unzip 5.52
 # lz4 v1.10.0
@@ -752,4 +753,4 @@ History
     updated the wrapper script sudo to version 21.12.2026 1.1.0 
     updated mtr to version 0.97
     added rustnet 1.8.0 (https://github.com/domcyrus/rustnet/)
-
+    added bzip3 1.5.5
