@@ -1,1 +1,31 @@
-su -c "$*"
+# sudo - dummy sudo for Android
+#
+#h# Usage: sudo <command>
+#
+# History
+#              1.0.0 /bs
+#     initial version
+#
+#   22.12.2026 1.1.0 /bs
+#     the script now works for all sudo version up to 31100
+#
+#   21.12.2026 1.1.0 /bs
+#     added the parameter "-h" / "--help"
+#
+case $1 in 
+  "-h" | "--help" | "" )
+    echo "sudo "$( grep "^#" $0 | grep "/bs" | tr "\t" " " | tail -1 | cut -f4,5 -d" ")""
+    grep "^#h#" $0 | cut -c5-
+    exit 1
+    ;;
+esac
+
+if [ ! -z $1 ] ; then
+
+  if [ 0$( magisk -V ) -ge 29000 ] ; then
+    su -i -c "$@"
+  else
+    su - -c "$@"
+  fi
+fi
+
